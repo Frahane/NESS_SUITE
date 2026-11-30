@@ -103,13 +103,41 @@
     localStorage.setItem(META_KEY, JSON.stringify(meta));
   }
 
+  function decodeDeviceSecret(value) {
+    if (typeof value !== "string" || value.length < 40 || !/^[A-Za-z0-9+/]+={0,2}$/.test(value)) {
+      throw new Error("Device vault wrapping secret is missing or malformed.");
+    }
+    var raw = b64decode(value);
+    if (raw.byteLength !== 32) throw new Error("Device vault wrapping secret has an invalid length.");
+    return value;
+  }
+
+  function getExistingDeviceSecret() {
+    var existing = localStorage.getItem(DEVICE_WRAP_KEY);
+    if (!existing) throw new Error("Device vault wrapping secret is missing. Do not create a replacement; restore the original browser storage or a verified vault backup.");
+    return decodeDeviceSecret(existing);
+  }
+
   function getOrCreateDeviceSecret() {
     var existing = localStorage.getItem(DEVICE_WRAP_KEY);
-    if (existing && existing.length >= 32) return existing;
+    if (existing !== null) return decodeDeviceSecret(existing);
     var bytes = randomBytes(32);
     var s = b64encode(bytes);
     localStorage.setItem(DEVICE_WRAP_KEY, s);
     return s;
+  }
+
+  function validateMeta(meta) {
+    if (!meta || typeof meta !== "object" || meta.v !== 1 ||
+        (meta.mode !== "device" && meta.mode !== "passphrase") ||
+        typeof meta.salt !== "string" || !meta.wrapped ||
+        typeof meta.wrapped.iv !== "string" || typeof meta.wrapped.ct !== "string") return false;
+    try {
+      if (b64decode(meta.salt).byteLength !== 16) return false;
+      if (b64decode(meta.wrapped.iv).byteLength !== 12) return false;
+      if (b64decode(meta.wrapped.ct).byteLength < 32) return false;
+    } catch (_) { return false; }
+    return true;
   }
 
   async function ensureVault(passphrase) {
@@ -119,7 +147,19 @@
       return { ok: false, error: "WebCrypto unavailable — cannot encrypt local data" };
     }
 
+    var rawMeta;
+    try { rawMeta = localStorage.getItem(META_KEY); }
+    catch (_) {
+      _dek = null;
+      _unlocked = false;
+      return { ok: false, error: "Local storage is unavailable — encrypted data was not modified" };
+    }
     var meta = readMeta();
+    if (rawMeta !== null && !validateMeta(meta)) {
+      _dek = null;
+      _unlocked = false;
+      return { ok: false, error: "NESS Vault metadata is corrupt or unsupported. No replacement vault was created; restore the original metadata or a verified backup." };
+    }
     var pass = (passphrase || "").trim();
 
     if (!meta) {
@@ -162,7 +202,7 @@
     // device mode
     try {
       var saltBuf2 = b64decode(meta.salt);
-      var wrapKeyD = await deriveWrapKey(getOrCreateDeviceSecret(), saltBuf2);
+      var wrapKeyD = await deriveWrapKey(getExistingDeviceSecret(), saltBuf2);
       _dek = await unwrapDek(meta.wrapped, wrapKeyD);
       _unlocked = true;
       return { ok: true, mode: "device" };

@@ -1,0 +1,112 @@
+import java.util.Properties
+
+plugins {
+    id 'com.android.application'
+}
+
+// Firebase is activated only when a deployment-specific google-services.json
+// is supplied. The file is intentionally excluded from source archives.
+
+ def nativeConfigFile = rootProject.file('app/build-config.properties')
+ if (!nativeConfigFile.exists()) {
+     throw new GradleException('Native deployment config is missing. Run npm run preflight with NESS_SERVER_ORIGIN set.')
+ }
+ def nativeConfig = new Properties()
+ nativeConfigFile.withInputStream { nativeConfig.load(it) }
+ def nativeWebRtcSdkEnabled = providers.gradleProperty('nessNativeWebRtcSdk').getOrElse('false').toBoolean()
+ def nessOrigin = nativeConfig.getProperty('NESS_SERVER_ORIGIN')
+ def nessAppId = nativeConfig.getProperty('NESS_APP_ID')
+ if (!nessOrigin || !nessAppId) {
+     throw new GradleException('Native deployment config is incomplete. Refusing to build.')
+ }
+
+android {
+    namespace 'network.privateness.nesssuite'
+
+    sourceSets {
+        main.java.srcDirs += (nativeWebRtcSdkEnabled ? ['src/nativeWebRtc/java'] : [])
+        if (nativeWebRtcSdkEnabled) {
+            androidTest.java.srcDirs += ['src/androidTestNativeWebRtc/java']
+        }
+    }
+    compileSdk 36
+
+    defaultConfig {
+        applicationId nessAppId
+        minSdk 24
+        targetSdk 36
+        versionCode 1
+        versionName '0.2.0'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        buildConfigField 'String', 'NESS_SERVER_ORIGIN', '"' + nessOrigin.replace('\\', '\\\\').replace('"', '\\"') + '"'
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    signingConfigs {
+        release {
+            // Values remain process environment secrets; never write passwords to generated properties.
+            def keystorePath = System.getenv('NESS_ANDROID_KEYSTORE_PATH')
+            def keystorePassword = System.getenv('NESS_ANDROID_KEYSTORE_PASSWORD')
+            def keyAliasValue = System.getenv('NESS_ANDROID_KEY_ALIAS')
+            def keyPasswordValue = System.getenv('NESS_ANDROID_KEY_PASSWORD')
+            if (keystorePath) storeFile file(keystorePath)
+            if (keystorePassword) storePassword keystorePassword
+            if (keyAliasValue) keyAlias keyAliasValue
+            if (keyPasswordValue) keyPassword keyPasswordValue
+        }
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix '.debug'
+            versionNameSuffix '-debug'
+        }
+        release {
+            signingConfig signingConfigs.release
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    lint {
+        abortOnError true
+        checkReleaseBuilds true
+    }
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.18.0'
+    implementation 'androidx.core:core:1.15.0'
+    implementation platform('com.google.firebase:firebase-bom:35.2.0')
+    implementation 'com.google.firebase:firebase-messaging'
+}
+
+if (file('google-services.json').exists()) {
+    apply plugin: 'com.google.gms.google-services'
+}
+
+
+// M5.2 pins the native WebRTC AAR without changing the shipped application by
+// default. The dependency is activated only by an explicit build-time opt-in;
+// nativeWebRTCMedia remains false until the M5.3 transport and security gates pass.
+if (nativeWebRtcSdkEnabled) {
+    dependencies {
+        implementation('io.github.webrtc-sdk:android:150.7871.09') {
+            version { strictly('150.7871.09') }
+        }
+
+        // Runtime qualification is compiled only with the opt-in native source set.
+        androidTestImplementation 'androidx.test:runner:1.7.0'
+        androidTestImplementation 'androidx.test:rules:1.7.0'
+        androidTestImplementation 'androidx.test.ext:junit:1.3.0'
+    }
+}

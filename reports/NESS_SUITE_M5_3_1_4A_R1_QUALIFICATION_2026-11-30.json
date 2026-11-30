@@ -1,0 +1,88 @@
+{
+  "release": "NESS SUITE M5.3.1.4A-R1",
+  "date": "2026-11-30",
+  "base_release": "M5.3.1.4A",
+  "scope": [
+    "Device Settings native Android notification preference bridge",
+    "NESS Burn Newsreader typography restoration"
+  ],
+  "automated_qualification": {
+    "native_node_suite": {
+      "passed": 69,
+      "failed": 0,
+      "status": "passed"
+    },
+    "python_available_suite": {
+      "passed": 126,
+      "failed": 0,
+      "status": "passed",
+      "excluded_module": "tests/test_burn_download_quota.py",
+      "reason": "werkzeug.test is unavailable in the environment"
+    },
+    "focused_frontend_ui_platform_contracts": {
+      "passed": 35,
+      "failed": 0,
+      "status": "passed"
+    },
+    "javascript_syntax": {
+      "status": "passed",
+      "files": [
+        "static/js/burn.js",
+        "static/js/ness-suite-runtime.js",
+        "static/js/ness-native-host-adapter.js"
+      ]
+    },
+    "python_compileall": {
+      "status": "passed"
+    },
+    "json_validation": {
+      "valid": 14,
+      "status": "passed"
+    },
+    "xml_validation": {
+      "valid": 5,
+      "status": "passed"
+    },
+    "native_webrtc_m150_regression_contracts": {
+      "status": "passed",
+      "source": "native Node suite"
+    }
+  },
+  "baseline_preservation": {
+    "deleted_files": 0,
+    "sensitive_files_unchanged": [
+      "nch_xpub.py",
+      "payment_intents.py",
+      "payment_security.py"
+    ],
+    "native_webrtc_m150_lock_preserved": true,
+    "native_webrtc_production_gate_remains_disabled": true
+  },
+  "not_qualified": {
+    "android_gradle_build": "Not run: Gradle and Android SDK are unavailable in the environment.",
+    "physical_android_10": "Not run: no physical device was available.",
+    "google_fcm_live_delivery": "Not run: no production provider request was sent.",
+    "android_notification_presentation": "Not proven by source tests or provider acceptance."
+  },
+  "deployment_requirements": [
+    "Deploy the updated shared web runtime and native host adapter assets.",
+    "Build and install a new Android APK/AAB from this source because MainActivity.java route authorization changed.",
+    "Run the physical Android 10 qualification gate before declaring native alerts production-qualified."
+  ],
+  "ios_native_suite_notifications": "Remain disabled pending the separate APNs registration and iOS receiver milestone.",
+  "source_delta": {
+    "baseline_files": 283,
+    "modified_existing_files": 24,
+    "added_files": 2,
+    "deleted_files": 0,
+    "final_files": 285,
+    "added_paths": [
+      "docs/NESS_SUITE_M5_3_1_4A_R1_DEVICE_SETTINGS_BURN_NEWSREADER_2026-11-30.md",
+      "reports/NESS_SUITE_M5_3_1_4A_R1_QUALIFICATION_2026-11-30.json"
+    ]
+  },
+  "additional_native_revoke_hardening": {
+    "status": "implemented",
+    "detail": "Unpair treats saved consent or a non-empty saved service selection as a potentially active grant and schedules an idempotent signed revoke even if the FCM registration acknowledgement was not persisted."
+  }
+}

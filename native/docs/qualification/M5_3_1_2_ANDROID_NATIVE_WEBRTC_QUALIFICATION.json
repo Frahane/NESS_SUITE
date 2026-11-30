@@ -1,0 +1,92 @@
+{
+  "schemaVersion": 1,
+  "qualification": "M5.3.1.2",
+  "startedAt": "2026-11-28T02:38:36.261Z",
+  "baseline": "M5.3.1.1",
+  "mode": "device-instrumentation-required",
+  "coordinate": "io.github.webrtc-sdk:android:150.7871.09",
+  "status": "BLOCKED",
+  "checks": {
+    "staticDependencyContract": {
+      "passed": true,
+      "gradleCoordinatePresent": true,
+      "sdkDefaultDisabled": true,
+      "lockMatches": true
+    },
+    "dependencyVerificationMetadata": {
+      "passed": false,
+      "path": "native/android/gradle/verification-metadata.xml",
+      "reason": "missing: resolve in a trusted environment, generate SHA-256 metadata, review and commit it before qualification"
+    },
+    "java": {
+      "present": true,
+      "path": "/usr/bin/java",
+      "version": "21.0.12.1",
+      "major": 21,
+      "passed": true
+    },
+    "javac": {
+      "present": true,
+      "path": "/usr/bin/javac"
+    },
+    "gradle": {
+      "present": false,
+      "path": null,
+      "passed": false
+    },
+    "androidSdk": {
+      "present": false,
+      "root": null,
+      "compileSdk36PlatformPresent": false,
+      "installedBuildTools": [],
+      "passed": false
+    },
+    "adb": {
+      "present": false,
+      "path": null,
+      "connectedDevices": 0,
+      "physicalDeviceCount": 0,
+      "physicalDeviceApiLevels": [],
+      "android10PhysicalDevicePresent": false,
+      "passed": false
+    },
+    "deploymentBuildConfig": {
+      "passed": false,
+      "preflightPassed": false,
+      "renderPassed": false,
+      "secretsRecorded": false
+    }
+  },
+  "commands": [
+    {
+      "command": "/usr/bin/java -version",
+      "exitCode": 0,
+      "signal": null,
+      "error": null,
+      "stdout": "",
+      "stderr": "openjdk version \"21.0.12.1\" 2026-08-18\nOpenJDK Runtime Environment (build 21.0.12.1+1-1-deb13u1-Debian)\nOpenJDK 64-Bit Server VM (build 21.0.12.1+1-1-deb13u1-Debian, mixed mode, sharing)\n"
+    },
+    {
+      "command": "/opt/nvm/versions/node/v22.16.0/bin/node /mnt/data/ness_m532_work/NESS_SUITE/native/scripts/preflight.mjs",
+      "exitCode": 1,
+      "signal": null,
+      "error": null,
+      "stdout": "",
+      "stderr": "[NESS Native preflight] BLOCKED: NESS_SERVER_ORIGIN is required. Bind this native distribution to one exact HTTPS origin.\n"
+    }
+  ],
+  "outputs": {},
+  "limitations": [
+    "This runner never builds or signs a release variant.",
+    "A successful debug offer-generation test is not proof of TURN reachability, two-party connectivity, acoustic quality or production readiness.",
+    "The observed AAR SHA-256 is recorded only after Gradle resolves the binary under strict dependency verification; it is not promoted to the independent release lock by this script."
+  ],
+  "blockers": [
+    "dependencyVerificationMetadata",
+    "gradle",
+    "androidSdk",
+    "adb",
+    "deploymentBuildConfig"
+  ],
+  "finishedAt": "2026-11-28T02:38:36.367Z"
+}

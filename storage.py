@@ -23,7 +23,6 @@ from pathlib import Path
 
 from config import (
     DB_PATH,
-    NCH_PAYMENT_ADDRESS,
     STORAGE_BACKEND,
     STORAGE_DIR,
     STORAGE_IPFS_API,
@@ -31,6 +30,8 @@ from config import (
     STORAGE_IPFS_TIMEOUT,
     STORAGE_TIERS,
 )
+from payment_security import payment_intent_is_live
+from notifications import device_id_from_owner_key
 
 _deps = {}
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_\-]{16,64}$")
@@ -41,6 +42,10 @@ PBKDF2_LEGACY_ITERATIONS = 600_000
 
 def register(app, deps: dict):
     global _deps
+    required_security_deps = ("_tx_already_used", "_claim_tx")
+    missing = [name for name in required_security_deps if not callable(deps.get(name))]
+    if missing:
+        raise RuntimeError("NESS Storage payment security dependencies missing: " + ", ".join(missing))
     _deps = deps
     Path(STORAGE_DIR).mkdir(parents=True, exist_ok=True)
     _init_schema()
@@ -313,8 +318,8 @@ def _mount_routes(app, deps):
     rate_ok = deps["_rate_ok"]
     rate_key = deps["_rate_key"]
     rate_global = deps.get("_rate_global")
-    claim_tx = deps.get("_claim_tx")
-    tx_already = deps.get("_tx_already_used")
+    claim_tx = deps["_claim_tx"]
+    tx_already = deps["_tx_already_used"]
     verify_nch = deps["verify_nch_payment_on_chain"]
     ExplorerUnavailable = deps["ExplorerUnavailable"]
     PaymentVerificationError = deps["PaymentVerificationError"]
@@ -331,7 +336,7 @@ def _mount_routes(app, deps):
                 meta = {}
             return render_template(
                 "storage.html",
-                pay_address=NCH_PAYMENT_ADDRESS,
+                pay_address="",
                 tiers=_public_tiers(),
                 storage_backend=(STORAGE_BACKEND or "local"),
                 **meta,
@@ -426,6 +431,14 @@ def _mount_routes(app, deps):
                     getattr(backend, "name", "local"),
                 ),
             )
+            # Device keys are stored as stg:<device-id>; enqueue the alert in
+            # the same transaction as the durable object record. Payload text
+            # is generic and never includes filenames, labels, or object tokens.
+            enqueue = _deps.get("_enqueue_notification")
+            if enqueue:
+                device_id = device_id_from_owner_key(creator_key, "stg")
+                enqueue(db, device_id, "storage", "object_created",
+                        dedupe_key=f"storage:object-created:{token}")
             db.commit()
             return {
                 "success": True,
@@ -517,7 +530,7 @@ def _mount_routes(app, deps):
         if not intent_id:
             return jsonify({"success": False, "error": "Missing payment intent"}), 400
         db = get_db()
-        if tx_already and tx_already(db, tx_hash):
+        if tx_already(db, tx_hash, product="storage", intent_id=intent_id):
             return jsonify({"success": False, "error": "Transaction already used"}), 409
         intent = db.execute(
             "SELECT * FROM payment_intents WHERE intent_id = ? AND status = 'pending' AND product = 'storage'",
@@ -527,13 +540,16 @@ def _mount_routes(app, deps):
             return jsonify({"success": False, "error": "Payment intent not found or already used"}), 404
         if (intent["plan"] or "") != plan_id:
             return jsonify({"success": False, "error": "Plan mismatch"}), 400
+        if not payment_intent_is_live(intent):
+            return jsonify({"success": False, "error": "Payment intent expired or invalid"}), 410
         required_nch = int(intent["amount_nch"])
         try:
-            verify_nch(
+            chain = verify_nch(
                 tx_hash,
-                expected_address=NCH_PAYMENT_ADDRESS,
+                expected_address=intent["pay_address"],
                 min_hours=required_nch,
                 exact_amount=False,
+                not_before=intent["created_at"],
             )
         except ExplorerUnavailable as e:
             payload_fn = deps.get("_explorer_unavailable_payload")
@@ -562,35 +578,55 @@ def _mount_routes(app, deps):
             return err
         label = (fr.form.get("label") or "").strip()[:120]
 
-        if claim_tx and not claim_tx(db, tx_hash, "storage", amount_nch=required_nch):
+        if not claim_tx(
+            db, tx_hash, "storage", amount_nch=required_nch, intent_id=intent_id,
+            block_seq=chain.get("block_seq"), block_hash=chain.get("block_hash"),
+            confirmations=chain.get("confirmations"),
+        ):
             return jsonify({"success": False, "error": "Transaction already used"}), 409
         try:
-            db.execute(
-                "UPDATE payment_intents SET status='paid', tx_hash=?, verified_at=? WHERE intent_id=?",
+            changed = db.execute(
+                "UPDATE payment_intents SET status='paid', tx_hash=?, verified_at=? WHERE intent_id=? AND status='pending' AND product='storage'",
                 (tx_hash, datetime.now(timezone.utc).isoformat(), intent_id),
             )
-        except Exception:
-            pass
+            if changed.rowcount != 1:
+                raise RuntimeError("Storage payment intent changed during activation")
+        except Exception as exc:
+            db.rollback()
+            print(f"[STORAGE] payment intent commit guard failed: {exc}")
+            return jsonify({"success": False, "error": "Payment intent could not be committed"}), 500
         try:
+            state_change = db.execute(
+                "UPDATE used_transactions SET state='consumed' WHERE tx_hash=? AND intent_id=? AND product='storage' AND state IN ('consumed','provisioning')",
+                (tx_hash, intent_id),
+            )
+            if state_change.rowcount != 1:
+                raise RuntimeError("Storage TXID claim state changed unexpectedly")
             return jsonify(_store(
                 db, creator, plan_id, tier, blobs,
                 tx_hash, float(tier["price_nch"]), label,
             ))
         except Exception as exc:
             print(f"[STORAGE] pay: {exc}")
-            # Roll back claim so the user can retry without losing NCH
+            # Preserve the permanent TXID binding. Only this exact intent may
+            # retry provisioning; another product/intent cannot consume the TX.
             try:
-                db.execute("DELETE FROM used_transactions WHERE tx_hash = ?", (tx_hash,))
                 db.execute(
-                    "UPDATE payment_intents SET status='pending', tx_hash=NULL, verified_at=NULL WHERE intent_id=?",
+                    "UPDATE used_transactions SET state='provisioning_failed' WHERE tx_hash=? AND intent_id=? AND product='storage'",
+                    (tx_hash, intent_id),
+                )
+                db.execute(
+                    "UPDATE payment_intents SET status='pending', tx_hash=NULL, verified_at=NULL WHERE intent_id=? AND product='storage'",
                     (intent_id,),
                 )
                 db.commit()
             except Exception as rb:
-                print(f"[STORAGE] claim rollback failed: {rb}")
+                db.rollback()
+                print(f"[STORAGE] provisioning recovery state failed: {rb}")
             return jsonify({
                 "success": False,
-                "error": "Storage failed after payment check — retry, charge not kept.",
+                "error": "Storage provisioning failed after chain verification. The TXID remains bound to this payment intent; retry this same intent or contact support.",
+                "txid": tx_hash,
             }), 500
 
     @app.route("/api/storage/mine", methods=["GET"])
@@ -740,13 +776,16 @@ def _mount_routes(app, deps):
         ).fetchone()
         if not intent or (intent["plan"] or "") != plan_id:
             return jsonify({"success": False, "error": "Invalid payment intent"}), 404
+        if not payment_intent_is_live(intent):
+            return jsonify({"success": False, "error": "Payment intent expired or invalid"}), 410
         required_nch = int(intent["amount_nch"])
-        if tx_already and tx_already(db, tx_hash):
+        if tx_already(db, tx_hash, product="storage", intent_id=intent_id):
             return jsonify({"success": False, "error": "Transaction already used"}), 409
         try:
-            verify_nch(
-                tx_hash, expected_address=NCH_PAYMENT_ADDRESS,
+            chain = verify_nch(
+                tx_hash, expected_address=intent["pay_address"],
                 min_hours=required_nch, exact_amount=False,
+                not_before=intent["created_at"],
             )
         except ExplorerUnavailable as e:
             payload_fn = deps.get("_explorer_unavailable_payload")
@@ -755,7 +794,11 @@ def _mount_routes(app, deps):
             return jsonify({"success": False, "error": str(e)}), 503
         except PaymentVerificationError as e:
             return jsonify({"success": False, "error": str(e)}), getattr(e, "http_status", 400)
-        if claim_tx and not claim_tx(db, tx_hash, "storage", amount_nch=required_nch):
+        if not claim_tx(
+            db, tx_hash, "storage", amount_nch=required_nch, intent_id=intent_id,
+            block_seq=chain.get("block_seq"), block_hash=chain.get("block_hash"),
+            confirmations=chain.get("confirmations"),
+        ):
             return jsonify({"success": False, "error": "Transaction already used"}), 409
         now = datetime.now(timezone.utc)
         try:
@@ -768,18 +811,30 @@ def _mount_routes(app, deps):
         new_exp = now + timedelta(seconds=remaining) + timedelta(
             minutes=int(STORAGE_TIERS[plan_id]["ttl_minutes"])
         )
-        db.execute(
-            "UPDATE storage_objects SET expires_at = ?, plan = ? WHERE public_token = ?",
-            (new_exp.isoformat(), plan_id, token),
+        object_update = db.execute(
+            "UPDATE storage_objects SET expires_at = ?, plan = ? WHERE public_token = ? AND creator_key = ? AND status='active'",
+            (new_exp.isoformat(), plan_id, token, creator),
         )
+        if object_update.rowcount != 1:
+            db.rollback()
+            return jsonify({"success": False, "error": "Storage entitlement changed during renewal"}), 409
         try:
-            db.execute(
-                "UPDATE payment_intents SET status='paid', tx_hash=?, verified_at=? WHERE intent_id=?",
+            state_change = db.execute(
+                "UPDATE used_transactions SET state='consumed' WHERE tx_hash=? AND intent_id=? AND product='storage' AND state IN ('consumed','provisioning')",
+                (tx_hash, intent_id),
+            )
+            if state_change.rowcount != 1:
+                raise RuntimeError("Storage renewal TXID claim state changed unexpectedly")
+            intent_update = db.execute(
+                "UPDATE payment_intents SET status='paid', tx_hash=?, verified_at=? WHERE intent_id=? AND status='pending' AND product='storage'",
                 (tx_hash, now.isoformat(), intent_id),
             )
+            if intent_update.rowcount != 1:
+                raise RuntimeError("Storage renewal payment intent changed")
             db.commit()
         except Exception:
-            pass
+            db.rollback()
+            return jsonify({"success": False, "error": "Storage renewal could not be committed"}), 500
         return jsonify({"success": True, "expires_at": new_exp.isoformat(), "plan": plan_id})
 
     @app.route("/api/storage/<token>", methods=["DELETE"])

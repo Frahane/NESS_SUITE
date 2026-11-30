@@ -1,0 +1,123 @@
+{
+  "schemaVersion": 1,
+  "qualification": "M5.3.1.3",
+  "startedAt": "2026-11-28T03:05:21.338Z",
+  "baseline": "M5.3.1.2",
+  "mode": "device-instrumentation-required",
+  "coordinate": "io.github.webrtc-sdk:android:150.7871.09",
+  "status": "BLOCKED",
+  "checks": {
+    "pinnedM150JavaApiContract": {
+      "passed": true,
+      "sourceRevision": "bcc1cac333",
+      "audioDeviceModulePackage": "org.webrtc.audio.AudioDeviceModule",
+      "microphoneRecordingGate": "org.webrtc.PeerConnection#setAudioRecording(boolean)",
+      "microphoneDeviceModuleGate": "org.webrtc.audio.AudioDeviceModule#setMicrophoneMute(boolean)",
+      "provenanceSourceCount": 9
+    },
+    "runtimeActivationLock": {
+      "passed": true,
+      "nativeWebRTCMedia": false,
+      "serverNativeMediaClaim": false,
+      "productionFeatureFlag": false
+    },
+    "staticDependencyContract": {
+      "passed": true,
+      "gradleCoordinatePresent": true,
+      "sdkDefaultDisabled": true,
+      "lockMatches": true
+    },
+    "dependencyVerificationMetadata": {
+      "passed": false,
+      "present": false,
+      "verifyMetadata": false,
+      "exactM150AarSha256Pinned": false,
+      "path": "native/android/gradle/verification-metadata.xml",
+      "reason": "missing: resolve in a trusted environment, generate SHA-256 metadata, review and commit it before qualification"
+    },
+    "java": {
+      "present": true,
+      "executable": "java",
+      "version": "21.0.12.1",
+      "major": 21,
+      "passed": true
+    },
+    "javac": {
+      "present": true,
+      "executable": "javac",
+      "passed": true,
+      "version": "21.0.12.1",
+      "major": 21
+    },
+    "gradle": {
+      "present": false,
+      "executable": null,
+      "passed": false
+    },
+    "androidSdk": {
+      "present": false,
+      "rootDetected": false,
+      "compileSdk36PlatformPresent": false,
+      "minimumBuildToolsVersion": "36.0.0",
+      "installedBuildTools": [],
+      "qualifyingBuildTools": [],
+      "qualifyingBuildToolsPresent": false,
+      "passed": false
+    },
+    "adb": {
+      "present": false,
+      "executable": null,
+      "connectedDevices": 0,
+      "physicalDeviceCount": 0,
+      "physicalDeviceApiLevels": [],
+      "android10PhysicalDevicePresent": false,
+      "passed": false
+    },
+    "deploymentBuildConfig": {
+      "passed": false,
+      "preflightPassed": false,
+      "renderPassed": false,
+      "secretsRecorded": false
+    }
+  },
+  "commands": [
+    {
+      "command": "java -version",
+      "exitCode": 0,
+      "signal": null,
+      "error": null,
+      "stdout": "",
+      "stderr": "openjdk version \"21.0.12.1\" 2026-08-18\nOpenJDK Runtime Environment (build 21.0.12.1+1-1-deb13u1-Debian)\nOpenJDK 64-Bit Server VM (build 21.0.12.1+1-1-deb13u1-Debian, mixed mode, sharing)\n"
+    },
+    {
+      "command": "javac -version",
+      "exitCode": 0,
+      "signal": null,
+      "error": null,
+      "stdout": "javac 21.0.12.1\n",
+      "stderr": ""
+    },
+    {
+      "command": "node native/scripts/preflight.mjs",
+      "exitCode": 1,
+      "signal": null,
+      "error": null,
+      "stdout": "",
+      "stderr": "[NESS Native preflight] BLOCKED: NESS_SERVER_ORIGIN is required. Bind this native distribution to one exact HTTPS origin.\n"
+    }
+  ],
+  "outputs": {},
+  "limitations": [
+    "This runner never builds or signs a release variant.",
+    "A successful debug offer-generation test is not proof of TURN reachability, two-party connectivity, acoustic quality or production readiness.",
+    "The resolved AAR hash is accepted only when it matches the reviewed exact-component entry in Gradle verification metadata; this runner does not manufacture or promote a hash into the independent release lock."
+  ],
+  "blockers": [
+    "dependencyVerificationMetadata",
+    "gradle",
+    "androidSdk",
+    "adb",
+    "deploymentBuildConfig"
+  ],
+  "finishedAt": "2026-11-28T03:05:21.592Z"
+}

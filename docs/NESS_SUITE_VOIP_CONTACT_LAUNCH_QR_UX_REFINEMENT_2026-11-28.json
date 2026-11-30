@@ -1,0 +1,69 @@
+{
+  "release": "NESS SUITE VoIP Contact, Launch & QR UX Refinement",
+  "date": "2026-11-28",
+  "baseline_archive": "NESS_SUITE_VoIP_UX_RedTeam_Merge_2026-11-28.zip",
+  "scope": [
+    "contacts first-use comprehension",
+    "contact list discoverability",
+    "QR logo aspect-ratio preservation",
+    "QR share sheet responsive layout",
+    "explicit sharing semantics",
+    "Android and iOS native logo-only launch-screen source assets",
+    "PWA manifest app-name shortening"
+  ],
+  "preservation": {
+    "baseline_files": 257,
+    "unchanged_byte_identical": 232,
+    "modified": 25,
+    "deleted": 0,
+    "new_native_launch_assets": 5,
+    "new_release_documents": 2,
+    "final_archive_files": 264,
+    "critical_files_byte_identical": [
+      "app.py",
+      "voip.py",
+      "payment_intents.py",
+      "payment_security.py",
+      "nch_xpub.py",
+      "config.py",
+      "native/android/app/src/main/java/network/privateness/nesssuite/MainActivity.java"
+    ]
+  },
+  "tests": {
+    "python": {
+      "passed": 274,
+      "skipped": 2,
+      "subtests_passed": 67,
+      "excluded_module": "tests/test_burn_download_quota.py",
+      "exclusion_reason": "werkzeug dependency is not installed"
+    },
+    "node": {
+      "passed": 57,
+      "failed": 0,
+      "skipped": 0
+    },
+    "configuration_validation": {
+      "web_manifest_json": "passed",
+      "ios_asset_catalog_json": "passed",
+      "android_launch_xml": "passed",
+      "ios_launch_storyboard_xml": "passed"
+    },
+    "visual_checks": {
+      "contacts_viewport_css_px": "390x844",
+      "qr_dialog_viewports_css_px": ["390x844", "360x740"],
+      "qr_canvas_render": "passed",
+      "qr_opencv_decode": "passed",
+      "qr_payload_length": 220,
+      "physical_camera_scan": "not performed"
+    }
+  },
+  "release_gates": {
+    "android_apk_or_aab_build": "not performed",
+    "ios_xcode_or_ipa_build": "not performed",
+    "physical_native_splash_verification": "not performed",
+    "full_red_team_rescan": "not performed",
+    "native_webrtc_activation": false,
+    "server_native_media_claim": "still refused"
+  },
+  "pwa_splash_note": "Chrome Android generates the PWA splash from manifest properties, including name, background_color and icons. The PWA name was shortened to NESS SUITE; a standard manifest has no app-controlled title-hide option. Native Android/iOS launch source is logo-only."
+}

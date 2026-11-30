@@ -1,0 +1,5 @@
+// Generated as Native.xcconfig by `npm run preflight`.
+NESS_SERVER_ORIGIN = https://replace-with-your-approved-origin.example
+PRODUCT_BUNDLE_IDENTIFIER = com.privateness.nesssuite.dev
+IPHONEOS_DEPLOYMENT_TARGET = 15.0
+SWIFT_VERSION = 5.9

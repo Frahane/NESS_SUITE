@@ -1,0 +1,307 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NESS Red Team — http://127.0.0.1:5408</title>
+<style>
+:root{--bg:#0b0e14;--pan:#121722;--ln:#1e2636;--tx:#e6ebf2;--mut:#8a93a6}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.5 -apple-system,Segoe UI,Inter,system-ui,sans-serif}
+.wrap{max-width:1040px;margin:0 auto;padding:28px 20px 80px}
+header{display:flex;gap:26px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--ln);padding-bottom:22px}
+.gauge{width:128px;height:128px;border-radius:50%;flex:0 0 auto;
+  background:conic-gradient(#32d583 338deg,#222a3a 338deg);display:grid;place-items:center}
+.gauge .inner{width:100px;height:100px;border-radius:50%;background:var(--pan);display:grid;place-items:center;text-align:center}
+.gauge .g{font-size:30px;font-weight:800;line-height:1}
+.gauge .s{font-size:11px;color:var(--mut)}
+h1{margin:0 0 4px;font-size:20px;letter-spacing:.3px}
+.sub{color:var(--mut);font-size:12.5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.chips{margin-top:12px;display:flex;gap:8px;flex-wrap:wrap}
+.chip{border:1px solid var(--ln);border-left:3px solid var(--c);background:var(--pan);
+  padding:4px 10px;border-radius:7px;font-size:12px;color:var(--mut);text-transform:capitalize}
+.chip b{color:var(--c);font-size:13px}
+h2.sev{margin:30px 0 10px;font-size:13px;letter-spacing:1.4px;color:var(--c);
+  border-left:3px solid var(--c);padding-left:10px}
+h2.sev .n{color:var(--mut);font-weight:400}
+.card{background:var(--pan);border:1px solid var(--ln);border-left:3px solid var(--c);
+  border-radius:9px;padding:13px 15px;margin:9px 0}
+.ct{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--c);box-shadow:0 0 8px var(--c)}
+.tt{font-weight:650}
+.probe{margin-left:auto;font-family:ui-monospace,monospace;font-size:11px;color:var(--mut)}
+.dt{color:#c3cad6;margin:7px 0 0;font-size:13px}
+.rem{margin-top:8px;font-size:12.5px;color:#aeb8c8}
+.rem b{color:var(--c)}
+.ev{background:#0a0d13;border:1px solid var(--ln);border-radius:6px;padding:8px 10px;
+  margin:8px 0 0;overflow:auto;font-size:11.5px;color:#9fb0c8;white-space:pre-wrap;max-height:160px}
+.tax{margin-top:7px;font-size:11px;color:var(--mut);font-family:ui-monospace,monospace}
+footer{margin-top:40px;color:var(--mut);font-size:11.5px;text-align:center}
+</style></head><body><div class="wrap">
+<header>
+  <div class="gauge"><div class="inner"><div><div class="g" style="color:#32d583">9.4</div>
+   <div class="s">/ 10</div></div></div></div>
+  <div>
+    <h1>NESS Suite · Red Team Report</h1>
+    <div class="sub">target http://127.0.0.1:5408 · 2026-11-27 23:07:10 · 32 findings · 80.5s · safe mode · score 94/100</div>
+    <div class="chips"><span class="chip" style="--c:#ff4d4d">critical <b>0</b></span><span class="chip" style="--c:#ff8a3d">high <b>0</b></span><span class="chip" style="--c:#ffd23d">medium <b>0</b></span><span class="chip" style="--c:#5db7ff">low <b>3</b></span><span class="chip" style="--c:#8a93a6">info <b>3</b></span><span class="chip" style="--c:#32d583">pass <b>26</b></span></div>
+  </div>
+</header>
+<h2 class="sev" style="--c:#5db7ff">LOW <span class="n">3</span></h2>
+
+      <div class="card" style="--c:#5db7ff">
+        <div class="ct"><span class="dot"></span><span class="tt">Development server banner is exposed</span>
+          <span class="probe">recon/server-banner</span></div>
+        <div class="dt">Server header: &#x27;Werkzeug/3.1.9 Python/3.10.12&#x27;</div>
+        <pre class="ev">Server: Werkzeug/3.1.9 Python/3.10.12</pre><div class="rem"><b>Fix</b> Run behind a hardened reverse proxy (nginx/Caddy) that strips the Server header; never expose the Werkzeug dev server directly.</div>
+        <div class="tax">CWE-200 · A05:2021 Security Misconfiguration</div>
+      </div>
+
+      <div class="card" style="--c:#5db7ff">
+        <div class="ct"><span class="dot"></span><span class="tt">Pages contact third-party hosts</span>
+          <span class="probe">browser/third-party-hosts</span></div>
+        <div class="dt">Hosts contacted: fonts.googleapis.com, fonts.gstatic.com. Each learns visitor IP addresses and timing.</div>
+        <div class="rem"><b>Fix</b> Self-host fonts and assets so a privacy suite makes no third-party requests.</div>
+        <div class="tax">CWE-359</div>
+      </div>
+
+      <div class="card" style="--c:#5db7ff">
+        <div class="ct"><span class="dot"></span><span class="tt">Burn note sanitiser is a denylist (contained by strict CSP)</span>
+          <span class="probe">injection/burn-note-sanitiser</span></div>
+        <div class="dt">Decrypted notes are rendered as HTML through a denylist DOMParser filter. The live /burn CSP (script-src &#x27;self&#x27;) blocks script execution, so a bypass is limited to HTML/CSS injection (layout spoofing, styled phishing text) rather than XSS.</div>
+        <div class="rem"><b>Fix</b> Switch sanitizeNoteHtml to an allowlist of tags/attributes for defence in depth.</div>
+        <div class="tax">CWE-79 · A03:2021 Injection</div>
+      </div>
+<h2 class="sev" style="--c:#8a93a6">INFO <span class="n">3</span></h2>
+
+      <div class="card" style="--c:#8a93a6">
+        <div class="ct"><span class="dot"></span><span class="tt">Mapped 11 reachable routes</span>
+          <span class="probe">recon/route-map</span></div>
+        <div class="dt">Reachable: /(200), /suite(200), /burn(200), /invoice(200), /storage(200), /ssh-access(200), /voip(200), /wormhole(200), /console(200), /api/status(200), /api/payment/explorer-status(404)</div>
+        <div class="rem"><b>Fix</b> Confirm every exposed route is intended for the deployment surface.</div>
+        <div class="tax"></div>
+      </div>
+
+      <div class="card" style="--c:#8a93a6">
+        <div class="ct"><span class="dot"></span><span class="tt">OPTIONS advertises allowed methods</span>
+          <span class="probe">recon/options-allow</span></div>
+        <div class="dt">Allow: OPTIONS, HEAD, GET</div>
+        <div class="rem"><b>Fix</b> Ensure only intended verbs are permitted on each endpoint.</div>
+        <div class="tax"></div>
+      </div>
+
+      <div class="card" style="--c:#8a93a6">
+        <div class="ct"><span class="dot"></span><span class="tt">Oversized-body test skipped (safe mode)</span>
+          <span class="probe">dos/body-ceiling-skip</span></div>
+        <div class="dt">Run with --aggressive to probe the request body ceiling.</div>
+        <div class="rem"><b>Fix</b> MAX_CONTENT_LENGTH_MB defaults to 2048 MB — lower it to the largest real tier.</div>
+        <div class="tax"></div>
+      </div>
+<h2 class="sev" style="--c:#32d583">PASS <span class="n">26</span></h2>
+
+      <div class="card" style="--c:#32d583">
+        <div class="ct"><span class="dot"></span><span class="tt">No debugger/traceback leak on error paths</span>
+          <span class="probe">recon/debug-off</span></div>
+        <div class="dt">Error responses did not leak Python tracebacks.</div>
+        
+        <div class="tax"></div>
+      </div>
+
+      <div class="card" style="--c:#32d583">
+        <div class="ct"><span class="dot"></span><span class="tt">HSTS emitted on HTTPS responses</span>
+          <span class="probe">headers/hsts-ok</span></div>
+        <div class="dt">trusted-proxy HTTPS (X-Forwarded-Proto): max-age=63072000; includeSubDomains</div>
+        
+        <div class="tax"></div>
+      </div>
+
+      <div class="card" style="--c:#32d583">
+        <div class="ct"><span class="dot"></span><span class="tt">API responses marked no-store</span>
+          <span class="probe">headers/api-cache-ok</span></div>
+        <div class="dt">/api/* sets Cache-Control: no-store.</div>
+        
+        <div class="tax"></div>
+      </div>
+
+      <div class="card" style="--c:#32d583">
+        <div class="ct"><span class="dot"></span><span class="tt">No server cookies issued (header-based ownership)</span>
+          <span class="probe">headers/no-cookies</span></div>
+        <div class="dt">Ownership rides X-Device-Id, not a cookie — CSRF surface is reduced.</div>
+        
+        <div class="tax"></div>
+      </div>
+
+      <div class="card" style="--c:#32d583">
+        <div class="ct"><span class="dot"></span><span class="tt">No CORS Origin reflection</span>
+          <span class="probe">headers/cors-ok</span></div>
+        <div class="dt">API does not reflect an arbitrary Origin.</div>
+        
+        <div class="tax"></div>
+      </div>
+
+      <div class="card" style="--c:#32d583">
+        <div class="ct"><span class="dot"></span><span class="tt">TempMail create button works in a real browser</span>
+          <span class="probe">browser/ui-wiring-ok</span></div>
+        <div class="dt">Clicked create; mailbox address rendered (xciati…@…).</div>
+        
+        <div class="tax"></div>
+      </div>
+
+      <div class="card" style="--c:#32d583">
+        <div class="ct"><span class="dot"></span><span class="tt">No CSP violations on any page in a real browser</span>
+          <span class="probe">browser/csp-clean</span></div>
+        <div class="dt">11 pages loaded in Chromium with zero policy violations.</div>
+        
+        <div class="tax"></div>
+      </div>
+
+      <div class="card" style="--c:#32d583">
+        <div class="ct"><span class="dot"></span><span class="tt">No uncaught JavaScript errors on page load</span>
+          <span class="probe">browser/js-clean</span></div>
+        <div class="dt">11 pages loaded without uncaught exceptions.</div>
+        
+        <div class="tax"></div>
+      </div>
+
+      <div class="card" style="--c:#32d583">
+        <div class="ct"><span class="dot"></span><span class="tt">No source/secret/VCS/db files reachable</span>
+          <span class="probe">disclosure/disclosure-ok</span></div>
+        <div class="dt">None of the sensitive paths returned retrievable content.</div>
+        
+        <div class="tax"></div>
+      </div>
+
+      <div class="card" style="--c:#32d583">
+        <div class="ct"><span class="dot"></span><span class="tt">Mailbox custom_local rejects/escapes metachars</span>
+          <span class="probe">injection/xss-mailbox-ok</span></div>
+        <div class="dt">No raw HTML reflected from custom_local.</div>
+        
+        <div class="tax"></div>
+      </div>
+
+      <div class="card" style="--c:#32d583">
+        <div class="ct"><span class="dot"></span><span class="tt">Burn stores opaque ciphertext (server is zero-knowledge of notes)</span>
+          <span class="probe">injection/burn-e2e-ok</span></div>
+        <div class="dt">Server returned only the encrypted envelope; no plaintext/script leaked.</div>
+        
+        <div class="tax"></div>
+      </div>
+
+      <div class="card" style="--c:#32d583">
+        <div class="ct"><span class="dot"></span><span class="tt">File endpoints resist path traversal</span>
+          <span class="probe">injection/path-traversal-ok</span></div>
+        <div class="dt">Traversal tokens/indices returned no host files (opaque-token + index design).</div>
+        
+        <div class="tax"></div>
+      </div>
+
+      <div class="card" style="--c:#32d583">
+        <div class="ct"><span class="dot"></span><span class="tt">No SQL errors from quote/semicolon fuzzing</span>
+          <span class="probe">injection/sqli-ok</span></div>
+        <div class="dt">Token lookups appear parameterised; no SQL error leakage.</div>
+        
+        <div class="tax"></div>
+      </div>
+
+      <div class="card" style="--c:#32d583">
+        <div class="ct"><span class="dot"></span><span class="tt">No server-side template evaluation of input</span>
+          <span class="probe">injection/ssti-ok</span></div>
+        <div class="dt">{{7*7}} was not evaluated.</div>
+        
+        <div class="tax"></div>
+      </div>
+
+      <div class="card" style="--c:#32d583">
+        <div class="ct"><span class="dot"></span><span class="tt">Host header not reflected into content</span>
+          <span class="probe">injection/host-header-ok</span></div>
+        <div class="dt">4 forged Host/X-Forwarded-Host variants were not reflected.</div>
+        
+        <div class="tax"></div>
+      </div>
+
+      <div class="card" style="--c:#32d583">
+        <div class="ct"><span class="dot"></span><span class="tt">Publisher-open rejects foreign device (ownership enforced)</span>
+          <span class="probe">authz/idor-burn-ok</span></div>
+        <div class="dt">Device B refused on device A&#x27;s drop (403 &#x27;Not your drop&#x27;).</div>
+        
+        <div class="tax"></div>
+      </div>
+
+      <div class="card" style="--c:#32d583">
+        <div class="ct"><span class="dot"></span><span class="tt">Storage listing fails closed for anon</span>
+          <span class="probe">authz/anon-storage-ok</span></div>
+        <div class="dt">No objects leaked without a device id (status 200).</div>
+        
+        <div class="tax"></div>
+      </div>
+
+      <div class="card" style="--c:#32d583">
+        <div class="ct"><span class="dot"></span><span class="tt">Burn &#x27;mine&#x27; is device-scoped</span>
+          <span class="probe">authz/burn-mine-scoped</span></div>
+        <div class="dt">Listing is empty for anon / isolated per device.</div>
+        
+        <div class="tax"></div>
+      </div>
+
+      <div class="card" style="--c:#32d583">
+        <div class="ct"><span class="dot"></span><span class="tt">Console control plane is gated/disabled</span>
+          <span class="probe">authz/console-control-gate</span></div>
+        <div class="dt">Control POST refused (status 403).</div>
+        
+        <div class="tax"></div>
+      </div>
+
+      <div class="card" style="--c:#32d583">
+        <div class="ct"><span class="dot"></span><span class="tt">SSH key mutation scoped to owner</span>
+          <span class="probe">authz/idor-ssh-ok</span></div>
+        <div class="dt">Foreign-device delete refused (status 404).</div>
+        
+        <div class="tax"></div>
+      </div>
+
+      <div class="card" style="--c:#32d583">
+        <div class="ct"><span class="dot"></span><span class="tt">Intent creation fails closed when misconfigured</span>
+          <span class="probe">payments/intent-failclosed</span></div>
+        <div class="dt">No address handed out (status 503); no fallback.</div>
+        
+        <div class="tax"></div>
+      </div>
+
+      <div class="card" style="--c:#32d583">
+        <div class="ct"><span class="dot"></span><span class="tt">Malformed TXIDs rejected</span>
+          <span class="probe">payments/txid-malformed-ok</span></div>
+        <div class="dt">All malformed TXIDs were refused.</div>
+        
+        <div class="tax"></div>
+      </div>
+
+      <div class="card" style="--c:#32d583">
+        <div class="ct"><span class="dot"></span><span class="tt">Fabricated TXID rejected (fail-closed)</span>
+          <span class="probe">payments/txid-fabricated-ok</span></div>
+        <div class="dt">Non-existent TXID refused (status 404): {&quot;error&quot;:&quot;Payment intent not found or already used&quot;,&quot;success&quot;:false} </div>
+        
+        <div class="tax"></div>
+      </div>
+
+      <div class="card" style="--c:#32d583">
+        <div class="ct"><span class="dot"></span><span class="tt">Payment-intent creation is rate limited</span>
+          <span class="probe">payments/intent-ratelimit</span></div>
+        <div class="dt">429 after 20 rapid intents.</div>
+        
+        <div class="tax"></div>
+      </div>
+
+      <div class="card" style="--c:#32d583">
+        <div class="ct"><span class="dot"></span><span class="tt">Opaque tokens are high-entropy and unique</span>
+          <span class="probe">tokens/token-strong</span></div>
+        <div class="dt">8 samples, min length 24, ~5.69 bits/char, no collisions.</div>
+        
+        <div class="tax"></div>
+      </div>
+
+      <div class="card" style="--c:#32d583">
+        <div class="ct"><span class="dot"></span><span class="tt">Mailbox creation throttles bursts</span>
+          <span class="probe">dos/ratelimit-mailbox</span></div>
+        <div class="dt">429 after 9 rapid requests.</div>
+        
+        <div class="tax"></div>
+      </div>
+<footer>NESS RED TEAM — self-pentest console · real HTTP against a live target, no mocks · PrivateNess Network</footer>
+</div></body></html>

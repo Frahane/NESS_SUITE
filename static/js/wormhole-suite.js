@@ -1,34 +1,6 @@
-/* Suite chrome for Wormhole pages: theme toggle + intelligent back */
+/* Suite chrome for Wormhole pages: shared theme controller + intelligent back */
 (function () {
   "use strict";
-
-  function applyTheme(theme) {
-    if (theme === "light") {
-      document.documentElement.setAttribute("data-theme", "light");
-    } else {
-      document.documentElement.removeAttribute("data-theme");
-    }
-    try {
-      localStorage.setItem("ness_theme", theme === "light" ? "light" : "dark");
-    } catch (e) {}
-  }
-
-  function currentTheme() {
-    try {
-      return localStorage.getItem("ness_theme") === "light" ? "light" : "dark";
-    } catch (e) {
-      return "dark";
-    }
-  }
-
-  function bindTheme() {
-    var btn = document.getElementById("theme-toggle");
-    if (!btn || btn.getAttribute("data-bound") === "1") return;
-    btn.setAttribute("data-bound", "1");
-    btn.addEventListener("click", function () {
-      applyTheme(currentTheme() === "light" ? "dark" : "light");
-    });
-  }
 
   /** Same-origin suite paths we may safely history.back() into. */
   function isSuitePath(pathname) {
@@ -134,7 +106,6 @@
   }
 
   function boot() {
-    bindTheme();
     bindBack();
   }
 

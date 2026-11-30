@@ -148,10 +148,19 @@ main() {
   ask SMTP_FALLBACK "SMTP fallback port" "2525"
 
   echo
-  info "Payments (NCH treasury — REQUIRED in production)"
-  local NCH_ADDR EXPLORERS
-  ask NCH_ADDR "NCH_PAYMENT_ADDRESS (treasury)" ""
-  [[ -n "$NCH_ADDR" ]] || die "NCH_PAYMENT_ADDRESS is required for production."
+  info "Payments (PrivateNess / NCH)"
+  local USE_XPUB NCH_ADDR NCH_ACCOUNT_XPUB EXPLORERS
+  ask_yn USE_XPUB "Enable unique BIP44 xPub deposit addresses (recommended; requires the Account xPub)?" "Y"
+  if [[ "$USE_XPUB" == "1" ]]; then
+    # Collect the minimum required public key only after dependency install,
+    # immediately before validation and protected .env generation.
+    NCH_ADDR=""
+  else
+    warn "Legacy shared-address mode selected. This is not unique-address settlement."
+    ask NCH_ADDR "NCH_PAYMENT_ADDRESS (legacy treasury)" ""
+    [[ -n "$NCH_ADDR" ]] || die "NCH_PAYMENT_ADDRESS is required in legacy mode."
+    NCH_ACCOUNT_XPUB=""
+  fi
   ask EXPLORERS "NESS_EXPLORER_URLS (comma-separated)" \
     "https://ness-explorer.magnetosphere.net,https://explorer.privateness.network"
 
@@ -232,14 +241,24 @@ EOF
       --exclude 'static/og/' \
       --exclude 'app_flat_backup.py' \
       --exclude '.pytest_cache/' \
+      --exclude '.env' \
+      --exclude '.env.*' \
       "$SRC/" "$INSTALL_DIR/"
   else
-    # fallback
-    find "$INSTALL_DIR" -mindepth 1 -maxdepth 1 ! -name 'data' ! -name '.venv' ! -name '.env' -exec rm -rf {} +
-    cp -a "$SRC/." "$INSTALL_DIR/"
-    rm -rf "$INSTALL_DIR/.git" "$INSTALL_DIR/.venv" "$INSTALL_DIR/__pycache__" \
-      "$INSTALL_DIR"/*.db "$INSTALL_DIR/burn_data" "$INSTALL_DIR/storage_data" \
-      "$INSTALL_DIR/app_flat_backup.py" 2>/dev/null || true
+    # Safe fallback copy: remove stale managed code, never touch deployment
+    # .env files, databases, or persistent data directories.
+    find "$INSTALL_DIR" -maxdepth 1 -type f -name '*.py' -delete
+    for item in README.md requirements.txt templates static scripts docs; do
+      rm -rf "$INSTALL_DIR/$item"
+    done
+    rm -f "$INSTALL_DIR/README.md" "$INSTALL_DIR/requirements.txt"
+    for item in "$SRC"/*.py "$SRC"/README.md "$SRC"/requirements.txt \
+                "$SRC"/templates "$SRC"/static "$SRC"/scripts "$SRC"/docs; do
+      [[ -e "$item" ]] || continue
+      [[ "$(basename "$item")" == "app_flat_backup.py" ]] && continue
+      rm -rf "$INSTALL_DIR/$(basename "$item")"
+      cp -a "$item" "$INSTALL_DIR/$(basename "$item")"
+    done
   fi
 
   mkdir -p "$INSTALL_DIR/data" "$INSTALL_DIR/burn_data" "$INSTALL_DIR/storage_data"
@@ -256,6 +275,15 @@ EOF
   pip install -r "$INSTALL_DIR/requirements.txt" -q
   deactivate
   ok "Dependencies installed"
+
+  if [[ "$USE_XPUB" == "1" ]]; then
+    ask_secret NCH_ACCOUNT_XPUB "Account xPub (depth 3)"
+    [[ -n "$NCH_ACCOUNT_XPUB" ]] || die "Account xPub is required."
+    info "Validating Account xPub derivation against all three wallet receive-address vectors"
+    printf '%s\n' "$NCH_ACCOUNT_XPUB" \
+      | "$INSTALL_DIR/.venv/bin/python" "$INSTALL_DIR/scripts/validate_nch_xpub.py" --stdin \
+      || die "xPub validation failed. Refusing to generate a production configuration."
+  fi
 
   # ── .env ────────────────────────────────────────────────────────────────
   local ENV_FILE="$INSTALL_DIR/.env"
@@ -276,11 +304,14 @@ SMTP_PORT=$SMTP_PORT
 SMTP_FALLBACK_PORT=$SMTP_FALLBACK
 DB_PATH=$INSTALL_DIR/data/ness_suite.db
 
+NCH_XPUB_ENABLED=$USE_XPUB
+NCH_XPUB_WALLET_ID=privateness-treasury
+NCH_ACCOUNT_XPUB=$NCH_ACCOUNT_XPUB
 NCH_PAYMENT_ADDRESS=$NCH_ADDR
 NESS_EXPLORER_URLS=$EXPLORERS
-PAYMENT_TX_MAX_AGE_SEC=604800
+PAYMENT_TX_MAX_AGE_SEC=1800
 EXPLORER_TIMEOUT_SEC=12
-PAYMENT_MIN_CONFIRMATIONS=0
+PAYMENT_MIN_CONFIRMATIONS=6
 TRUSTED_PROXIES=127.0.0.1,::1
 
 # Never enable on a public host
@@ -294,6 +325,7 @@ EMERCOIN_RPC_USER=$EMC_USER
 EMERCOIN_RPC_PASS=$EMC_PASS
 SSH_ALLOW_LOCAL_ACTIVATE=0
 EOF
+  unset NCH_ACCOUNT_XPUB
   # If we wrote .env.new, remember; else .env
   if [[ "$ENV_FILE" == *.new ]]; then
     warn "Review and merge $ENV_FILE into $INSTALL_DIR/.env"
@@ -448,7 +480,8 @@ ${C_BOLD}Mail (public MX)${C_RST}
 ${C_BOLD}Security checklist${C_RST}
   • FLASK_DEBUG must stay off
   • TRUSTED_PROXIES only includes your real reverse proxy
-  • Keep NCH_PAYMENT_ADDRESS under your control
+  • Keep the NCH Account xPub private to the server (public derivation key; privacy-sensitive)
+  • Legacy mode, when selected, uses one shared address and is not xPub settlement
   • SSH Access NVS needs Emercoin RPC only if you use Activate on-chain
   • Back up ${INSTALL_DIR}/data and ${INSTALL_DIR}/.env
 

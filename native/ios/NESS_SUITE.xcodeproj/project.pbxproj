@@ -1,0 +1,165 @@
+// !$*UTF8*$!
+{
+  archiveVersion = 1;
+  classes = {};
+  objectVersion = 56;
+  objects = {
+/* Begin PBXBuildFile section */
+    A10000000000000000000001 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001 /* AppDelegate.swift */; };
+    A10000000000000000000002 /* NESSMainViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000002 /* NESSMainViewController.swift */; };
+    A10000000000000000000007 /* NativeDeviceIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000010 /* NativeDeviceIdentity.swift */; };
+    A10000000000000000000011 /* NativePushRegistrar.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000011 /* NativePushRegistrar.swift */; };
+    A10000000000000000000012 /* NESSCallCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000012 /* NESSCallCoordinator.swift */; };
+    A10000000000000000000014 /* NESSNativeMediaSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000014 /* NESSNativeMediaSession.swift */; };
+    A10000000000000000000015 /* NativeSuiteNotificationRegistrar.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000015 /* NativeSuiteNotificationRegistrar.swift */; };
+    A10000000000000000000016 /* NativeSuiteNotificationContract.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000016 /* NativeSuiteNotificationContract.swift */; };
+    A10000000000000000000003 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000003 /* Assets.xcassets */; };
+    A10000000000000000000004 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000004 /* LaunchScreen.storyboard */; };
+    A10000000000000000000005 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A20000000000000000000008 /* UIKit.framework */; };
+    A10000000000000000000006 /* WebKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A20000000000000000000009 /* WebKit.framework */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+    A20000000000000000000001 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+    A20000000000000000000002 /* NESSMainViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NESSMainViewController.swift; sourceTree = "<group>"; };
+    A20000000000000000000003 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+    A20000000000000000000004 /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
+    A20000000000000000000005 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+    A20000000000000000000006 /* Native.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/Native.xcconfig; sourceTree = "<group>"; };
+    A20000000000000000000010 /* NativeDeviceIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeDeviceIdentity.swift; sourceTree = "<group>"; };
+    A20000000000000000000011 /* NativePushRegistrar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePushRegistrar.swift; sourceTree = "<group>"; };
+    A20000000000000000000012 /* NESSCallCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NESSCallCoordinator.swift; sourceTree = "<group>"; };
+    A20000000000000000000013 /* NESS_SUITE.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = NESS_SUITE.entitlements; sourceTree = "<group>"; };
+    A20000000000000000000014 /* NESSNativeMediaSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NESSNativeMediaSession.swift; sourceTree = "<group>"; };
+    A20000000000000000000015 /* NativeSuiteNotificationRegistrar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeSuiteNotificationRegistrar.swift; sourceTree = "<group>"; };
+    A20000000000000000000016 /* NativeSuiteNotificationContract.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeSuiteNotificationContract.swift; sourceTree = "<group>"; };
+    A20000000000000000000007 /* NESS_SUITE.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NESS_SUITE.app; sourceTree = BUILT_PRODUCTS_DIR; };
+    A20000000000000000000008 /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
+    A20000000000000000000009 /* WebKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WebKit.framework; path = System/Library/Frameworks/WebKit.framework; sourceTree = SDKROOT; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+    A30000000000000000000001 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000005 /* UIKit.framework in Frameworks */, A10000000000000000000006 /* WebKit.framework in Frameworks */,); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+    A40000000000000000000001 = {
+      isa = PBXGroup;
+      children = (
+        A40000000000000000000002 /* NESS_SUITE */,
+        A40000000000000000000003 /* Frameworks */,
+        A40000000000000000000004 /* Products */,
+        A20000000000000000000006 /* Native.xcconfig */,
+      );
+      sourceTree = "<group>";
+    };
+    A40000000000000000000002 /* NESS_SUITE */ = {
+      isa = PBXGroup;
+      path = NESS_SUITE;
+      sourceTree = "<group>";
+      children = (
+        A20000000000000000000001 /* AppDelegate.swift */,
+        A20000000000000000000002 /* NESSMainViewController.swift */,
+        A20000000000000000000010 /* NativeDeviceIdentity.swift */,
+        A20000000000000000000011 /* NativePushRegistrar.swift */,
+        A20000000000000000000012 /* NESSCallCoordinator.swift */,
+        A20000000000000000000014 /* NESSNativeMediaSession.swift */,
+        A20000000000000000000015 /* NativeSuiteNotificationRegistrar.swift */,
+        A20000000000000000000016 /* NativeSuiteNotificationContract.swift */,
+        A20000000000000000000013 /* NESS_SUITE.entitlements */,
+        A20000000000000000000003 /* Assets.xcassets */,
+        A20000000000000000000004 /* LaunchScreen.storyboard */,
+        A20000000000000000000005 /* Info.plist */,
+      );
+    };
+    A40000000000000000000003 /* Frameworks */ = {
+      isa = PBXGroup;
+      children = (A20000000000000000000008 /* UIKit.framework */, A20000000000000000000009 /* WebKit.framework */,);
+      name = Frameworks;
+      sourceTree = "<group>";
+    };
+    A40000000000000000000004 /* Products */ = {isa = PBXGroup; children = (A20000000000000000000007 /* NESS_SUITE.app */,); name = Products; sourceTree = "<group>"; };
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+    A50000000000000000000001 /* NESS_SUITE */ = {
+      isa = PBXNativeTarget;
+      buildConfigurationList = A70000000000000000000002 /* Build configuration list for PBXNativeTarget */;
+      buildPhases = (A30000000000000000000002 /* Sources */, A30000000000000000000001 /* Frameworks */, A30000000000000000000003 /* Resources */,);
+      buildRules = ();
+      dependencies = ();
+      name = NESS_SUITE;
+      productName = NESS_SUITE;
+      productReference = A20000000000000000000007 /* NESS_SUITE.app */;
+      productType = "com.apple.product-type.application";
+    };
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+    A60000000000000000000001 /* Project object */ = {
+      isa = PBXProject;
+      attributes = { BuildIndependentTargetsInParallel = 1; LastUpgradeCheck = 2600; TargetAttributes = { A50000000000000000000001 = {CreatedOnToolsVersion = 26.0;};};};
+      buildConfigurationList = A70000000000000000000001 /* Build configuration list for PBXProject */;
+      compatibilityVersion = "Xcode 14.0";
+      developmentRegion = en;
+      hasScannedForEncodings = 0;
+      knownRegions = (en, Base,);
+      mainGroup = A40000000000000000000001;
+      productRefGroup = A40000000000000000000004 /* Products */;
+      projectDirPath = "";
+      projectRoot = "";
+      targets = (A50000000000000000000001 /* NESS_SUITE */,);
+    };
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+    A30000000000000000000002 /* Sources */ = {
+      isa = PBXSourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = (
+        A10000000000000000000001 /* AppDelegate.swift in Sources */,
+        A10000000000000000000002 /* NESSMainViewController.swift in Sources */,
+        A10000000000000000000007 /* NativeDeviceIdentity.swift in Sources */,
+        A10000000000000000000011 /* NativePushRegistrar.swift in Sources */,
+        A10000000000000000000012 /* NESSCallCoordinator.swift in Sources */,
+        A10000000000000000000014 /* NESSNativeMediaSession.swift in Sources */,
+        A10000000000000000000015 /* NativeSuiteNotificationRegistrar.swift in Sources */,
+        A10000000000000000000016 /* NativeSuiteNotificationContract.swift in Sources */,
+      );
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXResourcesBuildPhase section */
+    A30000000000000000000003 /* Resources */ = {
+      isa = PBXResourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = (A10000000000000000000003 /* Assets.xcassets in Resources */, A10000000000000000000004 /* LaunchScreen.storyboard in Resources */,);
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+/* End PBXResourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+    A80000000000000000000001 /* Project Debug */ = {isa = XCBuildConfiguration; buildSettings = {ALWAYS_SEARCH_USER_PATHS = NO; CLANG_ENABLE_MODULES = YES; CLANG_ENABLE_OBJC_ARC = YES; IPHONEOS_DEPLOYMENT_TARGET = 15.0; SDKROOT = iphoneos; SWIFT_VERSION = 5.9;}; name = Debug;};
+    A80000000000000000000002 /* Project Release */ = {isa = XCBuildConfiguration; buildSettings = {ALWAYS_SEARCH_USER_PATHS = NO; CLANG_ENABLE_MODULES = YES; CLANG_ENABLE_OBJC_ARC = YES; IPHONEOS_DEPLOYMENT_TARGET = 15.0; SDKROOT = iphoneos; SWIFT_VERSION = 5.9;}; name = Release;};
+    A80000000000000000000003 /* Target Debug */ = {
+      isa = XCBuildConfiguration;
+      baseConfigurationReference = A20000000000000000000006 /* Native.xcconfig */;
+      buildSettings = {ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_ENTITLEMENTS = NESS_SUITE/NESS_SUITE.entitlements; CURRENT_PROJECT_VERSION = 1; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = NESS_SUITE/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 15.0; NESS_APS_ENVIRONMENT = development; PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_VERSION = 5.9; TARGETED_DEVICE_FAMILY = "1,2";};
+      name = Debug;
+    };
+    A80000000000000000000004 /* Target Release */ = {
+      isa = XCBuildConfiguration;
+      baseConfigurationReference = A20000000000000000000006 /* Native.xcconfig */;
+      buildSettings = {ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_ENTITLEMENTS = NESS_SUITE/NESS_SUITE.entitlements; CURRENT_PROJECT_VERSION = 1; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = NESS_SUITE/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 15.0; NESS_APS_ENVIRONMENT = production; PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_VERSION = 5.9; TARGETED_DEVICE_FAMILY = "1,2";};
+      name = Release;
+    };
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+    A70000000000000000000001 /* Project config list */ = {isa = XCConfigurationList; buildConfigurations = (A80000000000000000000001 /* Project Debug */, A80000000000000000000002 /* Project Release */,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+    A70000000000000000000002 /* Target config list */ = {isa = XCConfigurationList; buildConfigurations = (A80000000000000000000003 /* Target Debug */, A80000000000000000000004 /* Target Release */,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+/* End XCConfigurationList section */
+  };
+  rootObject = A60000000000000000000001 /* Project object */;
+}

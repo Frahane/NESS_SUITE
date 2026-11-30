@@ -50,6 +50,18 @@ def _env_float(key: str, default: float) -> float:
         return default
 
 
+def _env_bool(key: str, default: bool = False) -> bool:
+    raw = _env(key)
+    if raw is None:
+        return default
+    value = raw.strip().lower()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"{key} must be an explicit boolean value")
+
+
 # ── Paths ────────────────────────────────────────────────────────────────
 DB_PATH = _env("DB_PATH", str(BASE_DIR / "tempmail.db"))
 
@@ -69,10 +81,15 @@ DOMAIN = MAIL_DOMAIN
 CLEANUP_INTERVAL = _env_int("CLEANUP_INTERVAL", 60)
 
 # ── Payments (PrivateNess / NCH) ─────────────────────────────────────────
-NCH_PAYMENT_ADDRESS = _env(
-    "NCH_PAYMENT_ADDRESS",
-    "NESS1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh",
-)
+# Legacy address is intentionally blank by default. It is used only when an
+# operator explicitly sets NCH_XPUB_ENABLED=0 and configures this value.
+NCH_PAYMENT_ADDRESS = (_env("NCH_PAYMENT_ADDRESS", "") or "").strip()
+
+# Watch-only BIP44 receiving-address derivation. The xPub itself must be supplied
+# through the deployment environment or .env; never commit it to the project.
+NCH_XPUB_ENABLED = _env_bool("NCH_XPUB_ENABLED", True)
+NCH_ACCOUNT_XPUB = (_env("NCH_ACCOUNT_XPUB", "") or "").strip()
+NCH_XPUB_WALLET_ID = (_env("NCH_XPUB_WALLET_ID", "privateness-treasury") or "privateness-treasury").strip()
 
 # Public site origin for absolute Open Graph URLs (optional).
 # Example: https://suite.example.com — if empty, built from each request.
@@ -89,7 +106,18 @@ if not NESS_EXPLORER_URLS:
 
 PAYMENT_TX_MAX_AGE_SEC = _env_int("PAYMENT_TX_MAX_AGE_SEC", 30 * 60)  # 30 min window; intents are primary anti-frontrun
 EXPLORER_TIMEOUT_SEC = _env_int("EXPLORER_TIMEOUT_SEC", 12)
-PAYMENT_MIN_CONFIRMATIONS = _env_int("PAYMENT_MIN_CONFIRMATIONS", 0)
+# A zero-confirmation payment is never sufficient for service activation.
+# Six confirmations are the hard security floor. Operators may raise this,
+# but configuration can never lower the settlement policy below six.
+PAYMENT_MIN_CONFIRMATIONS = max(6, _env_int("PAYMENT_MIN_CONFIRMATIONS", 6))
+
+# ── HTTP Strict Transport Security (HSTS) ───────────────────────────────
+# Emit only for HTTPS, directly or through an explicitly trusted proxy.
+HSTS_ENABLED = _env_bool("HSTS_ENABLED", True)
+HSTS_MAX_AGE = max(0, _env_int("HSTS_MAX_AGE", 63072000))  # 2 years
+HSTS_INCLUDE_SUBDOMAINS = _env_bool("HSTS_INCLUDE_SUBDOMAINS", False)
+# Preload is an irreversible operational commitment; opt in explicitly.
+HSTS_PRELOAD = _env_bool("HSTS_PRELOAD", False)
 
 # Comma-separated peers allowed to set X-Forwarded-For
 _proxies = _env("TRUSTED_PROXIES", "127.0.0.1,::1") or ""

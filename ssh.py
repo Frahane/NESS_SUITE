@@ -28,6 +28,8 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+from notifications import device_id_from_owner_key
+
 from config import (
     BASE_DIR,
     DB_PATH,
@@ -35,10 +37,11 @@ from config import (
     EMERCOIN_RPC_PASS,
     EMERCOIN_RPC_URL,
     EMERCOIN_RPC_USER,
-    NCH_PAYMENT_ADDRESS,
     SSH_MAX_KEYS_PER_DEVICE,
     SSH_TIERS,
 )
+from payment_security import payment_intent_is_live
+from payment_intents import create_payment_intent as persist_payment_intent, PaymentIntentError
 
 try:
     from config import SSH_ALLOW_LOCAL_ACTIVATE
@@ -296,6 +299,10 @@ def cleanup_ssh_expired(db_path: str | None = None) -> int:
 def register(app, deps: dict):
 
     global _deps
+    required_security_deps = ("_tx_already_used", "_claim_tx")
+    missing = [name for name in required_security_deps if not callable(deps.get(name))]
+    if missing:
+        raise RuntimeError("NESS SSH payment security dependencies missing: " + ", ".join(missing))
     _deps = deps
     get_db = deps["get_db"]
     jsonify = deps["jsonify"]
@@ -307,8 +314,8 @@ def register(app, deps: dict):
     rate_global = deps.get("_rate_global")
     client_device_id = deps.get("_client_device_id")
     owner_key = deps.get("_owner_key")
-    claim_tx = deps.get("_claim_tx")
-    tx_already = deps.get("_tx_already_used")
+    claim_tx = deps["_claim_tx"]
+    tx_already = deps["_tx_already_used"]
     verify_nch = deps.get("verify_nch_payment_on_chain")
     ExplorerUnavailable = deps.get("ExplorerUnavailable")
     PaymentVerificationError = deps.get("PaymentVerificationError")
@@ -336,6 +343,12 @@ def register(app, deps: dict):
             except Exception:
                 return f"ssh:{d}"
         return f"ssh:{d}"
+
+    def _notify_owner(db, owner_id, event_type, dedupe_key):
+        enqueue = deps.get("_enqueue_notification")
+        device_id = device_id_from_owner_key(owner_id, "ssh")
+        if enqueue:
+            enqueue(db, device_id, "ssh", event_type, dedupe_key=dedupe_key)
 
     # Schema on register
     try:
@@ -391,7 +404,7 @@ def register(app, deps: dict):
             "product": "ssh",
             "rpc_configured": rpc_configured(),
             "nvs_days": int(EMERCOIN_NVS_DAYS or 365),
-            "pay_address": NCH_PAYMENT_ADDRESS,
+            "payment_flow": "create_intent_for_unique_address",
             "entitlement": ent,
             "tiers": tiers,
         })
@@ -577,6 +590,7 @@ def register(app, deps: dict):
                WHERE id = ?""",
             (nvs, now, kid),
         )
+        _notify_owner(db, owner, "key_activated", f"ssh:key-activated:{kid}")
         db.commit()
         row = db.execute("SELECT * FROM ssh_keys WHERE id = ?", (kid,)).fetchone()
         return jsonify({"success": True, "key": _row_public(row)})
@@ -643,28 +657,20 @@ def register(app, deps: dict):
         created = now.replace(microsecond=0).isoformat()
         price = int(meta["price_nch"])
         db = get_db()
-        db.execute(
-            """
-            INSERT INTO payment_intents
-              (intent_id, plan, amount_nch, pay_address, status, created_at, expires_at, product)
-            VALUES (?, ?, ?, ?, 'pending', ?, ?, 'ssh')
-            """,
-            (
-                intent_id,
-                f"ssh:{plan}",
-                price,
-                NCH_PAYMENT_ADDRESS,
-                created,
-                expires_at,
-            ),
-        )
-        db.commit()
+        try:
+            created_intent = persist_payment_intent(
+                db, intent_id=intent_id, product="ssh", plan=f"ssh:{plan}",
+                amount_nch=price, created_at=created, expires_at=expires_at,
+            )
+        except PaymentIntentError as exc:
+            print(f"[SSH] payment intent creation refused: {exc}")
+            return jsonify({"success": False, "error": str(exc)}), 503
         return jsonify({
             "success": True,
             "intent_id": intent_id,
             "plan": plan,
             "amount_nch": price,
-            "pay_address": NCH_PAYMENT_ADDRESS,
+            "pay_address": created_intent["pay_address"],
             "expires_at": expires_at,
             "max_keys": int(meta["max_keys"]),
             "ttl_minutes": int(meta.get("ttl_minutes") or 0),
@@ -708,17 +714,11 @@ def register(app, deps: dict):
         if (intent["plan"] or "") != f"ssh:{plan}":
             return jsonify({"success": False, "error": "Plan mismatch"}), 400
         required_nch = int(intent["amount_nch"])
-        try:
-            intent_exp = datetime.fromisoformat(intent["expires_at"])
-            if intent_exp.tzinfo is None:
-                intent_exp = intent_exp.replace(tzinfo=timezone.utc)
-            if intent_exp <= datetime.now(timezone.utc):
-                return jsonify({"success": False, "error": "Payment intent expired"}), 410
-        except Exception:
-            pass
+        if not payment_intent_is_live(intent):
+            return jsonify({"success": False, "error": "Payment intent expired or invalid"}), 410
 
         txid = normalize_txid(tx_hash)
-        if tx_already and tx_already(db, txid):
+        if tx_already(db, txid, product="ssh", intent_id=intent_id):
             return jsonify({"success": False, "error": "This transaction was already used."}), 409
 
         if not verify_nch:
@@ -726,9 +726,10 @@ def register(app, deps: dict):
         try:
             chain = verify_nch(
                 tx_hash,
-                expected_address=NCH_PAYMENT_ADDRESS,
+                expected_address=intent["pay_address"],
                 min_hours=required_nch,
                 exact_amount=False,
+                not_before=intent["created_at"],
             )
         except Exception as exc:
             if ExplorerUnavailable and isinstance(exc, ExplorerUnavailable):
@@ -741,7 +742,11 @@ def register(app, deps: dict):
 
         if not claim_tx:
             return jsonify({"success": False, "error": "Payment claim unavailable"}), 503
-        if not claim_tx(db, txid, "ssh", amount_nch=required_nch, ref_id=plan):
+        if not claim_tx(
+            db, txid, "ssh", amount_nch=required_nch, ref_id=plan, intent_id=intent_id,
+            block_seq=chain.get("block_seq"), block_hash=chain.get("block_hash"),
+            confirmations=chain.get("confirmations"),
+        ):
             return jsonify({"success": False, "error": "Transaction already used."}), 409
 
         ttl = int(meta.get("ttl_minutes") or 10080)
@@ -788,6 +793,7 @@ def register(app, deps: dict):
                 """,
                 (owner, plan, txid, required_nch, max_keys, created, expires_at),
             )
+            _notify_owner(db, owner, "license_activated", f"ssh:license-activated:{txid}")
             db.commit()
         except Exception as exc:
             print(f"[SSH] CRITICAL license insert after claim: {exc} tx={txid[:16]}…")

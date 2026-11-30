@@ -1,0 +1,81 @@
+{
+  "release": "M5.3.1.3C",
+  "title": "NESS SUITE Device Settings & Service Notification Integrity Audit",
+  "date": "2026-11-28",
+  "baseline_archive": "NESS_SUITE_QR_Camera_Permission_Unblock_M5_3_1_3B_2026-11-28.zip",
+  "device_settings_svg": {
+    "status": "source_fixed",
+    "viewBox": "0 0 24 24",
+    "css_box_px": [18, 18],
+    "preserve_aspect_ratio": "xMidYMid meet",
+    "fixed_flex_basis": "18px",
+    "aspect_ratio": "1 / 1",
+    "contract_test": "passed"
+  },
+  "browser_pwa_notifications": {
+    "status": "source_implemented_not_operationally_qualified",
+    "transport": "web-push",
+    "scope": "browser-pwa",
+    "services": [
+      {"service": "tempmail", "events": ["new_message"], "trigger": "SMTP message successfully inserted", "path": "/"},
+      {"service": "burn", "events": ["drop_accessed"], "trigger": "download quota claim committed; not full transfer completion", "path": "/burn"},
+      {"service": "pay", "events": ["payment_received"], "trigger": "on-chain verified invoice paid-state commit", "path": "/invoice"},
+      {"service": "ssh", "events": ["key_activated", "license_activated"], "trigger": "NVS key activation commit or paid license commit", "path": "/ssh-access"},
+      {"service": "storage", "events": ["object_created"], "trigger": "backend upload and private object metadata commit", "path": "/storage"},
+      {"service": "wormhole", "events": ["license_activated"], "trigger": "paid Wormhole tool license commit", "path": "/wormhole"}
+    ],
+    "internal_event": {"service": "system", "event": "test", "not_user_selectable": true, "target_subscription_scoped": true},
+    "privacy": "payload contains opaque event ID, service, event type and expiry only; service worker derives title, body and destination locally",
+    "delivery_semantics": "at_least_once",
+    "max_active_subscriptions_per_device": 8,
+    "max_concurrent_endpoints_per_event": 8,
+    "provider_timeout_seconds": 10,
+    "event_lease_seconds": 60,
+    "max_failed_attempts": 4,
+    "business_event_ttl_default_seconds": 259200,
+    "business_event_ttl_max_seconds": 604800,
+    "test_event_ttl_seconds": 300,
+    "fixed_defects": [
+      "Burn namespaced owner key no longer silently fails the bare device-ID contract",
+      "test alerts are delivered only to the exact active subscription that requested them",
+      "existing outbox schema is migrated additively for target_subscription_id"
+    ]
+  },
+  "native_product_notifications": {
+    "status": "not_implemented",
+    "native_service_notifications_api": false,
+    "native_voice_alerts": "separate_existing_channel",
+    "android_product_events": false,
+    "ios_product_events": false,
+    "ios_standard_apns_alert_token": false,
+    "pushkit_reserved_for_voip_calls": true,
+    "web_rtc_progression_gate": "blocked_until_native_suite_service_notification_bridge_is_implemented_and_physically_qualified"
+  },
+  "environment_limitations": {
+    "flask_available": false,
+    "pywebpush_available": false,
+    "gradle_android_sdk_adb_available": false,
+    "xcode_ios_sdk_available": false,
+    "werkzeug_test_available": false,
+    "physical_device_test": false,
+    "live_push_provider_test": false
+  },
+  "tests": {
+    "python": {"passed": 294, "skipped": 2, "subtests_passed": 68, "ignored_file": "tests/test_burn_download_quota.py", "ignored_reason": "werkzeug.test unavailable"},
+    "native_node": {"passed": 58, "failed": 0, "skipped": 0},
+    "python_compile": "passed",
+    "javascript_syntax": "passed",
+    "service_worker_syntax": "passed",
+    "svg_contract": "passed"
+  },
+  "baseline_preservation": {
+    "baseline_files": 272,
+    "unchanged_files": 243,
+    "modified_files": 29,
+    "added_files_in_release": 2,
+    "removed_files": 0,
+    "final_files": 274,
+    "local_database_excluded": "tempmail.db"
+  },
+  "release_claim": "Browser/PWA notification source path audited and hardened. Native Android/iOS product notification delivery is explicitly not complete. Do not resume WebRTC production progression until the native service notification release gate passes."
+}

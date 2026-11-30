@@ -795,23 +795,7 @@
       });
   }
 
-  function bindTheme() {
-    var btn = $("theme-toggle");
-    if (!btn) return;
-    btn.addEventListener("click", function () {
-      var cur = document.documentElement.getAttribute("data-theme");
-      if (cur === "light") {
-        document.documentElement.removeAttribute("data-theme");
-        try { localStorage.setItem("ness_theme", "dark"); } catch (e) {}
-      } else {
-        document.documentElement.setAttribute("data-theme", "light");
-        try { localStorage.setItem("ness_theme", "light"); } catch (e) {}
-      }
-    });
-  }
-
   function boot() {
-    bindTheme();
     try {
       var h = localStorage.getItem(HOST_KEY) || "";
       if ($("ssh-host") && h) $("ssh-host").value = h;
@@ -835,9 +819,9 @@
       });
     }
 
-    var bootVault = window.NessVault && NessVault.ensureVault
+    var bootVault = !window.__NESS_SUITE_VAULT_ORPHANED && window.NessVault && NessVault.ensureVault
       ? NessVault.ensureVault()
-      : Promise.resolve({ ok: true });
+      : Promise.resolve({ ok: false, blocked: !!window.__NESS_SUITE_VAULT_ORPHANED });
     bootVault.then(function () {
       loadStatus();
       loadKeys();

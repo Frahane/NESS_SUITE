@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from config import BASE_DIR, DB_PATH
+from notifications import device_id_from_owner_key
 
 # ── Limits (no service fee in MVP — merchant receives full amount) ───────────
 INVOICE_MAX_ACTIVE_PER_DEVICE = 10
@@ -48,6 +49,10 @@ _deps: dict = {}
 def register(app, deps: dict):
     """Wire invoice routes onto the shared Flask / MiniApp instance."""
     global _deps
+    required_security_deps = ("_tx_already_used", "_claim_tx")
+    missing = [name for name in required_security_deps if not callable(deps.get(name))]
+    if missing:
+        raise RuntimeError("NESS Invoice payment security dependencies missing: " + ", ".join(missing))
     _deps = deps
     _init_invoice_schema()
     _mount_routes(app, deps)
@@ -582,8 +587,8 @@ def _mount_routes(app, deps: dict):
             return jsonify({"success": False, "error": "Invoice expired"}), 410
 
         # Anti-replay cross-product (mail + burn + invoice)
-        tx_used = deps.get("_tx_already_used")
-        if tx_used and tx_used(db, _normalize_txid(tx_hash)):
+        tx_used = deps["_tx_already_used"]
+        if tx_used(db, _normalize_txid(tx_hash), product="invoice", intent_id="invoice:" + str(row["id"])):
             return jsonify({
                 "success": False,
                 "error": "This transaction was already used.",
@@ -594,6 +599,7 @@ def _mount_routes(app, deps: dict):
                 tx_hash,
                 min_hours=int(row["amount_nch"]),
                 expected_address=row["pay_to_address"],
+                not_before=row["created_at"],
             )
         except ExplorerUnavailable as exc:
             return jsonify(explorer_payload(exc)), 503
@@ -607,24 +613,42 @@ def _mount_routes(app, deps: dict):
         received = int(chain["hours_received"])
         paid_at = datetime.now(timezone.utc).isoformat()
 
-        claim = deps.get("_claim_tx")
-        if claim and not claim(db, _normalize_txid(tx_hash), "invoice", amount_nch=received):
+        claim = deps["_claim_tx"]
+        if not claim(
+            db, _normalize_txid(tx_hash), "invoice", amount_nch=received,
+            intent_id="invoice:" + str(row["id"]),
+            block_seq=chain.get("block_seq"), block_hash=chain.get("block_hash"),
+            confirmations=chain.get("confirmations"),
+        ):
             return jsonify({"success": False, "error": "Transaction already used."}), 409
 
 
         try:
-            db.execute(
+            updated = db.execute(
                 """UPDATE invoices
                    SET status = 'paid', tx_hash = ?, amount_received = ?, paid_at = ?
                    WHERE id = ? AND status = 'unpaid'""",
                 (txid, received, paid_at, row["id"]),
             )
+            if updated.rowcount != 1:
+                db.rollback()
+                return jsonify({"success": False, "error": "Invoice state changed during payment verification."}), 409
+            device_id = device_id_from_owner_key(row["creator_key"], "inv")
+            enqueue = deps.get("_enqueue_notification")
+            if enqueue:
+                enqueue(db, device_id, "pay", "payment_received",
+                        dedupe_key=f"pay:invoice-paid:{row['id']}:{txid}")
             db.commit()
         except sqlite3.IntegrityError:
+            db.rollback()
             return jsonify({
                 "success": False,
                 "error": "This transaction was already used (anti-replay).",
             }), 409
+        except Exception as exc:
+            db.rollback()
+            print(f"[INVOICE] entitlement commit failed: {exc}")
+            return jsonify({"success": False, "error": "Invoice payment could not be committed"}), 500
 
         row = db.execute(
             "SELECT * FROM invoices WHERE id = ?", (row["id"],)

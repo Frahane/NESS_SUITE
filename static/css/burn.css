@@ -242,7 +242,7 @@
   border: 1px solid var(--line);
   background: var(--bg-elevated);
   color: var(--text-hi);
-  font-family: "Inter", system-ui, sans-serif;
+  font-family: "Newsreader", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
   font-size: 1.02rem;
   line-height: 1.7;
   letter-spacing: -0.01em;
@@ -275,9 +275,9 @@
   background: var(--bg-elevated);
 }
 .dl-preview .note-view {
-  font-family: "Inter", system-ui, sans-serif;
-  font-size: 1.02rem;
-  line-height: 1.75;
+  font-family: "Newsreader", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  font-size: 1.125rem;
+  line-height: 1.8;
   color: var(--text-hi);
   letter-spacing: -0.01em;
 }
@@ -421,13 +421,25 @@
 }
 .audio-preview #audio-player-mount { width: 100%; }
 
-/* Force editorial face everywhere notes appear */
+/* Canonical editorial typography: author, author-preview and public notes.
+   Apply to descendants as pasted rich text may carry inline font declarations. */
+.note-editor,
+.note-editor *,
+.note-view,
+.note-view *,
+.dl-preview .note-view,
+.dl-preview .note-view *,
+.preview-block .note-view,
+.preview-block .note-view *,
+#dl-preview .note-view,
+#dl-preview .note-view * {
+  font-family: "Newsreader", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif !important;
+}
 .note-editor,
 .note-view,
 .dl-preview .note-view,
 .preview-block .note-view,
 #dl-preview .note-view {
-  font-family: "Newsreader", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif !important;
   font-size: 1.125rem;
   line-height: 1.8;
   letter-spacing: -0.01em;

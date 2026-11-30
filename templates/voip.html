@@ -1,0 +1,598 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <link rel="manifest" href="/manifest.webmanifest?v=2">
+  <meta name="theme-color" content="#080d12">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="apple-touch-icon" href="/static/icons/ness-suite-180.png?v=1">
+  <title>NESS Voice — PrivateNess Network</title>
+  <script src="/static/js/theme.js?v=3"></script>
+  <meta name="description" content="Private voice communication by cryptographic identity. No phone number or conventional account required.">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="PrivateNess Network">
+  <meta property="og:title" content="NESS Voice">
+  <meta property="og:description" content="Private voice communication by cryptographic identity. No phone number or conventional account required.">
+  <link rel="stylesheet" href="/static/css/voip.css?v=27">
+  <link rel="stylesheet" href="/static/css/suite-nav.css?v=8">
+  <link rel="stylesheet" href="/static/css/ness-suite-runtime.css?v=2">
+</head>
+<body>
+  <svg class="voice-icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+    <symbol id="voice-icon-call-incoming" viewBox="0 0 24 24">
+      <path d="M7.1 4.4 9.4 7.7 7.8 9.3c1.1 2.2 2.8 3.9 5 5l1.6-1.6 3.3 2.3-.6 3.1c-.2.8-1 1.3-1.8 1.2C8.7 18.4 5.6 15.3 4.7 8.7c-.1-.8.4-1.6 1.2-1.8l1.2-.3Z"/>
+      <path d="M20 4 13 11m0-5v5h5"/>
+    </symbol>
+    <symbol id="voice-icon-call-outgoing" viewBox="0 0 24 24">
+      <path d="M7.1 4.4 9.4 7.7 7.8 9.3c1.1 2.2 2.8 3.9 5 5l1.6-1.6 3.3 2.3-.6 3.1c-.2.8-1 1.3-1.8 1.2C8.7 18.4 5.6 15.3 4.7 8.7c-.1-.8.4-1.6 1.2-1.8l1.2-.3Z"/>
+      <path d="M13 11 20 4m-6 0h6v6"/>
+    </symbol>
+    <symbol id="voice-icon-phone" viewBox="0 0 24 24">
+      <path d="M7.1 4.4 9.4 7.7 7.8 9.3c1.1 2.2 2.8 3.9 5 5l1.6-1.6 3.3 2.3-.6 3.1c-.2.8-1 1.3-1.8 1.2C8.7 18.4 5.6 15.3 4.7 8.7c-.1-.8.4-1.6 1.2-1.8l1.2-.3Z"/>
+    </symbol>
+    <symbol id="voice-icon-phone-end" viewBox="0 0 24 24">
+      <path d="M2.5 15.2c5.3-4.3 13.7-4.3 19 0l-2.5 3.7c-.5.7-1.5.9-2.2.4l-2.8-2.1.8-1.8a11.6 11.6 0 0 0-5.6 0l.8 1.8-2.8 2.1c-.7.5-1.7.3-2.2-.4l-2.5-3.7Z"/>
+    </symbol>
+    <symbol id="voice-icon-mic" viewBox="0 0 24 24">
+      <rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3m-4 0h8"/>
+    </symbol>
+    <symbol id="voice-icon-mic-off" viewBox="0 0 24 24">
+      <path d="M9 9v3a3 3 0 0 0 5.1 2.1M15 9V6a3 3 0 0 0-5.8-1M5.5 11.5a6.5 6.5 0 0 0 11 4.6M12 18v3m-4 0h8M3 3l18 18"/>
+    </symbol>
+    <symbol id="voice-icon-volume" viewBox="0 0 24 24">
+      <path d="M4 9v6h4l5 4V5L8 9H4Z"/><path d="M16 9a5 5 0 0 1 0 6m2.5-9a9 9 0 0 1 0 12"/>
+    </symbol>
+    <symbol id="voice-icon-volume-muted" viewBox="0 0 24 24">
+      <path d="M4 9v6h4l5 4V5L8 9H4Z"/><path d="m17 9 5 6m0-6-5 6"/>
+    </symbol>
+    <symbol id="voice-icon-shield-check" viewBox="0 0 24 24">
+      <path d="M12 3 19 6v5.2c0 4.5-2.8 7.7-7 9.8-4.2-2.1-7-5.3-7-9.8V6l7-3Z"/><path d="m8.8 12 2.1 2.1 4.4-4.5"/>
+    </symbol>
+    <symbol id="voice-icon-check" viewBox="0 0 24 24"><path d="m5 12.5 4.4 4.2L19 7"/></symbol>
+    <symbol id="voice-icon-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/></symbol>
+    <symbol id="voice-icon-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></symbol>
+    <symbol id="voice-icon-share" viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.7 10.7 6.6-4.4m-6.6 7 6.6 4.4"/></symbol>
+    <symbol id="voice-icon-search" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="voice-icon-edit" viewBox="0 0 24 24"><path d="m4 16.8-.8 4 4-.8L19.5 7.7a2.1 2.1 0 0 0-3-3L4 16.8Z"/><path d="m14.9 6.3 2.9 2.9"/></symbol>
+    <symbol id="voice-icon-lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/></symbol>
+    <symbol id="voice-icon-voice-brand" viewBox="0 0 24 24"><path d="M12 2.8 19.5 6v5.1c0 4.7-2.8 8-7.5 10.1-4.7-2.1-7.5-5.4-7.5-10.1V6L12 2.8Z"/><path d="M7.8 12h2l1.3-3.1 2.2 6.2 1.2-3.1h1.9"/></symbol>
+    <symbol id="voice-icon-identity" viewBox="0 0 24 24"><path d="M12 2.8 19.5 6v5.1c0 4.7-2.8 8-7.5 10.1-4.7-2.1-7.5-5.4-7.5-10.1V6L12 2.8Z"/><circle cx="12" cy="10" r="2.1"/><path d="M12 12.2v3.5m-2 0h4"/></symbol>
+    <symbol id="voice-icon-contact" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.1"/><path d="M5.3 20a6.7 6.7 0 0 1 13.4 0"/></symbol>
+    <symbol id="voice-icon-blocked-contact" viewBox="0 0 24 24"><circle cx="10" cy="8" r="3"/><path d="M3.8 19a6.2 6.2 0 0 1 12.4 0M16.5 7.5l5 5m0-5-5 5"/></symbol>
+    <symbol id="voice-icon-contact-card" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.4"/><circle cx="9" cy="10" r="2.1"/><path d="M5.8 16a3.3 3.3 0 0 1 6.4 0m2.6-5h3.2m-3.2 3h3.2"/></symbol>
+    <symbol id="voice-icon-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 2.64-6.36L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></symbol>
+    <symbol id="voice-icon-wallet" viewBox="0 0 24 24"><path d="M4 6.5h14.5A2.5 2.5 0 0 1 21 9v9a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 18V6a3 3 0 0 1 3-3h12"/><path d="M3.5 7h14A2.5 2.5 0 0 1 20 9.5v1H15a2.5 2.5 0 0 0 0 5h6"/><circle cx="15.5" cy="13" r=".7"/></symbol>
+    <symbol id="voice-icon-package" viewBox="0 0 24 24"><path d="m12 3 8.5 4.5v9L12 21l-8.5-4.5v-9L12 3Z"/><path d="m3.8 7.7 8.2 4.4 8.2-4.4M12 12.1V21m-4.3-16.8 8.6 4.5"/></symbol>
+    <symbol id="voice-icon-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="voice-icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></symbol>
+    <symbol id="voice-icon-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4.8h6V7m3 0-.9 13H6.9L6 7m3.5 3.2v6.5m5-6.5v6.5"/></symbol>
+    <symbol id="voice-icon-install" viewBox="0 0 24 24"><path d="M12 3v11m-4-4 4 4 4-4"/><path d="M5 15v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></symbol>
+  </svg>
+  <div class="voice-shell">
+    <header class="voice-header">
+      <div class="brand-lockup">
+        <div class="brand-mark" aria-hidden="true"><svg class="voice-icon"><use href="#voice-icon-voice-brand"></use></svg></div>
+        <div><div class="eyebrow">PRIVATENESS NETWORK</div><h1>NESS <span>Voice</span></h1></div>
+      </div>
+      <div class="header-tools">
+        <div class="header-badges">
+          <span class="badge badge-secure"><i></i> Peer-to-peer encrypted media</span>
+          <span class="badge">No phone number · No account</span>
+        </div>
+        <button type="button" class="button button-secondary install-header-button" id="install-app" aria-label="Install NESS Voice or view home-screen instructions" title="Add NESS Voice to this device"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-install"></use></svg><span>Install</span></button>
+        <button type="button" class="voice-theme-toggle" id="theme-toggle" aria-label="Switch to light mode" title="Switch to light mode">
+          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 14.3A8.5 8.5 0 0 1 9.7 3a7 7 0 1 0 11.3 11.3z"/></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero-panel">
+        <div class="hero-copy">
+          <div class="eyebrow">PRIVATE COMMUNICATION · NO ACCOUNT OR SIGN-UP</div>
+          <h2>Your voice.<br><em>Your time. Your control.</em></h2>
+          <p>Reach trusted contacts through cryptographic identities. No phone number, SIM or conventional account required.</p>
+          <div class="install-hero-guidance">
+            <p id="install-device-status" role="status" aria-live="polite">Add NESS Voice to your device for an app-style launch. Your identity is not intentionally replaced by installation.</p>
+            <p class="install-app-guidance" id="install-app-guidance" hidden></p>
+          </div>
+        </div>
+        <div class="hero-status">
+          <div class="status-orb" id="service-orb"><span></span></div>
+          <div><strong id="service-state">Initializing secure identity</strong><small id="service-detail">Checking browser capabilities…</small></div>
+        </div>
+      </section>
+
+      <nav class="voice-view-tabs" id="voice-view-tabs" role="tablist" aria-label="NESS Voice workspace">
+        <button class="voice-view-tab is-active" id="voice-tab-voice" type="button" role="tab" data-voice-tab="voice" aria-controls="voice-view-voice" aria-selected="true" tabindex="0">
+          <span class="voice-view-tab-index">01</span><span class="voice-view-tab-copy"><strong>Voice</strong><small>Identity &amp; calls</small></span>
+        </button>
+        <button class="voice-view-tab" id="voice-tab-contacts" type="button" role="tab" data-voice-tab="contacts" aria-controls="voice-view-contacts" aria-selected="false" tabindex="-1">
+          <span class="voice-view-tab-index">02</span><span class="voice-view-tab-copy"><strong>Contacts</strong><small>Your address book</small></span>
+          <span class="voice-view-tab-count" id="voice-tab-contact-count">0</span>
+        </button>
+        <button class="voice-view-tab" id="voice-tab-history" type="button" role="tab" data-voice-tab="history" aria-controls="voice-view-history" aria-selected="false" tabindex="-1">
+          <span class="voice-view-tab-index">03</span><span class="voice-view-tab-copy"><strong>Activity</strong><small>Call history</small></span>
+        </button>
+        <button class="voice-view-tab" id="voice-tab-settings" type="button" role="tab" data-voice-tab="settings" aria-controls="voice-view-settings" aria-selected="false" tabindex="-1">
+          <span class="voice-view-tab-index">04</span><span class="voice-view-tab-copy"><strong>Settings</strong><small>Wallet &amp; audio</small></span>
+        </button>
+      </nav>
+
+      <div class="voice-view-stage" id="voice-view-stage">
+        <section class="voice-view" id="voice-view-voice" data-voice-view="voice" role="tabpanel" aria-labelledby="voice-tab-voice" tabindex="0">
+<section class="panel identity-panel">
+            <div class="panel-heading"><div><div class="eyebrow">YOUR CRYPTOGRAPHIC IDENTITY</div><h3>Private identity</h3></div><span class="tiny-status" id="identity-status">Initializing…</span></div>
+            <div class="identity-row">
+              <div class="identity-avatar identity-avatar-self" aria-hidden="true"><svg class="voice-icon"><use href="#voice-icon-identity"></use></svg></div>
+              <div class="identity-value"><span>Local identity vault</span><strong>Private key stays in this browser profile</strong></div>
+            </div>
+            <div class="fingerprint-box"><span>IDENTITY FINGERPRINT</span><code id="my-fingerprint">—</code></div>
+            <div class="identity-actions">
+              <button class="button button-primary" id="share-identity" type="button"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-share"></use></svg><span>Show QR code</span></button>
+              <button class="button button-secondary" id="copy-identity-code" type="button"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-copy"></use></svg><span>Copy identity code</span></button>
+              <button class="button button-secondary" id="toggle-identity-code" type="button" aria-expanded="false" aria-controls="share-area">View identity code</button>
+              <button class="button button-secondary" id="export-backup" type="button">Create recovery backup</button>
+              <label class="button button-quiet file-button">Restore backup<input id="restore-backup-file" type="file" accept="application/json,.json"></label>
+            </div>
+            <div class="share-area" id="share-area" hidden>
+              <label for="identity-code">Complete public identity code. Share this code with the person you want to reach. It contains your public key only, never your private key.</label>
+              <textarea id="identity-code" rows="3" readonly spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Complete public NESS Voice identity code"></textarea>
+              <p class="share-note">This is the code another NESS Voice user needs to add you. Never share your recovery file or its passphrase.</p>
+            </div>
+            <details class="panel-disclosure identity-guidance-disclosure" id="identity-guidance-disclosure" data-disclosure-key="identity-guidance">
+              <summary class="disclosure-summary identity-guidance-summary">
+                <span class="disclosure-icon"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-identity"></use></svg></span>
+                <span class="disclosure-summary-copy">
+                  <span class="eyebrow">IDENTITY &amp; STORAGE</span>
+                  <strong>How your identity is created</strong>
+                  <small>Automatic · local to this browser profile</small>
+                </span>
+                <span class="disclosure-summary-status" id="storage-protection-summary" role="status" aria-live="polite">Checking storage…</span>
+                <span class="disclosure-chevron" aria-hidden="true"><svg class="voice-icon"><use href="#voice-icon-chevron"></use></svg></span>
+              </summary>
+              <div class="disclosure-content">
+                <div class="identity-explainer">
+                  <p>On your first visit, NESS Voice automatically creates a unique cryptographic identity for this browser profile. No account or sign-up, phone number, SIM, email address or identity-provider permission is required.</p>
+                  <p><b>Your NESS Voice identity is separate from your NESS/NCH blockchain wallet.</b> It identifies this Voice profile and its trusted contacts. Your private identity key remains on this device.</p>
+                  <p>Each browser profile has its own identity. Private browsing uses separate temporary storage, and closing all private tabs may erase that identity. For an identity you intend to keep, use a regular browser profile and retain an encrypted recovery backup. Changing this website's origin also creates a separate local identity context.</p>
+                  <p><b>Local encryption:</b> the private key is stored in the shared NESS Vault. Its default device mode protects against casual or partial data inspection, but it is not hardware-backed and cannot protect against malicious code running on this website or theft of the complete browser profile. Keep your separate encrypted recovery backup.</p>
+                </div>
+                <div class="storage-protection">
+                  <div><b>Protect this browser's storage</b><span id="storage-protection-status" aria-live="polite">Checking browser storage…</span></div>
+                  <button class="button button-quiet" id="protect-storage" type="button">Request storage protection</button>
+                </div>
+                <p class="microcopy">The microphone is requested only when you place or answer a call. Browser storage protection is not a backup and cannot protect against clearing site data, device loss or browser-profile deletion. Download and safely keep your encrypted recovery file.</p>
+              </div>
+            </details>
+          </section>
+<section class="panel dial-panel">
+            <div class="panel-heading"><div><div class="eyebrow">START A PRIVATE CALL</div><h3>Call a contact</h3></div><span class="call-cost-label" id="call-access-label">Private calling</span></div>
+            <label for="call-contact">Recipient identity</label>
+            <select id="call-contact"><option value="">Choose a trusted contact…</option></select>
+            <div class="dial-actions"><button class="button button-primary button-call" id="start-call" type="button" disabled><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-call-outgoing"></use></svg><span>Start voice call</span></button><span class="hint-text">No charge for ringing, unanswered or failed connections.</span></div>
+          </section>
+<section class="panel incoming-panel" id="incoming-panel">
+            <div class="panel-heading"><div><div class="eyebrow eyebrow-with-icon"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-call-incoming"></use></svg> INCOMING</div><h3>Incoming calls</h3></div><span class="live-dot" id="incoming-live-indicator">LIVE</span></div>
+            <p class="incoming-availability" id="incoming-availability" data-state="starting" role="status" aria-live="polite">Connecting to your private call inbox…</p>
+            <div id="incoming-list"><div class="empty-state incoming-empty-state"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-call-incoming"></use></svg><span>Waiting for calls to your identity…</span></div></div>
+            <p class="microcopy incoming-background-note">When enabled and supported, browser Push can alert this device about a pending invitation. Delivery and wake-up are controlled by the browser and operating system and are not guaranteed.</p>
+            <details class="push-settings-disclosure" id="push-settings-disclosure">
+              <summary>Call notifications &amp; device availability</summary>
+              <div class="push-settings-content">
+                <section class="call-audio-settings" aria-labelledby="call-audio-heading">
+                  <div class="eyebrow">FOREGROUND RINGTONE · THIS BROWSER PROFILE</div>
+                  <strong id="call-audio-heading">In-app incoming-call sound</strong>
+                  <p class="microcopy">When NESS Voice is visible, browser audio is unlocked and the output pipeline advances, an incoming call plays a repeating tone. Enable and test it once; after a reload, interact with the page again to unlock browser audio. The caller sees RINGING · PWA, not a claim that Android's speaker was acoustically verified.</p>
+                  <div class="call-audio-actions">
+                    <button class="button button-secondary" id="enable-call-audio" type="button">Enable &amp; test ringtone</button>
+                    <button class="button button-quiet" id="disable-call-audio" type="button" hidden>Disable ringtone</button>
+                    <button class="button button-quiet" id="test-android-alert" type="button" disabled>Test background notification</button>
+                  </div>
+                  <p id="call-audio-status" class="audio-profile-status" role="status" aria-live="polite">Audible ringtone is not enabled on this browser profile.</p>
+                </section>
+                <p class="microcopy call-alert-platform-note">When this page is hidden, the browser asks its notification service to alert the device. Delivery, sound and vibration remain controlled by the browser and operating system. A PWA cannot configure native call channels or keep a native ringtone player alive in the background. Do Not Disturb, mute, channel settings, volume, audio routing and battery policy remain authoritative.</p>
+                <p id="platform-runtime-status" class="microcopy" role="status" aria-live="polite">Detecting this NESS SUITE runtime and its available alert capabilities…</p>
+                <section class="native-device-management" id="native-device-management" aria-labelledby="native-device-heading" hidden>
+                  <div class="native-device-management-heading">
+                    <div><span class="eyebrow">NATIVE INSTALLATION IDENTITY</span><strong id="native-device-heading">Secure this NESS SUITE installation</strong></div>
+                    <span class="tiny-status" id="native-device-count">Not paired</span>
+                  </div>
+                  <p class="microcopy">Pairing creates a separate P-256 device key inside the operating system's protected key storage. Your NESS Voice identity key is never copied into the native key store. The server authorizes pairing with your existing Voice identity and verifies proof of possession of the device key. Key-storage labels are diagnostic claims, not remote hardware attestation.</p>
+                  <button class="button button-secondary" id="pair-native-device" type="button">Secure this installation</button>
+                  <button class="button button-primary" id="enable-native-call-alerts" type="button" disabled>Enable native call alerts</button>
+                  <p id="native-device-status" class="microcopy" role="status" aria-live="polite">Native device pairing has not been requested.</p>
+                  <div id="native-device-list" class="native-device-list" role="list" aria-label="Paired NESS SUITE native installations"></div>
+                </section>
+                <p id="push-device-status" role="status" aria-live="polite">Checking notification support…</p>
+                <button class="button button-secondary" id="enable-push" type="button" disabled>Allow call notifications</button>
+                <button class="button button-quiet" id="disable-push" type="button" hidden>Disable on this device</button>
+                <p class="push-permission-help" id="push-permission-help" hidden></p>
+                <p class="microcopy install-app-copy"><strong>Use NESS Voice as an installed app</strong><span>Installation adds a home-screen entry point. It does not intentionally create, migrate or replace your cryptographic identity.</span></p>
+                <p class="microcopy">Push is a wake-up hint only. NESS Voice revalidates every invitation with its server before showing or accepting it. No caller name, wallet balance or media is sent in the Push payload.</p>
+                <p class="microcopy install-identity-note">Installing NESS Voice does not intentionally create or migrate an identity. Keep an encrypted recovery backup before installing. If the installed app opens without your existing identity, it will ask you to restore it instead of silently creating another one.</p>
+              </div>
+            </details>
+          </section>
+        </section>
+        <section class="voice-view" id="voice-view-contacts" data-voice-view="contacts" role="tabpanel" aria-labelledby="voice-tab-contacts" tabindex="0" hidden>
+<section class="panel contacts-panel" aria-labelledby="contacts-heading">
+            <header class="contacts-panel-heading">
+              <div class="contacts-heading-copy">
+                <span class="eyebrow">YOUR PRIVATE ADDRESS BOOK</span>
+                <h3 id="contacts-heading">Your contacts</h3>
+                <p class="contacts-intro">Add someone by scanning their NESS QR invitation or entering their public identity code. Everyone you save appears in your contact list below.</p>
+                <p class="contact-summary" id="contact-summary" role="status" aria-live="polite">0 contacts · Add your first contact below</p>
+              </div>
+              <div class="contacts-heading-actions">
+                <button class="button button-primary" id="contacts-add-contact" type="button">＋ Add contact</button>
+                <button class="button button-secondary" id="contacts-share-identity" type="button">Show my QR</button>
+              </div>
+            </header>
+
+            <section class="contacts-add-card" aria-labelledby="contact-add-heading">
+              <div class="contacts-section-heading">
+                <span class="contacts-step-number" aria-hidden="true">01</span>
+                <div>
+                  <h4 id="contact-add-heading">Add a contact</h4>
+                  <p>Receive their NESS identity, review it, then decide whether to save it.</p>
+                </div>
+              </div>
+              <div class="contacts-add-methods" aria-label="Ways to receive a contact identity">
+                <button class="contacts-add-method contacts-scan-trigger" id="contact-scan-qr" type="button" aria-haspopup="dialog" aria-controls="contact-qr-scanner-dialog">
+                  <span class="contacts-method-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3.5 3.5h6v6h-6zM14.5 3.5h6v6h-6zM3.5 14.5h6v6h-6z"/><path d="M14.5 14.5h2v2h-2zm4 0h2v6h-2zm-4 4h2v2h-2z"/></svg></span>
+                  <span><strong>Scan their QR</strong><small>Open your camera, point it at their NESS QR, and review the identity here.</small></span>
+                  <span class="contacts-scan-cta" aria-hidden="true">Open scanner <span>→</span></span>
+                </button>
+                <div class="contacts-add-method">
+                  <span class="contacts-method-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5.5h16v13H4z"/><path d="M8 9h8M8 12h5m-5 3h8"/><circle cx="17.5" cy="15" r="1.2"/></svg></span>
+                  <span><strong>Enter their identity code</strong><small>Ask them to share their complete public identity code, then paste it below.</small></span>
+                </div>
+              </div>
+              <label for="contact-code">Their public identity code</label>
+              <div class="import-row">
+                <textarea id="contact-code" rows="2" maxlength="24000" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="Paste the complete NESS Voice identity code here" aria-describedby="contact-code-help contact-import-status"></textarea>
+                <button class="button button-primary" id="import-contact" type="button" disabled>Review identity</button>
+              </div>
+              <p class="contact-code-help" id="contact-code-help">If someone sends you an invitation link, open it on this device. NESS Voice loads the public identity here; review the full fingerprint through a separate trusted channel before saving.</p>
+              <div class="contact-import-status" id="contact-import-status" data-state="idle" role="status" aria-live="polite">Start by scanning a NESS QR invitation or pasting the complete public identity code.</div>
+              <div class="contact-import-actions" id="contact-import-actions" hidden>
+                <button class="button button-quiet" id="contact-import-action" type="button"></button>
+              </div>
+              <div class="contact-import-preview" id="contact-import-preview" hidden>
+                <div><span>IDENTITY FOUND</span><strong id="contact-preview-id">—</strong></div>
+                <div><span>FINGERPRINT</span><code id="contact-preview-fingerprint">—</code></div>
+              </div>
+            </section>
+
+            <section class="contacts-saved-section" aria-labelledby="saved-contacts-heading">
+              <header class="contacts-saved-heading">
+                <div>
+                  <span class="eyebrow">YOUR CONTACT LIST</span>
+                  <h4 id="saved-contacts-heading">Contact list</h4>
+                  <p>Contacts you save appear here. Only identities with a confirmed full fingerprint can be called.</p>
+                </div>
+                <span class="contact-count-wrap"><b class="count-pill" id="contact-count">0</b><small>contacts</small></span>
+              </header>
+              <div class="contacts-toolbar" id="contacts-toolbar" hidden>
+                <label class="sr-only" for="contact-search">Search your contact list</label>
+                <svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-search"></use></svg>
+                <input id="contact-search" type="search" autocomplete="off" placeholder="Search your contacts by name or identity">
+                <button class="search-clear" id="clear-contact-search" type="button" aria-label="Clear contact search" hidden>×</button>
+              </div>
+              <div class="contact-filter-group" id="contact-filter-group" role="group" aria-label="Filter your contact list" hidden>
+                <button class="contact-filter is-active" type="button" data-contact-filter="all" aria-pressed="true">All <span id="filter-count-all">0</span></button>
+                <button class="contact-filter" type="button" data-contact-filter="ready" aria-pressed="false">Ready to call <span id="filter-count-ready">0</span></button>
+                <button class="contact-filter" type="button" data-contact-filter="review" aria-pressed="false">Needs review <span id="filter-count-review">0</span></button>
+                <button class="contact-filter" type="button" data-contact-filter="blocked" aria-pressed="false">Blocked <span id="filter-count-blocked">0</span></button>
+              </div>
+              <div class="contacts-list" id="contacts-list" role="list" aria-label="Your contact list" aria-live="polite" aria-relevant="additions removals"><div class="empty-state">Your contact list is empty. Use “Add a contact” above to bring someone's public identity into NESS Voice.</div></div>
+              <nav class="list-pagination contacts-pagination" id="contacts-pagination" aria-label="Contact pages" hidden>
+                <button class="button button-secondary" id="contacts-page-prev" type="button" disabled>Previous</button>
+                <span id="contacts-page-status" role="status" aria-live="polite">Page 1</span>
+                <button class="button button-secondary" id="contacts-page-next" type="button" disabled>Next</button>
+              </nav>
+              <details class="blocked-group" id="blocked-group" hidden>
+                <summary>Blocked identities <span class="count-pill" id="blocked-count">0</span></summary>
+                <div class="blocked-list" id="blocked-list"></div>
+              </details>
+              <p class="microcopy contact-security-note">Only saved contacts with a confirmed fingerprint can be accepted. Other registered identities may still send an unverified request; decline or block requests you do not recognize. Removing a contact does not automatically unblock that identity. Local names and notes are not sent to NESS servers or to the contact.</p>
+            </section>
+          </section>
+        </section>
+        <section class="voice-view" id="voice-view-history" data-voice-view="history" role="tabpanel" aria-labelledby="voice-tab-history" tabindex="0" hidden>
+<section class="panel call-history-panel">
+            <details class="panel-disclosure history-disclosure" id="history-disclosure" data-disclosure-key="history">
+              <summary class="disclosure-summary">
+                <span class="disclosure-icon"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-history"></use></svg></span>
+                <span class="disclosure-summary-copy"><span class="eyebrow">COMMUNICATION RECORD</span><strong>Call history</strong><small id="history-summary">Your recent calls · Private to this identity</small></span>
+                <span class="disclosure-chevron" aria-hidden="true"><svg class="voice-icon"><use href="#voice-icon-chevron"></use></svg></span>
+              </summary>
+              <div class="disclosure-content"><div id="call-history-list" class="call-history-list" aria-live="polite"><div class="empty-state">Your call history will appear here.</div></div>
+                <button class="button button-secondary full-width" id="refresh-call-history" type="button">Refresh history</button>
+              </div>
+              <nav class="list-pagination history-pagination" id="history-pagination" aria-label="Call history pages" hidden>
+                <button class="button button-secondary" id="history-page-newer" type="button" disabled>Newer</button>
+                <span id="history-page-status" role="status" aria-live="polite">Page 1</span>
+                <button class="button button-secondary" id="history-page-older" type="button" disabled>Older</button>
+              </nav>
+            </details>
+          </section>
+        </section>
+        <section class="voice-view" id="voice-view-settings" data-voice-view="settings" role="tabpanel" aria-labelledby="voice-tab-settings" tabindex="0" hidden>
+<section class="panel wallet-panel">
+            <details class="panel-disclosure wallet-disclosure" id="wallet-disclosure" data-disclosure-key="wallet">
+              <summary class="disclosure-summary wallet-summary">
+                <span class="disclosure-icon wallet-summary-icon"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-wallet"></use></svg></span>
+                <span class="disclosure-summary-copy wallet-summary-copy">
+                  <span class="eyebrow">NESS COIN-HOURS</span>
+                  <strong>Voice wallet</strong>
+                  <small id="wallet-balance-state" data-state="loading" role="status" aria-live="polite">Checking available call time…</small>
+                </span>
+                <span class="wallet-balance-preview">
+                  <span>AVAILABLE CALL TIME</span>
+                  <strong class="balance-value" id="balance-time" aria-label="Available call time" aria-live="polite" aria-atomic="true">—</strong>
+                </span>
+                <span class="disclosure-chevron" aria-hidden="true"><svg class="voice-icon"><use href="#voice-icon-chevron"></use></svg></span>
+              </summary>
+              <div class="disclosure-content wallet-disclosure-content">
+                <div class="wallet-stats">
+                  <div><span>Purchased</span><b id="purchased-time">—</b></div>
+                  <div><span>Consumed</span><b id="consumed-time">—</b></div>
+                  <div id="reserved-time-stat" hidden><span>Reserved for active call</span><b id="reserved-time">—</b></div>
+                </div>
+                <div class="wallet-detail-actions">
+                  <button class="button button-primary full-width" id="refresh-wallet" type="button">Refresh balance</button>
+                  <button class="button button-secondary full-width" id="open-packages" type="button">View minute packages</button>
+                </div>
+                <p class="wallet-note">Minutes never expire. No inactivity fees. Credits remain linked to your cryptographic identity. Available time excludes seconds temporarily reserved for an active outgoing call.</p>
+              </div>
+            </details>
+          </section>
+<section class="panel packages-panel">
+            <details class="panel-disclosure packages-disclosure" id="packages-disclosure" data-disclosure-key="packages">
+              <summary class="disclosure-summary packages-summary">
+                <span class="disclosure-icon packages-summary-icon"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-package"></use></svg></span>
+                <span class="disclosure-summary-copy">
+                  <span class="eyebrow">ADD CALL TIME</span>
+                  <strong>Minute packages</strong>
+                  <small id="packages-preview-meta">Loading available durations…</small>
+                </span>
+                <span class="packages-availability" id="packages-preview-status" data-state="loading" role="status" aria-live="polite">Checking availability…</span>
+                <span class="disclosure-chevron" aria-hidden="true"><svg class="voice-icon"><use href="#voice-icon-chevron"></use></svg></span>
+              </summary>
+              <div class="disclosure-content packages-disclosure-content">
+                <p class="panel-intro">Pay once with NCH. Your purchased seconds remain available until used.</p>
+                <div id="packages-list" class="packages-list"><div class="empty-state">Loading packages…</div></div>
+                <p class="microcopy">The service will never deduct credits for ringing, missed calls or failed media setup.</p>
+              </div>
+            </details>
+          </section>
+<section class="panel network-panel">
+            <div class="panel-heading"><div><div class="eyebrow">NETWORK QUALITY</div><h3>Audio profile</h3></div></div>
+            <label for="audio-profile">Bandwidth preference</label>
+            <select id="audio-profile"><option value="economy">Economy · weak networks</option><option value="balanced" selected>Balanced · recommended</option><option value="quality">Quality · strong networks</option></select>
+            <div class="network-note"><span class="signal-bars"><i></i><i></i><i></i><i></i></span><span>Opus is preferred when supported. The selected profile caps the sender bitrate; browser congestion control and packet-loss feedback remain active.</span></div>
+            <p class="audio-profile-status" id="audio-profile-status" role="status" aria-live="polite">The selected profile is applied when an encrypted call connects.</p>
+          </section>
+<section class="panel security-panel">
+            <div class="eyebrow">SECURITY MODEL</div>
+            <h3>Private by design</h3>
+            <ul class="security-list">
+              <li><b>Encrypted endpoint-to-endpoint media</b><span>WebRTC DTLS-SRTP protects audio between the two browser endpoints. The HTTP signaling service receives signaling data, not audio; a configured TURN relay forwards encrypted media packets without terminating DTLS-SRTP.</span></li>
+              <li><b>Authenticated signaling</b><span>Identity-signed SDP and signal payloads; pin contact keys before calling.</span></li>
+              <li><b>No telephone metadata</b><span>No phone numbers, SIM identifiers, email or address-book upload.</span></li>
+              <li><b>Authoritative session control</b><span>Call state is checked by the backend; client-side signals cannot authorize a session transition.</span></li>
+            </ul>
+          </section>
+        </section>
+      </div>
+
+<dialog class="call-history-delete-dialog" id="call-history-delete-dialog" aria-labelledby="call-history-delete-title" aria-describedby="call-history-delete-description">
+            <div class="call-history-delete-dialog-mark"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-trash"></use></svg></div>
+            <div class="eyebrow">PRIVATE CALL HISTORY</div>
+            <h3 id="call-history-delete-title">Remove this call?</h3>
+            <p id="call-history-delete-description">This removes the entry only from your identity's history. It does not delete the other participant's history or the protected service audit record.</p>
+            <div class="call-history-delete-dialog-actions">
+              <button class="button button-secondary" id="cancel-history-delete" type="button">Keep entry</button>
+              <button class="button button-danger" id="confirm-history-delete" type="button">Remove entry</button>
+            </div>
+          </dialog>
+    </main>
+  <div class="call-modal-backdrop" id="call-modal-backdrop" hidden aria-hidden="true">
+    <div class="call-modal-surface">
+          <section class="panel active-call-panel call-dialog-card" id="active-call-panel" hidden role="dialog" aria-modal="true" aria-labelledby="active-call-title" tabindex="-1">
+            <div class="panel-heading call-panel-heading"><div><div class="eyebrow" id="active-call-eyebrow">VOICE SESSION</div><h3 id="active-call-title">Call in progress</h3></div><div class="call-heading-status"><span class="call-direction-pill call-direction-outgoing" id="call-direction-pill"><svg class="voice-icon" aria-hidden="true"><use id="call-direction-icon" href="#voice-icon-call-outgoing"></use></svg><span id="call-direction-label">Outgoing</span></span><span class="live-dot" id="call-live-state" role="status" aria-live="polite" aria-atomic="true">CONNECTING</span></div></div>
+            <div class="call-center">
+              <div class="call-avatar" id="call-avatar" aria-hidden="true"><svg class="voice-icon"><use href="#voice-icon-contact"></use></svg></div>
+              <strong id="call-peer-label">Contact</strong>
+              <span class="call-state" id="call-state-text" role="status" aria-live="polite" aria-atomic="true">Establishing encrypted audio…</span><span class="call-encryption-note"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-lock"></use></svg> Encrypted media session</span>
+              <div class="call-timer" id="call-timer">00:00</div>
+              <div class="incoming-invite-actions" id="incoming-call-actions" hidden>
+                <div class="incoming-trust-state" id="incoming-identity-state" role="status" aria-live="polite">Checking caller identity…</div>
+                <div class="incoming-modal-buttons">
+                  <button class="button button-danger" id="decline-incoming-modal" type="button"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-phone-end"></use></svg><span>Decline</span></button>
+                  <button class="button button-quiet" id="block-incoming-modal" type="button"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-ban"></use></svg><span>Block caller</span></button>
+                  <button class="button button-secondary" id="incoming-review-contact" type="button" hidden>Review contact</button>
+                  <button class="button button-primary" id="accept-incoming-modal" type="button" disabled><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-phone"></use></svg><span>Accept call</span></button>
+                </div>
+              </div>
+              <div class="call-pending-actions" id="call-pending-actions" hidden>
+                <button class="button button-danger" id="call-cancel-pending" type="button"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-phone-end"></use></svg><span>Cancel call</span></button>
+              </div>
+              <div class="call-live-controls" id="call-live-controls" hidden>
+                <div class="call-meta"><span id="call-time-label">Call duration</span><b id="charged-time">00:00</b><span>·</span><span id="call-time-source">Session timer</span></div>
+                <audio id="remote-audio" autoplay playsinline></audio>
+                <div class="call-controls">
+                  <button class="control-button" id="mute-call" type="button" aria-pressed="false" aria-label="Mute microphone"><svg class="voice-icon" aria-hidden="true"><use id="mute-icon-use" href="#voice-icon-mic"></use></svg><small>Mute</small></button>
+                  <button class="control-button control-end" id="end-call" type="button" aria-label="End call"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-phone-end"></use></svg><small>End call</small></button>
+                  <button class="control-button" id="speaker-toggle" type="button" aria-pressed="false" aria-label="Mute call audio" title="Mute call audio"><svg class="voice-icon" aria-hidden="true"><use id="speaker-icon-use" href="#voice-icon-volume"></use></svg><small id="speaker-toggle-label">Mute audio</small></button>
+                </div>
+                <label class="call-playback-volume" for="call-playback-volume"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-volume"></use></svg><span>Playback volume</span><input id="call-playback-volume" type="range" min="0" max="100" value="100" step="1" aria-label="Call playback volume"><output id="call-playback-volume-value" for="call-playback-volume">100%</output></label>
+              </div>
+            </div>
+          </section>
+    </div>
+  </div>
+    <footer class="voice-footer"><span>NESS Voice · PrivateNess Network</span><span>Private calls · No phone number</span></footer>
+  </div>
+
+  <div class="modal-backdrop" id="payment-modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="payment-title">
+      <button class="modal-close" data-close-modal="payment-modal" aria-label="Close">×</button>
+      <div class="eyebrow">NCH PURCHASE</div><h3 id="payment-title">Add voice time</h3>
+      <p id="payment-description">Send the exact NCH amount to the payment address.</p>
+      <div class="payment-address"><span>PAYMENT ADDRESS</span><code id="payment-address-value">—</code><button class="button button-quiet" id="copy-payment-address" type="button">Copy</button></div>
+      <div class="payment-amount" id="payment-amount">— <small>NCH</small></div>
+      <label for="payment-tx">Transaction hash</label>
+      <input id="payment-tx" type="text" autocomplete="off" spellcheck="false" placeholder="Paste confirmed transaction hash">
+      <div class="modal-actions"><button class="button button-secondary" data-close-modal="payment-modal" type="button">Cancel</button><button class="button button-primary" id="verify-payment" type="button">Verify and credit wallet</button></div>
+      <p class="microcopy" id="payment-expiry">Payment intent expires after 15 minutes.</p>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="trust-contact-modal" hidden>
+    <div class="modal-card trust-contact-card" role="dialog" aria-modal="true" aria-labelledby="trust-contact-title" aria-describedby="trust-contact-description">
+      <div class="eyebrow">IDENTITY VERIFICATION</div>
+      <h3 id="trust-contact-title">Verify this identity</h3>
+      <p id="trust-contact-description">Compare the complete fingerprint with the person through a separate trusted channel. A valid key proves continuity, not a real-world name.</p>
+      <div class="trust-fingerprint-wrap"><span>FULL 256-BIT FINGERPRINT</span><code id="trust-contact-fingerprint">—</code><button class="button button-quiet" id="copy-trust-fingerprint" type="button">Copy fingerprint</button></div>
+      <div class="trust-identity-id"><span>PUBLIC IDENTITY</span><code id="trust-contact-id">—</code></div>
+      <label for="trust-contact-name">Contact name <span class="field-optional">OPTIONAL · ONLY VISIBLE TO YOU</span></label>
+      <input id="trust-contact-name" type="text" maxlength="48" autocomplete="off" placeholder="e.g. Alex, family, colleague">
+      <label class="trust-confirm-label"><input id="trust-fingerprint-confirm" type="checkbox"><span>I compared the full fingerprint with this person through a separate trusted channel.</span></label>
+      <div class="modal-actions"><button class="button button-secondary" id="cancel-trust-contact" type="button">Cancel</button><button class="button button-primary" id="confirm-trust-contact" type="button" disabled>Save trusted contact</button></div>
+      <p class="microcopy">Do not save the contact until every fingerprint group matches. The name you enter is a private label on this device; it is not cryptographically verified or shared.</p>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="contact-details-modal" hidden>
+    <div class="modal-card contact-details-card" role="dialog" aria-modal="true" aria-labelledby="contact-details-title" aria-describedby="contact-details-description">
+      <button class="modal-close" data-close-modal="contact-details-modal" aria-label="Close contact details">×</button>
+      <div class="eyebrow">LOCAL CONTACT DETAILS</div>
+      <h3 id="contact-details-title">Contact details</h3>
+      <p id="contact-details-description">Names and notes are stored only in this browser profile. They are never included in the public identity code.</p>
+      <label for="edit-contact-name">Contact name</label>
+      <input id="edit-contact-name" type="text" maxlength="48" autocomplete="off" placeholder="Name this contact">
+      <label for="edit-contact-note">Private note <span class="field-optional">ONLY VISIBLE TO YOU</span></label>
+      <textarea id="edit-contact-note" rows="2" maxlength="280" placeholder="Add a reminder or context…"></textarea>
+      <div class="trust-identity-id"><span>PUBLIC IDENTITY</span><code id="edit-contact-id">—</code><button class="button button-quiet" id="copy-contact-code" type="button">Copy public identity code</button></div>
+      <div class="contact-code-copy-fallback" id="contact-code-copy-fallback" hidden>
+        <label for="contact-code-copy-value">Complete public identity code</label>
+        <textarea id="contact-code-copy-value" rows="3" readonly spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+        <button class="button button-quiet" id="close-contact-code-copy-fallback" type="button">Close</button>
+      </div>
+      <div class="trust-fingerprint-wrap"><span>FINGERPRINT</span><code id="edit-contact-fingerprint">—</code><button class="button button-quiet" id="copy-contact-fingerprint" type="button">Copy fingerprint</button></div>
+      <div class="contact-trust-status" id="contact-trust-status" role="status">—</div>
+      <p class="contact-added-at" id="edit-contact-added">—</p>
+      <div class="contact-remove-confirm" id="contact-remove-confirm" hidden>
+        <strong>Remove this contact?</strong>
+        <p>This removes the identity from this profile's contact list. It does not unblock the identity or delete the other person's identity.</p>
+        <div class="modal-actions"><button class="button button-secondary" id="cancel-remove-contact" type="button">Keep contact</button><button class="button button-danger" id="confirm-remove-contact" type="button">Remove contact</button></div>
+      </div>
+      <div class="modal-actions contact-detail-actions">
+        <button class="button button-quiet" id="remove-contact" type="button">Remove</button>
+        <button class="button button-secondary" id="verify-contact-fingerprint" type="button">Verify fingerprint</button>
+        <button class="button button-secondary" id="toggle-contact-block" type="button">Block contact</button>
+        <button class="button button-secondary" id="call-contact-now" type="button">Call</button>
+        <button class="button button-primary" id="save-contact-details" type="button">Save changes</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="backup-modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="backup-title">
+      <button class="modal-close" data-close-modal="backup-modal" aria-label="Close">×</button>
+      <div class="eyebrow">IDENTITY PORTABILITY</div><h3 id="backup-title">Protect your identity</h3>
+      <p id="backup-description">Create an encrypted recovery file. The passphrase is processed locally and never sent to NESS.</p>
+      <label for="backup-passphrase" id="backup-passphrase-label">Backup passphrase</label>
+      <input id="backup-passphrase" type="password" autocomplete="new-password" minlength="12" placeholder="At least 12 characters">
+      <div class="backup-status" id="backup-status" role="status" aria-live="polite" hidden></div>
+      <div class="backup-replace-warning" id="backup-replace-warning" hidden>
+        <strong id="backup-review-title">Review recovery changes</strong>
+        <p id="backup-review-summary">The recovery file will replace the active identity and its local contact book.</p>
+        <label class="trust-confirm-label"><input id="backup-restore-confirm" type="checkbox"><span id="backup-review-confirm-label">I understand these changes and want to continue.</span></label>
+      </div>
+      <div class="modal-actions"><button class="button button-secondary" data-close-modal="backup-modal" type="button">Cancel</button><button class="button button-primary" id="confirm-backup" type="button">Create encrypted backup</button></div>
+      <p class="microcopy">Keep the backup file and passphrase separately. Losing both means losing access to this identity and its credits. A backup does not transfer or combine balances.</p>
+    </div>
+  </div>
+
+  <div class="modal-backdrop installed-identity-gate" id="installed-identity-gate" hidden>
+    <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="installed-identity-title" aria-describedby="installed-identity-description">
+      <div class="eyebrow">IDENTITY CONTINUITY</div>
+      <h3 id="installed-identity-title">Continue with your NESS Voice identity</h3>
+      <p id="installed-identity-description">No identity was found in this installed app's local storage. Some browser and home-screen app combinations use separate storage. Restore your encrypted recovery backup to keep the same identity and call-time credits. Choose a new identity only if this is genuinely a new profile.</p>
+      <div class="modal-actions installed-identity-actions">
+        <button class="button button-secondary" id="installed-restore-identity" type="button">Restore existing identity</button>
+        <input id="installed-restore-file" type="file" accept="application/json,.json" hidden>
+        <button class="button button-primary" id="installed-create-identity" type="button">Create a new identity</button>
+      </div>
+      <p class="microcopy">Your private key is never uploaded as part of this choice. Recovery decryption happens locally. Credits remain attached to the cryptographic identity.</p>
+    </section>
+  </div>
+  <dialog class="contact-qr-scanner-dialog" id="contact-qr-scanner-dialog" aria-labelledby="contact-qr-scanner-title">
+    <div class="contact-qr-scanner-heading">
+      <div><span class="eyebrow">PRIVATE IDENTITY · CAMERA SCAN</span><h3 id="contact-qr-scanner-title">Scan a NESS identity QR</h3></div>
+      <button class="modal-close" id="close-contact-qr-scanner" type="button" aria-label="Close QR scanner">×</button>
+    </div>
+    <p class="contact-qr-scanner-lead">Point your rear camera at the other person's NESS Voice QR. Nothing is added until you review the identity and choose to save it.</p>
+    <div class="contact-qr-camera-frame" id="contact-qr-camera-frame">
+      <video id="contact-qr-video" autoplay muted playsinline aria-label="Live camera preview for scanning a NESS identity QR"></video>
+      <div class="contact-qr-scan-overlay" aria-hidden="true"><span></span></div>
+      <div class="contact-qr-camera-placeholder" id="contact-qr-camera-placeholder"><span class="contacts-method-icon"><svg viewBox="0 0 24 24"><path d="M3.5 3.5h6v6h-6zM14.5 3.5h6v6h-6zM3.5 14.5h6v6h-6z"/><path d="M14.5 14.5h2v2h-2zm4 0h2v6h-2zm-4 4h2v2h-2z"/></svg></span><strong>Camera preview will appear here</strong><small>Your device will ask for camera permission. Choose Allow to start scanning.</small></div>
+    </div>
+    <p class="contact-qr-scanner-status" id="contact-qr-scanner-status" role="status" aria-live="polite">Preparing the QR scanner…</p>
+    <input id="contact-qr-image" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+    <div class="contact-qr-scanner-actions">
+      <button class="button button-primary" id="retry-contact-qr-camera" type="button" hidden>Request camera access</button>
+      <button class="button button-secondary" id="choose-contact-qr-image" type="button">Choose saved QR image</button>
+      <button class="button button-quiet" id="use-contact-code-instead" type="button">Enter identity code instead</button>
+      <button class="button button-quiet" id="close-contact-qr-scanner-secondary" type="button">Cancel</button>
+    </div>
+    <p class="contact-qr-privacy-note">Camera frames are processed locally in this browser. No image or camera stream is uploaded to NESS servers.</p>
+  </dialog>
+
+  <dialog class="identity-share-dialog" id="identity-share-dialog" aria-labelledby="identity-share-title" aria-describedby="identity-share-description">
+    <div class="identity-share-heading">
+      <div><div class="eyebrow">PRIVATE IDENTITY · PUBLIC KEY ONLY</div><h3 id="identity-share-title">Share your NESS Voice identity</h3></div>
+      <button class="modal-close" id="close-identity-share" type="button" aria-label="Close identity sharing">×</button>
+    </div>
+    <div class="identity-share-body">
+      <p id="identity-share-description" class="identity-share-lead">Let someone scan your QR, or copy the invitation link and send it yourself.</p>
+      <div class="identity-qr-frame" id="identity-qr-frame">
+        <canvas id="identity-qr-code" width="360" height="360" role="img" aria-label="NESS Voice public identity invitation QR code with the undistorted NESS logo at its center"></canvas>
+      </div>
+      <p class="identity-share-status" id="identity-share-status" role="status" aria-live="polite">QR invitation is generated locally on this device.</p>
+      <div class="identity-share-steps">
+        <div><b>1</b><span><strong>Share the invitation</strong><small>NESS Voice does not send SMS or chat messages. Show this QR in person, or copy the invitation link and send it yourself in the messaging app you choose.</small></span></div>
+        <div><b>2</b><span><strong>Verify before saving</strong><small>The recipient reviews your public identity and compares the full fingerprint through a separate trusted channel before trusting or calling.</small></span></div>
+      </div>
+      <div class="identity-share-transport-note"><strong>What is shared?</strong> Only your public identity invitation. Your private key is never included in this QR or link.</div>
+    </div>
+    <div class="identity-share-actions">
+      <button class="button button-primary" id="copy-identity-invite" type="button">Copy invitation link</button>
+      <button class="button button-secondary" id="download-identity-qr" type="button">Save QR image</button>
+      <button class="button button-quiet" id="identity-share-copy-code" type="button">Copy public identity code</button>
+    </div>
+  </dialog>
+
+  <div class="toast-region" id="toast-region" role="status" aria-live="polite" aria-atomic="false"></div>
+  <script src="/static/js/suite-nav.js?v=9"></script>
+  <script src="/static/js/ness-crypto.js?v=2"></script>
+  <script src="/static/js/ness-native-host-adapter.js?v=8"></script>
+<script src="/static/js/ness-suite-runtime.js?v=12" defer></script>
+  <script src="/static/js/voice-identity.js?v=4" defer></script>
+  <script src="/static/js/ness-voice-qr.js?v=1" defer></script>
+  <script src="/static/js/voice-identity-storage.js?v=1" defer></script>
+  <script src="/static/js/ness-platform-bridge.js?v=8" defer></script>
+  <script src="/static/js/ness-media-engine-authority.js?v=1" defer></script>
+  <script src="/static/vendor/qrcode-1.5.3.min.js" integrity="sha384-4cElnUkeTDXM9zfRti3zi0wnPxI7nV7j/Op7mQ84ToEdcSoLXD2VuLhfkE8yO1+P" crossorigin="anonymous" defer></script>
+  <script src="/static/js/voip.js?v=44" defer></script>
+</body>
+</html>

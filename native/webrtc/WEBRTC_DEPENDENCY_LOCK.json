@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "releaseTrack": "M5.3.1.3 source and qualification gate; native WebRTC remains unqualified and disabled in production.",
+  "upstream": {
+    "project": "webrtc-sdk/webrtc",
+    "release": "M150.7871.09",
+    "sourceRevision": "bcc1cac333",
+    "buildRevision": "3029d2c10199bdef1bd53d3942766bf6a26bc4f8",
+    "wrapperRevision": "030d6cb35cd9a90ed4309cd5da339922adcb6c4c"
+  },
+  "android": {
+    "group": "io.github.webrtc-sdk",
+    "artifact": "android",
+    "version": "150.7871.09",
+    "coordinate": "io.github.webrtc-sdk:android:150.7871.09",
+    "repository": "https://repo.maven.apache.org/maven2",
+    "packageNamespace": "org.webrtc",
+    "activationProperty": "nessNativeWebRtcSdk",
+    "defaultEnabled": false,
+    "artifactSha256": null,
+    "artifactHashStatus": "not_downloaded_or_independently_verified_in_this_environment",
+    "javaApiContract": {
+      "sourceRevision": "bcc1cac333",
+      "audioDeviceModule": "org.webrtc.audio.AudioDeviceModule",
+      "javaAudioDeviceModule": "org.webrtc.audio.JavaAudioDeviceModule",
+      "peerConnectionFactorySetter": "org.webrtc.PeerConnectionFactory.Builder#setAudioDeviceModule(org.webrtc.audio.AudioDeviceModule)",
+      "microphoneRecordingGate": "org.webrtc.PeerConnection#setAudioRecording(boolean)",
+      "peerConnectionDispose": "org.webrtc.PeerConnection#dispose()",
+      "iceCandidateConstructor": "org.webrtc.IceCandidate#IceCandidate(String,int,String)",
+      "provenance": [
+        "https://github.com/cloudwebrtc/webrtc-sdk-webrtc/blob/bcc1cac333/sdk/android/api/org/webrtc/audio/AudioDeviceModule.java",
+        "https://github.com/cloudwebrtc/webrtc-sdk-webrtc/blob/bcc1cac333/sdk/android/api/org/webrtc/audio/JavaAudioDeviceModule.java",
+        "https://github.com/cloudwebrtc/webrtc-sdk-webrtc/blob/bcc1cac333/sdk/android/api/org/webrtc/PeerConnectionFactory.java",
+        "https://github.com/cloudwebrtc/webrtc-sdk-webrtc/blob/bcc1cac333/sdk/android/api/org/webrtc/PeerConnection.java",
+        "https://github.com/cloudwebrtc/webrtc-sdk-webrtc/blob/bcc1cac333/sdk/android/api/org/webrtc/IceCandidate.java",
+        "https://github.com/cloudwebrtc/webrtc-sdk-webrtc/blob/bcc1cac333/sdk/android/api/org/webrtc/RtpReceiver.java",
+        "https://github.com/cloudwebrtc/webrtc-sdk-webrtc/blob/bcc1cac333/sdk/android/api/org/webrtc/RtpTransceiver.java",
+        "https://github.com/cloudwebrtc/webrtc-sdk-webrtc/blob/bcc1cac333/sdk/android/api/org/webrtc/MediaStreamTrack.java",
+        "https://github.com/cloudwebrtc/webrtc-sdk-webrtc/blob/bcc1cac333/sdk/android/src/jni/pc/peer_connection.cc"
+      ],
+      "microphoneDeviceModuleGate": "org.webrtc.audio.AudioDeviceModule#setMicrophoneMute(boolean)",
+      "remoteTrackAccess": "org.webrtc.RtpReceiver#track()",
+      "remoteTransceiverReceiver": "org.webrtc.RtpTransceiver#getReceiver()",
+      "remoteTrackIdentity": "org.webrtc.MediaStreamTrack#id()",
+      "remoteTrackEnableGate": "org.webrtc.MediaStreamTrack#setEnabled(boolean)"
+    }
+  },
+  "apple": {
+    "swiftPackageUrl": "https://github.com/webrtc-sdk/Specs.git",
+    "swiftPackageIdentity": "specs",
+    "swiftPackageVersion": "150.7871.09",
+    "product": "WebRTC",
+    "binaryUrl": "https://github.com/webrtc-sdk/Specs/releases/download/150.7871.09/WebRTC.xcframework.zip",
+    "binarySha256": "c8645d0253ead3728646d9df76b733e4ace847ae91148484765aeeb40db52039",
+    "checksumSource": "Package.swift at webrtc-sdk/Specs main, inspected 2026-11-27",
+    "linkedIntoAppTarget": false
+  },
+  "runtimeActivation": {
+    "nativeWebRTCMedia": false,
+    "serverNativeMediaClaim": false,
+    "nativePeerConnectionConstruction": false,
+    "productionFeatureFlag": false
+  },
+  "releaseGates": [
+    "Resolve and verify Android AAR checksum in a controlled build environment",
+    "Resolve Swift package and validate the XCFramework checksum",
+    "Audit complete upstream and transitive third-party license notices",
+    "Implement native peer connection and signed signaling adapter",
+    "Implement device-key-signed call-bound media ownership proof",
+    "Prove one active media owner per participant and call",
+    "Run Android 10 through current supported Android device matrix",
+    "Run supported iOS device and CallKit interruption matrix",
+    "Complete network, NAT, TURN, ICE restart, audio route and long-call soak tests"
+  ]
+}

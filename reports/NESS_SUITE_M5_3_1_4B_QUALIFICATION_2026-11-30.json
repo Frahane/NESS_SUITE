@@ -1,0 +1,101 @@
+{
+  "project": "NESS SUITE",
+  "milestone": "M5.3.1.4B",
+  "title": "iOS Native Suite Notification Integration — ordinary APNs",
+  "date": "2026-11-30",
+  "status": "SOURCE_INTEGRATED_PHYSICAL_QUALIFICATION_PENDING",
+  "base_archive": "NESS_SUITE_M5_3_1_4A_R1_DEVICE_SETTINGS_BURN_NEWSREADER_2026-11-30.zip",
+  "integrity": {
+    "baseline_file_count": 285,
+    "modified_existing_files": 19,
+    "added_files": 4,
+    "deleted_files": 0,
+    "final_source_file_count": 289,
+    "baseline_files_missing": 0,
+    "sensitive_payment_modules_modified": false,
+    "native_webrtc_media_ownership_modified": false
+  },
+  "implementation": {
+    "ios_ordinary_apns_registration": true,
+    "ios_signed_challenge_register_revoke": true,
+    "ios_apns_token_dedicated_keychain_item": true,
+    "ios_independent_service_consent": true,
+    "ios_local_consent_gate_for_foreground_and_tap": true,
+    "ios_fixed_service_event_routing": true,
+    "ios_generic_notification_copy": true,
+    "ios_apns_alert_push_type": true,
+    "ios_apns_collapse_identifier": true,
+    "ios_revocation_pending_lifecycle": true,
+    "ios_service_unsubscribe_cleans_delivered_alerts": true,
+    "pushkit_reserved_for_ness_voice": true,
+    "server_apns_p256_and_http2_readiness_gate": true,
+    "server_topic_mismatch_is_retryable": true,
+    "server_provider_accepted_is_not_device_receipt": true,
+    "shared_device_settings_platform_routing": true,
+    "voice_privileged_bridge_remains_voip_scoped": true
+  },
+  "gitignore": {
+    "root_and_native_ignore_files_hardened": true,
+    "temporary_git_repository_validation": true,
+    "sample_cases": 44,
+    "ignored_secret_build_runtime_cases": 34,
+    "source_example_lock_cases_remaining_trackable": 10,
+    "env_examples_remain_trackable": true,
+    "package_lock_remains_trackable": true,
+    "generated_android_build_config_ignored": true,
+    "generated_ios_xcconfig_ignored": true,
+    "firebase_and_signing_credentials_ignored": true,
+    "user_data_and_runtime_database_ignored": true,
+    "git_repository_initialized_in_delivered_project": false
+  },
+  "tests": {
+    "native_node": {
+      "passed": 75,
+      "failed": 0,
+      "skipped": 0
+    },
+    "python_suite_excluding_uncollectable_burn_quota_module": {
+      "passed": 309,
+      "failed": 0,
+      "skipped": 2,
+      "subtests_passed": 79
+    },
+    "python_notification_module": {
+      "passed": 36,
+      "failed": 0
+    },
+    "python_compile": "PASS",
+    "javascript_runtime_syntax": "PASS",
+    "javascript_native_adapter_syntax": "PASS",
+    "swift_frontend_parse": "PASS",
+    "xcode_project_plutil": "PASS",
+    "ios_info_plist_plutil": "PASS",
+    "ios_entitlements_plutil": "PASS",
+    "ios_xml_parse": "PASS",
+    "native_preflight_with_test_https_origin": "PASS",
+    "gitignore_sample_validation": "PASS_44_OF_44"
+  },
+  "environment_limitations": {
+    "missing_python_dependency": "werkzeug.test",
+    "uncollectable_test_module": "tests/test_burn_download_quota.py",
+    "xcodebuild_available": false,
+    "apple_ios_sdk_available": false,
+    "gradle_available": false,
+    "android_sdk_available": false,
+    "live_apns_sandbox_send_performed": false,
+    "live_apns_production_send_performed": false,
+    "apple_signing_or_profile_validation_performed": false,
+    "physical_ios_device_qualification_performed": false,
+    "physical_android_10_requalification_performed": false,
+    "native_cryptokit_signature_roundtrip_performed": false,
+    "provider_acceptance_or_device_presentation_claimed": false
+  },
+  "release_boundaries": {
+    "pushkit_voice_only": true,
+    "native_webrtc_media_enabled": false,
+    "webview_remains_production_voice_media_owner": true,
+    "server_native_engine_claim_remains_forbidden": true,
+    "nch_xpub_and_payment_security_modules_changed": false
+  },
+  "release_decision": "SOURCE_DELIVERED_NOT_APPLE_PRODUCTION_QUALIFIED"
+}

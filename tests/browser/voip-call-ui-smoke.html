@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NESS Voice call surface visual regression fixture</title>
+  <link rel="stylesheet" href="../../static/css/voip.css?v=24">
+</head>
+<body>
+  <div class="call-modal-backdrop" id="call-modal-backdrop" aria-hidden="false">
+    <div class="call-modal-surface">
+      <section class="panel active-call-panel call-dialog-card" id="active-call-panel"
+               data-direction="outgoing" data-call-phase="ringing"
+               role="dialog" aria-modal="true" aria-labelledby="active-call-title" tabindex="-1">
+        <div class="panel-heading call-panel-heading">
+          <div>
+            <div class="eyebrow" id="active-call-eyebrow">OUTGOING VOICE CALL</div>
+            <h3 id="active-call-title">Calling…</h3>
+          </div>
+          <div class="call-heading-status">
+            <span class="call-direction-pill call-direction-outgoing">
+              <svg class="voice-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M7 5 10 9 8 11c2 3 3 4 6 5l2-2 4 3-1 3C9 21 3 15 4 7Z"/></svg>
+              <span>Outgoing</span>
+            </span>
+            <span class="live-dot" id="call-live-state" role="status" aria-live="polite">RINGING</span>
+          </div>
+        </div>
+        <div class="call-center">
+          <div class="call-avatar" id="call-avatar" aria-hidden="true">
+            <svg class="voice-icon" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.1"/><path d="M5.3 20a6.7 6.7 0 0 1 13.4 0"/></svg>
+          </div>
+          <strong id="call-peer-label">Family</strong>
+          <span class="call-state" id="call-state-text" role="status" aria-live="polite">It's ringing on the recipient's NESS Voice screen. Waiting for an answer.</span>
+          <span class="call-encryption-note">Encrypted media session</span>
+          <div class="call-timer" id="call-timer" hidden>00:00</div>
+          <div class="call-pending-actions" id="call-pending-actions">
+            <button class="button button-danger" type="button">Cancel call</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+  <script>
+    const theme = new URLSearchParams(location.search).get('theme');
+    if (theme === 'dark') document.documentElement.dataset.theme = 'dark';
+  </script>
+</body>
+</html>

@@ -1,0 +1,174 @@
+/* NESS SUITE shared runtime UI. External stylesheet by design: /voip has a strict
+   style-src policy and must never depend on JavaScript-injected <style> blocks. */
+:root { color-scheme: dark; }
+html[data-theme="light"] { color-scheme: light; }
+html:not([data-theme="light"]) { color-scheme: dark; }
+
+/* Shared drawer actions */
+.suite-drawer .ness-suite-tools {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin: 16px 8px 10px;
+}
+.suite-drawer .ness-suite-tools button {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  min-height: 46px;
+  padding: 10px 12px;
+  border: 1px solid var(--line, rgba(213,234,221,.13));
+  border-radius: 12px;
+  background: var(--plan-bg, rgba(255,255,255,.035));
+  color: var(--text-hi, #f5fbf7);
+  font: 650 .78rem/1.25 Inter, system-ui, sans-serif;
+  text-align: left;
+  cursor: pointer;
+  transition: background .16s ease, border-color .16s ease, transform .16s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.suite-drawer .ness-suite-tools button svg {
+  display: block;
+  width: 19px;
+  height: 19px;
+  flex: 0 0 19px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  color: var(--accent, #91e0b0);
+}
+.suite-drawer .ness-suite-tools button:hover { border-color: var(--line-hi); background: var(--plan-bg-hover); }
+.suite-drawer .ness-suite-tools button:active { transform: scale(.99); }
+.suite-drawer .ness-suite-tools button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.suite-drawer .ness-suite-tools button:disabled { opacity: .55; cursor: not-allowed; }
+
+[data-ness-install-control][hidden], .suite-drawer .ness-suite-tools button[hidden] { display: none !important; }
+
+/* Device Control Center — independent of product CSS tokens and DOM ancestry. */
+.ness-suite-panel {
+  --nss-bg: #0d1720;
+  --nss-panel: #12212b;
+  --nss-text: #e8f0ec;
+  --nss-heading: #f6fbf8;
+  --nss-muted: #a4b4ab;
+  --nss-line: rgba(216,235,224,.15);
+  --nss-line-strong: rgba(122,218,159,.38);
+  --nss-accent: #91e0b0;
+  --nss-accent-ink: #07150e;
+  --nss-soft: rgba(255,255,255,.035);
+  --nss-soft-hover: rgba(145,224,176,.085);
+  --nss-soft-selected: rgba(145,224,176,.12);
+  position: fixed;
+  z-index: 100000;
+  inset: 0;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: max(14px, env(safe-area-inset-top)) 14px max(14px, env(safe-area-inset-bottom));
+  overflow-y: auto;
+  background: rgba(2,8,12,.72);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+.ness-suite-panel.open { display: flex; animation: ness-suite-fade-in .16s ease both; }
+.ness-suite-dialog {
+  position: relative;
+  width: min(560px, 100%);
+  max-height: min(88dvh, 820px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--nss-panel);
+  color: var(--nss-text);
+  border: 1px solid var(--nss-line);
+  border-radius: 20px;
+  padding: 23px;
+  box-shadow: 0 28px 90px rgba(0,0,0,.42);
+  font: 400 14px/1.55 Inter, system-ui, sans-serif;
+}
+.ness-suite-dialog-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; margin: 0 0 10px; }
+.ness-suite-dialog-kicker { margin: 0 0 5px !important; color: var(--nss-accent) !important; font: 800 .62rem/1.2 Inter,system-ui,sans-serif !important; letter-spacing: .16em; text-transform: uppercase; }
+.ness-suite-dialog h2 { margin: 0; color: var(--nss-heading); font: 750 1.25rem/1.2 Inter,system-ui,sans-serif; letter-spacing: -.035em; }
+.ness-suite-dialog h3 { margin: 0; color: var(--nss-heading); font: 750 .92rem/1.3 Inter,system-ui,sans-serif; }
+.ness-suite-dialog p { margin: 10px 0 0; color: var(--nss-muted); font: 400 .78rem/1.6 Inter,system-ui,sans-serif; }
+.ness-suite-dialog-close { flex: 0 0 38px; width: 38px; height: 38px; display: grid; place-items: center; border: 1px solid var(--nss-line); border-radius: 11px; background: transparent; color: var(--nss-heading); font-size: 1.35rem; line-height: 1; cursor: pointer; }
+.ness-suite-dialog-close:hover { border-color: var(--nss-line-strong); background: var(--nss-soft-hover); }
+.ness-suite-checks { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; margin-top: 17px; }
+.ness-suite-check { display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 10px 12px; border: 1px solid var(--nss-line); border-radius: 12px; background: var(--nss-soft); color: var(--nss-heading); font: 650 .76rem/1.3 Inter,system-ui,sans-serif; cursor: pointer; transition: border-color .16s ease, background .16s ease; }
+.ness-suite-check.is-selected { border-color: var(--nss-line-strong); background: var(--nss-soft-selected); }
+.ness-suite-check input { width: 18px; height: 18px; flex: 0 0 18px; margin: 0; accent-color: var(--nss-accent); }
+.ness-suite-check { align-items: flex-start; min-height: 0; }
+.ness-suite-check-copy { display: grid; gap: 3px; min-width: 0; }
+.ness-suite-check-copy strong { color: var(--nss-heading); font: 750 .78rem/1.25 Inter,system-ui,sans-serif; }
+.ness-suite-check-copy small { color: var(--nss-accent); font: 750 .62rem/1.25 Inter,system-ui,sans-serif; letter-spacing: .035em; text-transform: uppercase; }
+.ness-suite-check-description { color: var(--nss-muted); font: 400 .68rem/1.45 Inter,system-ui,sans-serif; }
+.ness-suite-notice { display: grid; gap: 4px; margin-top: 14px; padding: 11px 13px; border: 1px solid var(--nss-line-strong); border-radius: 12px; background: var(--nss-soft-selected); }
+.ness-suite-notice strong { color: var(--nss-heading); font: 750 .72rem/1.3 Inter,system-ui,sans-serif; }
+.ness-suite-notice span { color: var(--nss-muted); font: 400 .7rem/1.5 Inter,system-ui,sans-serif; }
+.ness-suite-notice-warning { border-color: rgba(225,166,78,.38); background: rgba(225,166,78,.08); }
+.ness-suite-notice-warning strong { color: #d9a64e; }
+.ness-suite-notice[hidden] { display: none !important; }
+
+.ness-suite-actions { display: flex; gap: 9px; flex-wrap: wrap; margin-top: 15px; }
+.ness-suite-actions button { flex: 1 1 180px; min-height: 44px; padding: 10px 13px; border: 1px solid var(--nss-accent); border-radius: 12px; background: var(--nss-accent); color: var(--nss-accent-ink); font: 750 .76rem/1.25 Inter,system-ui,sans-serif; cursor: pointer; transition: filter .16s ease, transform .16s ease; }
+.ness-suite-actions button:hover { filter: brightness(1.05); }
+.ness-suite-actions button:active { transform: scale(.99); }
+.ness-suite-actions button.secondary { border-color: var(--nss-line); background: transparent; color: var(--nss-heading); }
+.ness-suite-actions button:disabled { opacity: .55; cursor: not-allowed; }
+.ness-suite-actions button[hidden], .ness-suite-panel [hidden] { display: none !important; }
+.ness-suite-status { min-height: 1.4em; margin: 12px 0 0 !important; padding: 10px 12px; border: 1px solid var(--nss-line); border-radius: 11px; background: var(--nss-soft); font-size: .72rem !important; overflow-wrap: anywhere; }
+.ness-suite-divider { height: 1px; border: 0; background: var(--nss-line); margin: 20px 0; }
+.ness-suite-section-title { display: flex; align-items: center; gap: 9px; margin: 0 !important; color: var(--nss-heading) !important; font-size: .92rem !important; font-weight: 750 !important; }
+.ness-suite-section-title svg { width: 18px; height: 18px; flex: 0 0 18px; aspect-ratio: 1 / 1; overflow: visible; fill: none; stroke: var(--nss-accent); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.ness-suite-footnote { font-size: .68rem !important; color: var(--nss-muted) !important; overflow-wrap: anywhere; }
+.ness-suite-dialog button:focus-visible { outline: 2px solid var(--nss-accent); outline-offset: 3px; }
+html[data-theme="light"] .ness-suite-panel {
+  --nss-panel: #ffffff;
+  --nss-text: #33443b;
+  --nss-heading: #15251c;
+  --nss-muted: #61736a;
+  --nss-line: rgba(28,68,44,.14);
+  --nss-line-strong: rgba(22,122,74,.32);
+  --nss-accent: #167a4a;
+  --nss-accent-ink: #ffffff;
+  --nss-soft: rgba(18,45,30,.025);
+  --nss-soft-hover: rgba(22,122,74,.055);
+  --nss-soft-selected: rgba(22,122,74,.09);
+}
+.ness-suite-storage-warning { position: fixed; z-index: 100001; left: 12px; right: 12px; top: max(12px,env(safe-area-inset-top)); width: min(720px,calc(100% - 24px)); margin: 0 auto; padding: 12px 16px; border: 1px solid #b7791f; border-radius: 12px; background: #241b0e; color: #fff2d6; box-shadow: 0 12px 42px rgba(0,0,0,.4); font: 14px/1.45 system-ui,sans-serif; }
+.ness-suite-storage-warning p { margin: 4px 0; }
+
+/* Companion dialog is also external-CSS-only on the strict Voice route. */
+.poisoner-guide-overlay { position: fixed; inset: 0; z-index: 1300; display: none; align-items: center; justify-content: center; padding: max(18px,env(safe-area-inset-top)) 16px max(18px,env(safe-area-inset-bottom)); background: rgba(2,8,12,.72); }
+.poisoner-guide-overlay.open { display: flex; }
+.poisoner-guide-modal { width: min(560px,100%); max-height: min(86dvh,760px); overflow: auto; padding: 24px; border: 1px solid rgba(145,224,176,.28); border-radius: 18px; background: #101b24; color: #e8f0ec; box-shadow: 0 28px 90px rgba(0,0,0,.42); font: 400 14px/1.55 Inter,system-ui,sans-serif; }
+.poisoner-guide-modal h3 { margin: 0 0 10px; color: #f5fbf7; font-size: 1.2rem; }
+.poisoner-guide-modal p { color: #a4b4ab; margin: 10px 0; }
+.poisoner-guide-modal .poisoner-lead { color: #e8f0ec; }
+.poisoner-guide-modal .poisoner-steps { padding-left: 22px; color: #dce8e1; }
+.poisoner-guide-modal .poisoner-steps li { margin: 8px 0; }
+.poisoner-guide-modal .poisoner-actions { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 18px; }
+.poisoner-guide-modal .poisoner-actions a, .poisoner-guide-modal .poisoner-actions button { display: inline-flex; align-items: center; justify-content: center; min-height: 42px; padding: 9px 13px; border: 1px solid rgba(145,224,176,.32); border-radius: 11px; background: rgba(145,224,176,.09); color: #f5fbf7; text-decoration: none; font: 650 .76rem/1.2 Inter,system-ui,sans-serif; cursor: pointer; }
+.poisoner-guide-modal .poisoner-actions a:first-child { background: #91e0b0; color: #07150e; }
+.poisoner-guide-modal .poisoner-foot { margin-top: 16px; font-size: .72rem; }
+html[data-theme="light"] .poisoner-guide-modal { background: #fff; color: #26382e; border-color: rgba(22,122,74,.24); }
+html[data-theme="light"] .poisoner-guide-modal h3 { color: #15251c; }
+html[data-theme="light"] .poisoner-guide-modal p, html[data-theme="light"] .poisoner-guide-modal .poisoner-steps { color: #53675c; }
+html[data-theme="light"] .poisoner-guide-modal .poisoner-actions a, html[data-theme="light"] .poisoner-guide-modal .poisoner-actions button { color: #15251c; }
+
+@keyframes ness-suite-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@media (max-width: 520px) {
+  .ness-suite-dialog { padding: 19px 16px; border-radius: 17px; }
+  .ness-suite-checks { grid-template-columns: 1fr; }
+  .ness-suite-actions { display: grid; grid-template-columns: 1fr; }
+  .ness-suite-actions button { width: 100%; }
+  .poisoner-guide-modal { padding: 19px 16px; }
+  .poisoner-guide-modal .poisoner-actions { display: grid; grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ness-suite-panel.open { animation: none; }
+  .ness-suite-tools button, .ness-suite-actions button, .ness-suite-check { transition: none !important; }
+}

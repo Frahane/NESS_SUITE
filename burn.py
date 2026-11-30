@@ -23,8 +23,9 @@ from config import (
     BURN_STORAGE_DIR,
     BURN_TIERS,
     DB_PATH,
-    NCH_PAYMENT_ADDRESS,
 )
+from payment_security import payment_intent_is_live
+from notifications import device_id_from_owner_key
 
 # Filled by register() from app module (avoids circular imports at load)
 _app_ref = None
@@ -40,6 +41,10 @@ def register(app, deps: dict):
     _safe helpers as needed
     """
     global _app_ref, _deps
+    required_security_deps = ("_tx_already_used", "_claim_tx")
+    missing = [name for name in required_security_deps if not callable(deps.get(name))]
+    if missing:
+        raise RuntimeError("NESS Burn payment security dependencies missing: " + ", ".join(missing))
     _app_ref = app
     _deps = deps
     _ensure_storage()
@@ -239,6 +244,13 @@ def _charge_download_once(db, row, view_token: str, public_token: str, *, multi_
                     "UPDATE burn_drops SET status = 'burned' WHERE id = ?",
                     (row["id"],),
                 )
+            enqueue = _deps.get("_enqueue_notification")
+            if enqueue:
+                # Burn ownership is persisted as burn:<device-id>; the shared
+                # notification outbox accepts only the bare validated device ID.
+                device_id = device_id_from_owner_key(row["creator_key"], "burn")
+                enqueue(db, device_id, "burn", "drop_accessed",
+                        dedupe_key=f"burn:drop-download:{row['id']}:{new_count}")
             db.commit()
         except Exception:
             db.rollback()
@@ -619,23 +631,30 @@ def _mount_routes(app, deps):
         ).fetchone()
         if not intent or (intent["plan"] or "") != plan_id:
             return jsonify({"success": False, "error": "Invalid payment intent"}), 404
+        if not payment_intent_is_live(intent):
+            return jsonify({"success": False, "error": "Payment intent expired or invalid"}), 410
         required_nch = int(intent["amount_nch"])
-        tx_used = deps.get("_tx_already_used")
-        if tx_used and tx_used(db, tx_hash):
+        tx_used = deps["_tx_already_used"]
+        if tx_used(db, tx_hash, product="burn", intent_id=intent_id):
             return jsonify({"success": False, "error": "Transaction already used"}), 409
         try:
             chain = verify_nch(
                 tx_hash,
-                expected_address=NCH_PAYMENT_ADDRESS,
+                expected_address=intent["pay_address"],
                 min_hours=required_nch,
                 exact_amount=False,
+                not_before=intent["created_at"],
             )
         except ExplorerUnavailable as e:
             return jsonify(explorer_payload(e)), 503
         except PaymentVerificationError as e:
             return jsonify({"success": False, "error": str(e), "explorer_ok": True}), getattr(e, "http_status", 400)
-        claim = deps.get("_claim_tx")
-        if claim and not claim(db, tx_hash, "burn", amount_nch=required_nch):
+        claim = deps["_claim_tx"]
+        if not claim(
+            db, tx_hash, "burn", amount_nch=required_nch, intent_id=intent_id,
+            block_seq=chain.get("block_seq"), block_hash=chain.get("block_hash"),
+            confirmations=chain.get("confirmations"),
+        ):
             return jsonify({"success": False, "error": "Transaction already used"}), 409
         now = datetime.now(timezone.utc)
         try:
@@ -648,18 +667,25 @@ def _mount_routes(app, deps):
         new_exp = now + timedelta(seconds=remaining) + timedelta(
             minutes=int(BURN_TIERS[plan_id]["ttl_minutes"])
         )
-        db.execute(
-            "UPDATE burn_drops SET expires_at = ?, plan = ? WHERE public_token = ?",
+        drop_update = db.execute(
+            "UPDATE burn_drops SET expires_at = ?, plan = ? WHERE public_token = ? AND status='active'",
             (new_exp.isoformat(), plan_id, token),
         )
+        if drop_update.rowcount != 1:
+            db.rollback()
+            return jsonify({"success": False, "error": "Burn entitlement changed during renewal"}), 409
         try:
-            db.execute(
-                "UPDATE payment_intents SET status='paid', tx_hash=?, verified_at=? WHERE intent_id=?",
+            changed = db.execute(
+                "UPDATE payment_intents SET status='paid', tx_hash=?, verified_at=? WHERE intent_id=? AND status='pending' AND product='burn'",
                 (tx_hash, now.isoformat(), intent_id),
             )
+            if changed.rowcount != 1:
+                raise RuntimeError("Burn payment intent changed during renewal")
             db.commit()
-        except Exception:
-            pass
+        except Exception as exc:
+            db.rollback()
+            print(f"[BURN] renewal commit failed: {exc}")
+            return jsonify({"success": False, "error": "Payment entitlement could not be committed"}), 500
         return jsonify({
             "success": True,
             "expires_at": new_exp.isoformat(),
@@ -679,14 +705,14 @@ def _mount_routes(app, deps):
                 meta = {}
             return render_template(
                 "burn.html",
-                pay_address=NCH_PAYMENT_ADDRESS,
+                pay_address="",
                 tiers=tiers,
                 **meta,
             )
         html = (BASE_DIR / "templates" / "burn.html").read_text(encoding="utf-8")
         html = re.sub(
             r"\{\{\s*pay_address\s*\|\s*tojson\s*\}\}",
-            json_mod.dumps(NCH_PAYMENT_ADDRESS),
+            json_mod.dumps(""),
             html,
         )
         html = re.sub(
@@ -708,7 +734,7 @@ def _mount_routes(app, deps):
                 meta = {}
             return render_template(
                 "burn.html",
-                pay_address=NCH_PAYMENT_ADDRESS,
+                pay_address="",
                 tiers=tiers,
                 **meta,
             )
@@ -974,23 +1000,13 @@ def _mount_routes(app, deps):
         if not is_plausible_txid(tx_hash):
             return jsonify({"success": False, "error": "Invalid transaction hash"}), 400
 
-        db = get_db()
-        tx_used = deps.get("_tx_already_used")
-        if tx_used and tx_used(db, tx_hash):
-            return jsonify({"success": False, "error": "Transaction already used"}), 409
-        # Also block against mail subscriptions table if present
-        try:
-            if db.execute(
-                "SELECT 1 FROM subscriptions WHERE transaction_hash = ?", (tx_hash,)
-            ).fetchone():
-                return jsonify({"success": False, "error": "Transaction already used"}), 409
-        except Exception:
-            pass
-
-        
         intent_id = (request.form.get("intent_id") or "").strip()
         if not intent_id:
-            return jsonify({"success": False, "error": "Missing payment intent. Re-open payment and try again."}), 400
+            return jsonify({"success": False, "error": "Missing payment intent. Re-open the payment dialog and try again."}), 400
+        db = get_db()
+        tx_used = deps["_tx_already_used"]
+        if tx_used(db, tx_hash, product="burn", intent_id=intent_id):
+            return jsonify({"success": False, "error": "Transaction already used"}), 409
         intent = db.execute(
             "SELECT * FROM payment_intents WHERE intent_id = ? AND status = 'pending' AND product = 'burn'",
             (intent_id,),
@@ -999,19 +1015,17 @@ def _mount_routes(app, deps):
             return jsonify({"success": False, "error": "Payment intent not found or already used"}), 404
         if (intent["plan"] or "") != plan_id:
             return jsonify({"success": False, "error": "Plan mismatch with payment intent"}), 400
-        try:
-            if intent["expires_at"] < datetime.now(timezone.utc).isoformat():
-                return jsonify({"success": False, "error": "Payment intent expired"}), 410
-        except Exception:
-            pass
+        if not payment_intent_is_live(intent):
+            return jsonify({"success": False, "error": "Payment intent expired or invalid"}), 410
         required_nch = int(intent["amount_nch"])
 
         try:
             chain = verify_nch(
                 tx_hash,
-                expected_address=NCH_PAYMENT_ADDRESS,
+                expected_address=intent["pay_address"],
                 min_hours=required_nch,
                 exact_amount=False,
+                not_before=intent["created_at"],
             )
         except ExplorerUnavailable as e:
             return jsonify(explorer_payload(e)), 503
@@ -1052,16 +1066,20 @@ def _mount_routes(app, deps):
                 f.mimetype or "application/octet-stream",
             ))
 
-        claim = deps.get("_claim_tx")
-        if claim and not claim(db, tx_hash, "burn", amount_nch=required_nch):
+        claim = deps["_claim_tx"]
+        if not claim(
+            db, tx_hash, "burn", amount_nch=required_nch, intent_id=intent_id,
+            block_seq=chain.get("block_seq"), block_hash=chain.get("block_hash"),
+            confirmations=chain.get("confirmations"),
+        ):
             return jsonify({"success": False, "error": "Transaction already used"}), 409
-        try:
-            db.execute(
-                "UPDATE payment_intents SET status='paid', tx_hash=?, verified_at=? WHERE intent_id=?",
-                (tx_hash, datetime.now(timezone.utc).isoformat(), intent_id),
-            )
-        except Exception:
-            pass
+        changed = db.execute(
+            "UPDATE payment_intents SET status='paid', tx_hash=?, verified_at=? WHERE intent_id=? AND status='pending' AND product='burn'",
+            (tx_hash, datetime.now(timezone.utc).isoformat(), intent_id),
+        )
+        if changed.rowcount != 1:
+            db.rollback()
+            return jsonify({"success": False, "error": "Payment intent changed during activation"}), 409
 
         token = secrets.token_urlsafe(18)
         now = datetime.now(timezone.utc)

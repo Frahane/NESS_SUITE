@@ -73,21 +73,6 @@ function setPayBtnBusy($btn, busy, idleLabel) {
     return Number(n).toLocaleString("en-US") + " NCH";
   }
 
-  function initThemeToggle() {
-    var btn = $("theme-toggle");
-    if (!btn) return;
-    btn.addEventListener("click", function () {
-      var cur = document.documentElement.getAttribute("data-theme");
-      if (cur === "light") {
-        document.documentElement.removeAttribute("data-theme");
-        try { localStorage.setItem("ness_theme", "dark"); } catch (e) {}
-      } else {
-        document.documentElement.setAttribute("data-theme", "light");
-        try { localStorage.setItem("ness_theme", "light"); } catch (e) {}
-      }
-    });
-  }
-
   function setStatus(ok, text) {
     var label = $("inv-status-label");
     var dot = $("inv-dot");
@@ -134,9 +119,10 @@ function setPayBtnBusy($btn, busy, idleLabel) {
 
 
   /* ── Multi-link sessions (device-local) ─────────────────────────────
-   * Public metadata in localStorage; manage tokens in sessionStorage
-   * (tab-scoped) so a stolen localStorage dump alone cannot cancel links.
-   * Server enforces: max unpaid total + 1 unpaid per purpose.
+   * Public metadata and encrypted manage capabilities are persisted in the
+   * local NessVault so a same-origin installed app can continue the session.
+   * Legacy tab-scoped sessionStorage tokens are read only for migration.
+   * Server still validates each capability and enforces cancellation rules.
    */
   var PAY_LIST_KEY = "ness_pay_links_v2";
   var PAY_LEGACY_KEY = "ness_pay_session_v1";
@@ -203,19 +189,31 @@ function setPayBtnBusy($btn, busy, idleLabel) {
 
   async function hydrateLinkList() {
     try {
-      if (window.NessVault && !NessVault.isUnlocked()) {
-        await NessVault.ensureVault();
-      }
       var raw = localStorage.getItem(PAY_LIST_KEY);
       var list = (_linkListCache && _linkListCache.length) ? _linkListCache.slice() : [];
       if (raw) {
         var parsed = JSON.parse(raw);
         if (parsed && parsed.enc && parsed.sealed && window.NessVault) {
+          if (!localStorage.getItem("ness_vault_meta_v1")) {
+            _linkListVaultLocked = true;
+            if (window.NESS_SUITE_REPORT_STORAGE_ISSUE) NESS_SUITE_REPORT_STORAGE_ISSUE("NESS Pay", "An encrypted payment-link list exists without its vault metadata in this app context. The list was preserved and will not be overwritten.");
+            return [];
+          }
+          if (!NessVault.isUnlocked()) {
+            var unlocked = await NessVault.ensureVault();
+            if (!unlocked || !unlocked.ok || !NessVault.isUnlocked()) {
+              _linkListVaultLocked = true;
+              if (window.NESS_SUITE_REPORT_STORAGE_ISSUE) NESS_SUITE_REPORT_STORAGE_ISSUE("NESS Pay", "The encrypted payment-link list could not be unlocked. It was preserved.");
+              return [];
+            }
+          }
           try {
             var dec = await NessVault.decryptJson(parsed.sealed);
             if (Array.isArray(dec)) list = dec;
           } catch (decErr) {
-            console.warn("[pay] decrypt links failed, keeping memory/server merge", decErr);
+            _linkListVaultLocked = true;
+            if (window.NESS_SUITE_REPORT_STORAGE_ISSUE) NESS_SUITE_REPORT_STORAGE_ISSUE("NESS Pay", "The encrypted payment-link list could not be decrypted. Its stored bytes were preserved.");
+            return [];
           }
         } else if (Array.isArray(parsed)) {
           list = parsed;
@@ -243,11 +241,10 @@ function setPayBtnBusy($btn, busy, idleLabel) {
   }
 
   async function persistLinkList(list) {
+    if (_linkListVaultLocked) return; // never overwrite an encrypted list we could not unlock
     _linkListCache = (list || []).slice(0, 30);
+    if (window.__NESS_SUITE_VAULT_ORPHANED) return;
     try {
-      if (window.NessVault && !NessVault.isUnlocked()) {
-        await NessVault.ensureVault();
-      }
       if (window.NessVault && !NessVault.isUnlocked()) {
         await NessVault.ensureVault();
       }
@@ -278,16 +275,67 @@ function setPayBtnBusy($btn, busy, idleLabel) {
     };
   }
 
-  function setManageToken(token, mt) {
-    if (!token || !mt) return;
+  var PAY_MANAGE_PREFIX = "ness-inv-manage-v2-";
+  var _linkListVaultLocked = false;
+
+  async function setManageToken(token, mt) {
+    if (!token || !mt) return false;
+    // Keep a tab-local hot copy for the live flow while persisting the durable
+    // copy only as NessVault ciphertext.
     try { sessionStorage.setItem("ness-inv-manage-" + token, mt); } catch (e) {}
+    if (_linkListVaultLocked || window.__NESS_SUITE_VAULT_ORPHANED) return false;
+    try {
+      if (!window.NessVault) throw new Error("Local vault unavailable");
+      if (!NessVault.isUnlocked()) {
+        var unlocked = await NessVault.ensureVault();
+        if (!unlocked || !unlocked.ok || !NessVault.isUnlocked()) throw new Error("Local vault is locked");
+      }
+      var sealed = await NessVault.encryptJson({ manage_token: mt, saved_at: Date.now() });
+      localStorage.setItem(PAY_MANAGE_PREFIX + token, JSON.stringify({ v: 2, enc: true, sealed: sealed }));
+      try { sessionStorage.removeItem("ness-inv-manage-" + token); } catch (e) {}
+      return true;
+    } catch (error) {
+      if (window.NESS_SUITE_REPORT_STORAGE_ISSUE) NESS_SUITE_REPORT_STORAGE_ISSUE("NESS Pay", "The invoice management capability could not be encrypted into persistent local storage. It remains available only in this live page session.");
+      return false;
+    }
   }
 
-  function getManageToken(token) {
-    try { return sessionStorage.getItem("ness-inv-manage-" + token); } catch (e) { return null; }
+  async function getManageToken(token) {
+    if (!token) return null;
+    try {
+      var raw = localStorage.getItem(PAY_MANAGE_PREFIX + token);
+      if (raw) {
+        var stored = JSON.parse(raw);
+        if (!stored || !stored.enc || !stored.sealed) throw new Error("Invalid encrypted capability record");
+        if (!localStorage.getItem("ness_vault_meta_v1")) {
+          if (window.NESS_SUITE_REPORT_STORAGE_ISSUE) NESS_SUITE_REPORT_STORAGE_ISSUE("NESS Pay", "An encrypted invoice-management capability exists without its vault metadata in this app context. It was preserved.");
+          try { return sessionStorage.getItem("ness-inv-manage-" + token) || null; } catch (e) { return null; }
+        }
+        if (!NessVault.isUnlocked()) {
+          var unlocked = await NessVault.ensureVault();
+          if (!unlocked || !unlocked.ok || !NessVault.isUnlocked()) throw new Error("Vault could not be unlocked");
+        }
+        var record = await NessVault.decryptJson(stored.sealed);
+        return record && typeof record.manage_token === "string" ? record.manage_token : null;
+      }
+    } catch (error) {
+      if (window.NESS_SUITE_REPORT_STORAGE_ISSUE) NESS_SUITE_REPORT_STORAGE_ISSUE("NESS Pay", "The saved invoice-management capability could not be unlocked. Its stored bytes were preserved.");
+      try { return sessionStorage.getItem("ness-inv-manage-" + token) || null; } catch (e) { return null; }
+    }
+    // One-time compatibility path for older tabs. Migrate into the encrypted
+    // vault before returning; do not leave the old plaintext token behind.
+    try {
+      var legacy = sessionStorage.getItem("ness-inv-manage-" + token);
+      if (legacy) {
+        await setManageToken(token, legacy);
+        return legacy;
+      }
+    } catch (e) {}
+    return null;
   }
 
   function clearManageToken(token) {
+    try { localStorage.removeItem(PAY_MANAGE_PREFIX + token); } catch (e) {}
     try { sessionStorage.removeItem("ness-inv-manage-" + token); } catch (e) {}
   }
 
@@ -298,7 +346,7 @@ function setPayBtnBusy($btn, busy, idleLabel) {
     list.unshift(entry);
     _linkListCache = list.slice(0, 30);
     writeLinkList(list);
-    if (data.manage_token) setManageToken(entry.token, data.manage_token);
+    if (data.manage_token) setManageToken(entry.token, data.manage_token).catch(function () {});
   }
 
   function updateLinkStatus(token, status) {
@@ -313,21 +361,33 @@ function setPayBtnBusy($btn, busy, idleLabel) {
     if (changed) writeLinkList(list);
   }
 
-  function removeLink(token) {
-    var mt = getManageToken(token);
+  async function removeLink(token) {
+    var mt = await getManageToken(token);
     var item = readLinkList().find(function (x) { return x.token === token; });
-    var wasUnpaid = item && item.status === "unpaid";
-    // Option C: hide + cancel unpaid when manage token available (frees quota)
-    if (mt && wasUnpaid) {
-      fetch("/api/invoice/manage/" + encodeURIComponent(mt) + "/cancel", {
-        method: "POST",
-        headers: { "X-Requested-With": "XMLHttpRequest", "X-Device-Id": deviceId() },
-        credentials: "same-origin",
-      }).catch(function () {});
+    var wasUnpaid = !!(item && item.status === "unpaid");
+    // A management token is a capability. Resolve it before constructing the
+    // URL; never pass a Promise to encodeURIComponent (the prior code did).
+    if (wasUnpaid && mt) {
+      try {
+        var response = await fetch("/api/invoice/manage/" + encodeURIComponent(mt) + "/cancel", {
+          method: "POST",
+          headers: { "X-Requested-With": "XMLHttpRequest", "X-Device-Id": deviceId() },
+          credentials: "same-origin",
+        });
+        var result = await response.json();
+        if (!(response.ok && result && result.success)) {
+          return { removed: false, cancellationConfirmed: false };
+        }
+      } catch (e) {
+        // Preserve both the local record and its management capability so the
+        // user can retry. A failed network call must not destroy the only key.
+        return { removed: false, cancellationConfirmed: false };
+      }
     }
     writeLinkList(readLinkList().filter(function (x) { return x.token !== token; }));
     clearManageToken(token);
     hideToken(token);
+    return { removed: true, cancellationConfirmed: !wasUnpaid || !!mt };
   }
 
   function hasUnpaidPurpose(purpose) {
@@ -439,10 +499,11 @@ function setPayBtnBusy($btn, busy, idleLabel) {
       var forgetBtn = li.querySelector(".btn-forget");
       if (forgetBtn) {
         forgetBtn.addEventListener("click", function () {
-          var run = function () {
-            removeLink(item.token);
+          var run = async function () {
+            var outcome = await removeLink(item.token);
             renderLinksList();
-            toast("Removed from My links", "ok");
+            if (!outcome.removed) toast("Server cancellation could not be confirmed. The payment link remains in My links.", "warn");
+            else toast(outcome.cancellationConfirmed ? "Removed from My links" : "Removed locally; the server link may remain active until expiry.", outcome.cancellationConfirmed ? "ok" : "warn");
           };
           if (typeof nessConfirm === "function") {
             nessConfirm({
@@ -462,17 +523,17 @@ function setPayBtnBusy($btn, busy, idleLabel) {
     });
   }
 
-  function openManagedLink(token) {
+  async function openManagedLink(token) {
     publicToken = token;
-    manageToken = getManageToken(token);
+    manageToken = await getManageToken(token);
     fetch("/api/invoice/" + encodeURIComponent(token), {
       headers: { "X-Requested-With": "XMLHttpRequest" },
       credentials: "same-origin",
     })
       .then(function (res) { return res.json(); })
-      .then(function (data) {
+      .then(async function (data) {
         if (!data || !data.success || !data.invoice) {
-          removeLink(token);
+          await removeLink(token);
           renderLinksList();
           toast("Link no longer available", "warn");
           return;
@@ -501,7 +562,7 @@ function setPayBtnBusy($btn, busy, idleLabel) {
             .then(function (rot) {
               if (rot && rot.success && rot.manage_token) {
                 manageToken = rot.manage_token;
-                setManageToken(inv.token, rot.manage_token);
+                setManageToken(inv.token, rot.manage_token).catch(function () {});
               }
             })
             .catch(function () {});
@@ -514,11 +575,11 @@ function setPayBtnBusy($btn, busy, idleLabel) {
       });
   }
 
-  function cancelLinkToken(token) {
-    var mt = getManageToken(token);
-    function doCancel() {
+  async function cancelLinkToken(token) {
+    var mt = await getManageToken(token);
+    async function doCancel() {
       if (!mt) {
-        removeLink(token);
+        await removeLink(token);
         renderLinksList();
         toast("Removed. Server cancel unavailable in this browser.", "warn");
         return;
@@ -636,10 +697,7 @@ function setPayBtnBusy($btn, busy, idleLabel) {
   }
 
   function restoreMerchantHome() {
-    var boot = window.NessVault ? NessVault.ensureVault() : Promise.resolve({ ok: true });
-    boot.then(function () {
-      return hydrateLinkList();
-    }).then(function () {
+    hydrateLinkList().then(function () {
       return fetch("/api/invoice/mine", {
         headers: {
           "X-Requested-With": "XMLHttpRequest",
@@ -788,9 +846,7 @@ function setPayBtnBusy($btn, busy, idleLabel) {
         }
         manageToken = data.manage_token;
         publicToken = data.token;
-        try {
-          sessionStorage.setItem("ness-inv-manage-" + data.token, data.manage_token);
-        } catch (e) {}
+        setManageToken(data.token, data.manage_token).catch(function () {});
         data.status = "unpaid";
         data.title = title;
         upsertLink(data);
@@ -1001,7 +1057,6 @@ function setPayBtnBusy($btn, busy, idleLabel) {
   }
 
   function onReady() {
-    initThemeToggle();
 
     var grid = $("purpose-grid");
     if (grid) {
@@ -1048,7 +1103,7 @@ function setPayBtnBusy($btn, busy, idleLabel) {
     }
 
 
-    var boot = window.NessVault ? NessVault.ensureVault() : Promise.resolve({ ok: true });
+    var boot = Promise.resolve();
     boot.then(function () {
     var tok = pathToken();
     if (tok) {

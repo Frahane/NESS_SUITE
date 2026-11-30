@@ -1,0 +1,431 @@
+/* Shared NESS Suite navigation. Loaded by every first-party service. */
+.suite-burger {
+  position: fixed;
+  top: 14px;
+  left: 14px;
+  z-index: 1200;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 1px solid var(--line, rgba(255,255,255,.14));
+  border-radius: 12px;
+  color: var(--text-hi, #eef6f0);
+  background: var(--surface-2, rgba(12,20,25,.94));
+  box-shadow: var(--shadow-soft, 0 8px 28px rgba(0,0,0,.25));
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  cursor: pointer;
+  transition: background .18s ease, border-color .18s ease, transform .18s ease;
+}
+.suite-burger:hover { border-color: var(--line-hi, rgba(0,255,65,.28)); }
+.suite-burger:active { transform: scale(.96); }
+.suite-burger:focus-visible,
+.suite-link:focus-visible { outline: 2px solid var(--accent, #a8e34b); outline-offset: 3px; }
+.suite-burger span {
+  display: block;
+  width: 17px;
+  height: 2px;
+  border-radius: 2px;
+  background: currentColor;
+  transition: transform .18s ease, opacity .18s ease;
+}
+.suite-burger[aria-expanded="true"] span:nth-child(1) { transform: translateY(7px) rotate(45deg); }
+.suite-burger[aria-expanded="true"] span:nth-child(2) { opacity: 0; }
+.suite-burger[aria-expanded="true"] span:nth-child(3) { transform: translateY(-7px) rotate(-45deg); }
+
+.suite-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1190;
+  background: rgba(2, 8, 12, .58);
+  opacity: 0;
+  transition: opacity .2s ease;
+}
+.suite-backdrop[hidden] { display: none !important; }
+.suite-backdrop.open { opacity: 1; }
+
+.suite-drawer {
+  position: fixed;
+  inset: 0 auto 0 0;
+  z-index: 1195;
+  display: block;
+  width: min(310px, 86vw);
+  height: 100vh;
+  height: 100dvh;
+  box-sizing: border-box;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: #101b24;
+  color: var(--text, #c8d4cc);
+  border-right: 1px solid var(--line, rgba(255,255,255,.08));
+  box-shadow: 12px 0 42px rgba(0,0,0,.28);
+  /* Keep the animated shell free of backdrop filters. Android 10 Chromium
+     can corrupt the paint tiles when a transformed fixed element is also a
+     backdrop-filtered scroll container. Scrolling lives in the child below. */
+  transform: translateX(-105%);
+  visibility: hidden;
+  transition: transform .22s ease, visibility 0s linear .22s;
+}
+.suite-drawer.open {
+  transform: translateX(0);
+  visibility: visible;
+  transition: transform .22s ease, visibility 0s;
+}
+.suite-drawer-scroll {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  max-height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  overflow-x: hidden;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: none;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+  padding: max(76px, calc(env(safe-area-inset-top) + 68px)) 16px max(20px, env(safe-area-inset-bottom));
+  background: transparent;
+  scrollbar-width: thin;
+}
+
+.suite-drawer-head {
+  margin: 0 8px 14px;
+  color: var(--muted, #91a2ad);
+  font-size: .7rem;
+  font-weight: 700;
+  letter-spacing: .16em;
+  text-transform: uppercase;
+}
+.suite-link {
+  display: block;
+  margin: 0 0 5px;
+  padding: 12px 13px;
+  border: 1px solid transparent;
+  border-radius: 11px;
+  color: var(--text, #d8e1e3);
+  background: transparent;
+  font: 600 .9rem/1.35 Inter, system-ui, sans-serif;
+  text-decoration: none;
+  text-align: left;
+  transition: color .16s ease, background .16s ease, border-color .16s ease;
+}
+.suite-link:hover {
+  color: var(--text-hi, #fff);
+  background: var(--plan-bg-hover, rgba(168,227,75,.06));
+  border-color: var(--line, rgba(255,255,255,.08));
+}
+.suite-link.is-active {
+  color: var(--text-hi, #fff);
+  background: var(--plan-bg-sel, rgba(168,227,75,.09));
+  border-color: var(--line-hi, rgba(168,227,75,.3));
+}
+.suite-link-hint { display: inline; color: var(--muted, #91a2ad); font-size: .78em; font-weight: 400; }
+.suite-sep { height: 1px; margin: 14px 8px 12px; background: var(--line, rgba(255,255,255,.1)); }
+.suite-section-label {
+  margin: 0 8px 8px;
+  color: var(--muted, #91a2ad);
+  font-size: .64rem;
+  font-weight: 700;
+  letter-spacing: .16em;
+  text-transform: uppercase;
+}
+.suite-link-ext { border-color: var(--line, rgba(255,255,255,.1)); background: var(--plan-bg, rgba(0,0,0,.1)); }
+.suite-link-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.suite-link-main { color: var(--text-hi, #fff); font-weight: 700; }
+.suite-badge {
+  flex: 0 0 auto;
+  padding: 3px 7px;
+  border: 1px solid var(--line-hi, rgba(168,227,75,.3));
+  border-radius: 999px;
+  color: var(--accent, #a8e34b);
+  font-size: .61rem;
+  font-weight: 800;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+.suite-link-ext .suite-link-hint { display: block; margin-top: 4px; }
+.suite-drawer-note,
+.suite-drawer-foot { margin: 14px 8px 0; color: var(--muted, #91a2ad); font-size: .72rem; line-height: 1.5; }
+.suite-drawer-foot { margin-top: 22px; opacity: .8; }
+body.suite-nav-open { overflow: hidden; }
+
+@media (prefers-reduced-motion: reduce) {
+  .suite-burger, .suite-burger span, .suite-backdrop, .suite-drawer, .suite-link { transition: none !important; }
+}
+
+/* Consistent icon language and theme contrast across every NESS surface. */
+.suite-icon-tile {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  box-sizing: border-box;
+  border: 1px solid var(--line, rgba(255,255,255,.12));
+  border-radius: 11px;
+  background: var(--plan-bg, rgba(0,0,0,.12));
+  color: var(--muted, #91a2ad);
+  transition: color .16s ease, border-color .16s ease, background .16s ease;
+}
+.suite-nav-icon {
+  display: block;
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  color: inherit;
+}
+.suite-link { display: flex; align-items: center; gap: 12px; min-height: 48px; }
+.suite-link > span { min-width: 0; }
+.suite-link:hover .suite-icon-tile,
+.suite-link.is-active .suite-icon-tile { color: var(--accent, #9de7bc); border-color: var(--line-hi, rgba(145,224,176,.34)); background: var(--plan-bg-hover, rgba(145,224,176,.08)); }
+.suite-link.is-active { font-weight: 750; }
+.suite-link-hint { font-size: .75em; }
+.suite-burger,
+#theme-toggle,
+[data-ness-theme-toggle] {
+  -webkit-tap-highlight-color: transparent;
+}
+#theme-toggle,
+[data-ness-theme-toggle] {
+  color: var(--text-hi, var(--text, #eef6f0));
+  border-color: var(--line, rgba(255,255,255,.14));
+  background: var(--surface-2, var(--surface, rgba(16,20,18,.92)));
+  box-shadow: var(--shadow-soft, 0 8px 28px rgba(0,0,0,.2));
+}
+#theme-toggle svg,
+[data-ness-theme-toggle] svg {
+  width: 19px;
+  height: 19px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#theme-toggle:focus-visible,
+[data-ness-theme-toggle]:focus-visible {
+  outline: 2px solid var(--accent, #9de7bc);
+  outline-offset: 3px;
+}
+html[data-theme="light"] .suite-drawer {
+  background: var(--surface-2, #fff);
+  color: var(--text, #17241e);
+  border-right-color: var(--line, rgba(0,0,0,.12));
+  box-shadow: 12px 0 42px rgba(24,55,38,.14);
+}
+html[data-theme="light"] .suite-drawer .suite-drawer-head,
+html[data-theme="light"] .suite-drawer .suite-section-label,
+html[data-theme="light"] .suite-drawer .suite-drawer-note,
+html[data-theme="light"] .suite-drawer .suite-drawer-foot { color: var(--muted, #61736a); }
+html[data-theme="light"] .suite-drawer .suite-link { color: var(--text, #26382e); }
+html[data-theme="light"] .suite-drawer .suite-link:hover { color: var(--text-hi, #15251c); background: var(--plan-bg-hover, rgba(22,122,74,.06)); }
+html[data-theme="light"] .suite-drawer .suite-link.is-active {
+  color: var(--text-hi, #15251c);
+  background: var(--plan-bg-sel, rgba(22,122,74,.1));
+  border-color: var(--line-hi, rgba(22,122,74,.3));
+}
+html[data-theme="light"] .suite-drawer .suite-link-hint { color: var(--muted, #61736a); }
+html[data-theme="light"] .suite-drawer .suite-icon-tile { color: #62806f; }
+html[data-theme="light"] .suite-drawer .suite-link.is-active .suite-icon-tile { color: var(--accent, #167a4a); }
+
+@media (max-width: 520px) {
+  .suite-drawer { width: min(330px, 88vw); }
+  .suite-link { min-height: 47px; padding: 11px 12px; }
+}
+
+.suite-link-ext { display:block; }
+
+.suite-drawer-theme {
+  display:flex; align-items:center; gap:11px; width:calc(100% - 16px); min-height:46px; margin:14px 8px 0; padding:10px 12px;
+  border:1px solid var(--line,rgba(255,255,255,.12)); border-radius:12px; background:var(--plan-bg,rgba(0,0,0,.12));
+  color:var(--text, #d8e1e3); font:650 .78rem/1.2 Inter,system-ui,sans-serif; text-align:left; cursor:pointer;
+}
+.suite-drawer-theme:hover { border-color:var(--line-hi); background:var(--plan-bg-hover); }
+.suite-drawer-theme svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round; }
+.suite-drawer-theme .icon-sun { display:none; }
+html[data-theme="light"] .suite-drawer-theme { color:var(--text-hi,#17241e); background:var(--plan-bg,#fff); }
+html[data-theme="light"] .suite-drawer-theme .icon-moon { display:none; }
+html[data-theme="light"] .suite-drawer-theme .icon-sun { display:block; }
+.suite-drawer-theme:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+
+
+/* Shared suite chrome palette is scoped locally so every service renders
+   the drawer with the same contrast, regardless of its own legacy variables. */
+.suite-drawer {
+  --surface-2: #101b24;
+  --text: #dce8e1;
+  --text-hi: #f5fbf7;
+  --muted: #9aada3;
+  --line: rgba(213, 234, 221, .13);
+  --line-hi: rgba(117, 213, 155, .34);
+  --accent: #91e0b0;
+  --plan-bg: rgba(255,255,255,.035);
+  --plan-bg-hover: rgba(145,224,176,.085);
+  --plan-bg-sel: rgba(145,224,176,.12);
+  background: var(--surface-2);
+  color: var(--text);
+}
+.suite-burger {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 14px;
+  color: #e5efe9;
+  border-color: rgba(213,234,221,.18);
+  background: rgba(16,27,36,.96);
+}
+#theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  min-width: 42px;
+  height: 42px;
+  min-height: 42px;
+  padding: 0;
+  border: 1px solid var(--line, rgba(255,255,255,.16));
+  border-radius: 13px;
+  color: var(--text-hi, #f5fbf7);
+  background: var(--surface-2, rgba(16,27,36,.96));
+  box-shadow: var(--shadow-soft, 0 8px 24px rgba(0,0,0,.2));
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+#theme-toggle:active { transform: scale(.96); }
+#theme-toggle svg { width: 19px; height: 19px; }
+html[data-theme="light"] .suite-drawer {
+  --surface-2: #ffffff;
+  --text: #304238;
+  --text-hi: #16271e;
+  --muted: #64776d;
+  --line: rgba(28,68,44,.13);
+  --line-hi: rgba(22,122,74,.3);
+  --accent: #167a4a;
+  --plan-bg: rgba(18,45,30,.025);
+  --plan-bg-hover: rgba(22,122,74,.06);
+  --plan-bg-sel: rgba(22,122,74,.095);
+  background: var(--surface-2);
+  color: var(--text);
+}
+html[data-theme="light"] .suite-burger {
+  color: #20342a;
+  border-color: rgba(28,68,44,.15);
+  background: rgba(255,255,255,.97);
+}
+
+
+/* Device settings and installation controls are first-class drawer actions. */
+.suite-drawer .ness-suite-tools {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin: 16px 8px 10px;
+}
+.suite-drawer .ness-suite-tools button {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  min-height: 46px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--plan-bg);
+  color: var(--text-hi);
+  font: 650 .78rem/1.25 Inter, system-ui, sans-serif;
+  text-align: left;
+  cursor: pointer;
+  transition: background .16s ease, border-color .16s ease, transform .16s ease;
+}
+.suite-drawer .ness-suite-tools button svg {
+  display: block;
+  width: 19px;
+  height: 19px;
+  flex: 0 0 19px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  color: var(--accent);
+}
+.suite-drawer .ness-suite-tools button:hover { border-color: var(--line-hi); background: var(--plan-bg-hover); }
+.suite-drawer .ness-suite-tools button:active { transform: scale(.99); }
+.suite-drawer .ness-suite-tools button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.suite-drawer .ness-suite-tools button:disabled { opacity: .55; cursor: not-allowed; }
+.suite-drawer-theme { margin-top: 10px; }
+@media (prefers-reduced-motion: reduce) {
+  .suite-drawer .ness-suite-tools button { transition: none; }
+}
+
+/* Android/WebView-safe drawer paint model: only the child scrolls. */
+.suite-drawer,
+.suite-drawer-scroll {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  filter: none;
+}
+.suite-drawer-scroll > :last-child { margin-bottom: 0; }
+@media (max-height: 700px) {
+  .suite-drawer-scroll {
+    padding-top: max(68px, calc(env(safe-area-inset-top) + 60px));
+    padding-bottom: max(16px, env(safe-area-inset-bottom));
+  }
+}
+
+/* ==========================================================================
+   Drawer control paint hardening (Android/Chromium device observation).
+   Device testing found the lower drawer area corrupted while repeated controls had
+   both a border and a radius. The exact browser/compositor/driver mechanism remains
+   unverified. The artifact disappeared when ANY of these was applied:
+   (B) every border in the drawer removed, (K) borders removed only on the controls
+   below, (R) every radius removed. Same trigger as the favourites list of another app.
+   The mechanism inside Chrome/the driver is not established; this removes the
+   combination on the repeated controls instead of guessing at the compositor.
+   The icon tiles (.suite-icon-tile) keep their border: diagnostic K left them
+   untouched and the artifact was already gone.
+   Visual separation therefore uses a background tint, not a hairline.
+   Padding is +1px per side so every control keeps its previous size.
+   ========================================================================== */
+html .suite-drawer { --suite-control-bg: rgba(255,255,255,.065); }
+html[data-theme="light"] .suite-drawer { --suite-control-bg: rgba(18,45,30,.06); }
+
+html .suite-drawer .suite-link,
+html .suite-drawer .suite-drawer-theme,
+html .suite-drawer .ness-suite-tools button,
+html .suite-drawer .suite-badge { border: 0; }
+
+html .suite-drawer .suite-link { padding: 13px 14px; }
+html .suite-drawer .suite-drawer-theme { padding: 11px 13px; }
+html .suite-drawer .ness-suite-tools button { padding: 11px 13px; }
+html .suite-drawer .suite-badge { padding: 4px 8px; background: var(--plan-bg-sel); }
+
+html .suite-drawer .suite-link-ext,
+html .suite-drawer .suite-drawer-theme,
+html .suite-drawer .ness-suite-tools button { background: var(--suite-control-bg); }
+html .suite-drawer .suite-link-ext:hover,
+html .suite-drawer .suite-drawer-theme:hover,
+html .suite-drawer .ness-suite-tools button:hover { background: var(--plan-bg-hover); }
+
+/* Preserve the original compact mobile link geometry after border removal.
+   The base mobile rule used 11px 12px padding + a 1px border on each side. */
+@media (max-width: 520px) {
+  html .suite-drawer .suite-link { padding: 12px 13px; }
+}

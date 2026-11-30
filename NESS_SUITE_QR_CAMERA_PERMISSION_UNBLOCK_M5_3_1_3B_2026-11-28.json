@@ -1,0 +1,71 @@
+{
+  "product": "NESS SUITE",
+  "milestone": "M5.3.1.3B",
+  "title": "QR Camera Permission Unblock",
+  "date": "2026-11-28",
+  "baseline_archive": "NESS_SUITE_VoIP_QR_Scanner_Android_Permission_Hardening_M5_3_1_3A_2026-11-28.zip",
+  "baseline_sha256": "ff3c8d6538bf167ee6d6b4769ddc11aed3d4cadd8ba13c47e59447da7ed76d14",
+  "root_cause": {
+    "file": "app.py",
+    "header": "Permissions-Policy: camera=(), microphone=(self), geolocation=()",
+    "effect": "Camera access was denied by policy before getUserMedia could trigger the browser or Android runtime permission prompt."
+  },
+  "changes": [
+    "Camera remains denied by default and is allowed for same-origin use only on /voip and /voip/.",
+    "Android WebView is not paused while a camera or microphone runtime permission request is in flight.",
+    "QR scanner starts getUserMedia directly from the explicit user action and preflights camera policy.",
+    "Permission-denied feedback distinguishes Android native-shell settings from Chrome site settings and exposes a retry action.",
+    "Choose saved QR image no longer uses capture=environment and opens an existing-image picker instead of invoking camera capture.",
+    "Low-contrast scanner placeholder text corrected for readability.",
+    "Bumped NESS Voice asset cache keys to voip.css?v=27 and voip.js?v=44 so deployed clients request the corrected scanner bundle."
+  ],
+  "security_invariants": {
+    "camera_allowed_globally": false,
+    "camera_allowed_routes": [
+      "/voip",
+      "/voip/"
+    ],
+    "android_webview_camera_requires_runtime_permission": true,
+    "android_webview_camera_origin_and_route_scoped": true,
+    "camera_stream_processed_locally": true,
+    "qr_auto_saves_contact": false,
+    "qr_auto_trusts_identity": false,
+    "native_webrtc_media_enabled": false,
+    "native_media_claim_http_status": 403,
+    "nch_ledger_modified": false,
+    "xpub_or_payment_flow_modified": false
+  },
+  "tests": {
+    "node_native_suite": {
+      "passed": 58,
+      "failed": 0
+    },
+    "python_suite_excluding_werkzeug_dependent_module": {
+      "passed": 123,
+      "failed": 0
+    },
+    "javascript_syntax": "passed",
+    "python_compileall": "passed",
+    "permission_policy_contract": "passed",
+    "qr_scanner_contracts": "passed",
+    "native_shell_node_suite": {
+      "passed": 58,
+      "failed": 0
+    }
+  },
+  "not_verified": [
+    "Flask test-client response headers: Flask is not installed in the execution environment.",
+    "Physical Android runtime permission prompt and QR scan.",
+    "Android APK/AAB build: Android SDK and Gradle unavailable.",
+    "Fresh full Red Team scan."
+  ],
+  "source_preservation": {
+    "baseline_files": 270,
+    "preserved_files": 270,
+    "modified_files": 13,
+    "new_release_files": 2,
+    "deleted_files": 0,
+    "final_archive_files": 272
+  },
+  "release_status": "SOURCE_FIX_DELIVERED_PHYSICAL_DEVICE_QUALIFICATION_PENDING"
+}

@@ -1,0 +1,40 @@
+{
+  "release": "M5.3.1.4 Android Suite Notification Receiver Foundation",
+  "date": "2026-11-29",
+  "base_archive": "NESS_SUITE_Device_Settings_Notification_Hardening_M5_3_1_3C_2026-11-28.zip",
+  "file_preservation": {
+    "baseline_files": 274,
+    "unchanged": 271,
+    "modified": 3,
+    "added": 4,
+    "deleted": 0,
+    "total_final": 279
+  },
+  "modified_files": [
+    "native/android/app/build.gradle",
+    "native/android/app/src/main/java/network/privateness/nesssuite/IncomingCallMessagingService.java",
+    "native/android/app/src/main/java/network/privateness/nesssuite/MainActivity.java"
+  ],
+  "added_files": [
+    "docs/NATIVE_SUITE_SERVICE_NOTIFICATION_BRIDGE_M5_3_1_4_2026-11-29.md",
+    "native/android/app/src/main/java/network/privateness/nesssuite/SuiteNotificationContract.java",
+    "native/android/app/src/main/java/network/privateness/nesssuite/SuiteNotificationPresenter.java",
+    "native/tests/native-suite-notification-contract.test.mjs"
+  ],
+  "deleted_files": [],
+  "tests": {
+    "node_native_suite": "62 passed, 0 failed",
+    "android_compile": "not run (Gradle/SDK unavailable)",
+    "physical_device": "not run"
+  },
+  "scope": {
+    "android_receiver_and_presenter": "implemented receiver/presenter groundwork, not end-to-end enabled",
+    "backend_registration_and_fanout": "not implemented in this increment",
+    "ios_standard_apns": "not implemented",
+    "voip_pushkit": "unchanged; reserved for genuine incoming calls"
+  },
+  "sha256_files": {
+    "android_notification_contract": "9c0b4658550d6d7baf4cff4097b219d6537e8357be0cfa8c39598334f191f63e",
+    "android_notification_presenter": "3dbdf3141b684381c5ff2c71159733b80a88eaf725436146606b2964e8a7f3f9"
+  }
+}

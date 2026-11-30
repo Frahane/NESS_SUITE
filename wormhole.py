@@ -10,7 +10,9 @@ import secrets
 import string
 from datetime import datetime, timedelta, timezone
 
-from config import NCH_PAYMENT_ADDRESS, WORMHOLE_TOOLS
+from config import WORMHOLE_TOOLS
+from payment_security import payment_intent_is_live
+from payment_intents import create_payment_intent as persist_payment_intent, PaymentIntentError
 
 _ALPH = string.ascii_letters + string.digits + "-_"
 
@@ -89,6 +91,7 @@ def register(app, deps: dict):
     normalize_txid = deps["_normalize_txid"]
     is_plausible_txid = deps["_is_plausible_txid"]
     explorer_payload = deps.get("_explorer_unavailable_payload")
+    enqueue_notification = deps.get("_enqueue_notification")
 
     _schema_ready = {"ok": False}
 
@@ -161,7 +164,7 @@ def register(app, deps: dict):
         return jsonify({
             "success": True,
             "tools": items,
-            "pay_address": NCH_PAYMENT_ADDRESS,
+            "payment_flow": "create_intent_for_unique_address",
         })
 
     @app.route("/api/wormhole/access", methods=["GET"])
@@ -212,7 +215,7 @@ def register(app, deps: dict):
             "tool": tool,
             "price_nch": price,
             "ttl_minutes": int(meta["ttl_minutes"]),
-            "pay_address": NCH_PAYMENT_ADDRESS,
+            "payment_flow": "create_intent_for_unique_address",
         })
 
     @app.route("/api/wormhole/intent", methods=["POST"])
@@ -237,28 +240,20 @@ def register(app, deps: dict):
         now = _now()
         expires = now + timedelta(minutes=30)
         db = get_db()
-        db.execute(
-            """
-            INSERT INTO payment_intents
-              (intent_id, plan, amount_nch, pay_address, status, created_at, expires_at, product)
-            VALUES (?, ?, ?, ?, 'pending', ?, ?, 'wormhole')
-            """,
-            (
-                intent_id,
-                f"wormhole:{tool}",
-                price,
-                NCH_PAYMENT_ADDRESS,
-                now.isoformat(),
-                expires.isoformat(),
-            ),
-        )
-        db.commit()
+        try:
+            created_intent = persist_payment_intent(
+                db, intent_id=intent_id, product="wormhole", plan=f"wormhole:{tool}",
+                amount_nch=price, created_at=now.isoformat(), expires_at=expires.isoformat(),
+            )
+        except PaymentIntentError as exc:
+            print(f"[WORMHOLE] payment intent creation refused: {exc}")
+            return jsonify({"success": False, "error": str(exc)}), 503
         return jsonify({
             "success": True,
             "intent_id": intent_id,
             "tool": tool,
             "amount_nch": price,
-            "pay_address": NCH_PAYMENT_ADDRESS,
+            "pay_address": created_intent["pay_address"],
             "expires_at": expires.isoformat(),
             "ttl_minutes": int(meta["ttl_minutes"]),
         })
@@ -300,7 +295,7 @@ def register(app, deps: dict):
                 "already": True,
             })
 
-        if tx_already and tx_already(db, tx_hash):
+        if tx_already(db, tx_hash, product="wormhole", intent_id=intent_id):
             return jsonify({"success": False, "error": "Transaction already used"}), 409
 
         intent = db.execute(
@@ -312,32 +307,31 @@ def register(app, deps: dict):
         if (intent["plan"] or "") != f"wormhole:{tool}":
             return jsonify({"success": False, "error": "Tool mismatch"}), 400
         required_nch = int(intent["amount_nch"])
-        try:
-            intent_exp = datetime.fromisoformat(intent["expires_at"])
-            if intent_exp.tzinfo is None:
-                intent_exp = intent_exp.replace(tzinfo=timezone.utc)
-            if intent_exp <= _now():
-                return jsonify({"success": False, "error": "Payment intent expired"}), 410
-        except Exception:
-            pass
+        if not payment_intent_is_live(intent, now=_now()):
+            return jsonify({"success": False, "error": "Payment intent expired or invalid"}), 410
 
         try:
-            verify_nch(
+            chain = verify_nch(
                 tx_hash,
-                expected_address=NCH_PAYMENT_ADDRESS,
+                expected_address=intent["pay_address"],
                 min_hours=required_nch,
                 exact_amount=False,
+                not_before=intent["created_at"],
             )
         except ExplorerUnavailable as e:
             if explorer_payload:
                 return jsonify(explorer_payload(e)), 503
             return jsonify({"success": False, "error": str(e), "explorer_ok": False}), 503
         except PaymentVerificationError as e:
-            return jsonify({"success": False, "error": str(e)}), 400
+            return jsonify({"success": False, "error": str(e)}), getattr(e, "http_status", 400)
         except Exception as e:
             return jsonify({"success": False, "error": f"Verification failed: {e}"}), 502
 
-        if not claim_tx(db, tx_hash, "wormhole", amount_nch=required_nch, ref_id=f"{tool}:{device[:16]}"):
+        if not claim_tx(
+            db, tx_hash, "wormhole", amount_nch=required_nch, ref_id=f"{tool}:{device[:16]}",
+            intent_id=intent_id, block_seq=chain.get("block_seq"),
+            block_hash=chain.get("block_hash"), confirmations=chain.get("confirmations"),
+        ):
             return jsonify({"success": False, "error": "Transaction already used"}), 409
 
         now = _now()
@@ -369,13 +363,16 @@ def register(app, deps: dict):
             """,
             (tool, device, tx_hash, required_nch, now.isoformat(), expires.isoformat()),
         )
-        try:
-            db.execute(
-                "UPDATE payment_intents SET status = 'consumed' WHERE intent_id = ?",
-                (intent_id,),
-            )
-        except Exception:
-            pass
+        changed = db.execute(
+            "UPDATE payment_intents SET status = 'consumed', tx_hash=?, verified_at=? WHERE intent_id = ? AND status='pending' AND product='wormhole'",
+            (tx_hash, now.isoformat(), intent_id),
+        )
+        if changed.rowcount != 1:
+            db.rollback()
+            return jsonify({"success": False, "error": "Wormhole payment intent changed during activation"}), 409
+        if enqueue_notification:
+            enqueue_notification(db, device, "wormhole", "license_activated",
+                                 dedupe_key=f"wormhole:license-activated:{tool}:{tx_hash}")
         db.commit()
         return jsonify({
             "success": True,
@@ -398,7 +395,7 @@ def register(app, deps: dict):
             return render_template(
                 "wormhole.html",
                 tools=WORMHOLE_TOOLS,
-                pay_address=NCH_PAYMENT_ADDRESS,
+                pay_address="",
                 **meta,
             )
 
@@ -412,7 +409,7 @@ def register(app, deps: dict):
             return render_template(
                 "wormhole_dpo.html",
                 tool=WORMHOLE_TOOLS["dpo"],
-                pay_address=NCH_PAYMENT_ADDRESS,
+                pay_address="",
                 **meta,
             )
 
@@ -426,6 +423,6 @@ def register(app, deps: dict):
             return render_template(
                 "wormhole_offline.html",
                 tool=WORMHOLE_TOOLS["offline"],
-                pay_address=NCH_PAYMENT_ADDRESS,
+                pay_address="",
                 **meta,
             )

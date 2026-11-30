@@ -80,7 +80,11 @@ from config import (  # noqa: E402
     EXPLORER_TIMEOUT_SEC,
     HTTP_HOST,
     HTTP_PORT,
-    NCH_PAYMENT_ADDRESS,
+    HSTS_ENABLED,
+    HSTS_INCLUDE_SUBDOMAINS,
+    HSTS_MAX_AGE,
+    HSTS_PRELOAD,
+    NCH_XPUB_ENABLED,
     NESS_EXPLORER_URLS,
     PAYMENT_MIN_CONFIRMATIONS,
     PAYMENT_TX_MAX_AGE_SEC,
@@ -90,12 +94,17 @@ from config import (  # noqa: E402
     TIERS,
     TRUSTED_PROXIES,
 )
+from payment_security import payment_intent_is_live
+from payment_intents import create_payment_intent as persist_payment_intent, PaymentIntentError
 
 import burn as burn_product
 import invoice as invoice_product
 import storage as storage_product
 import wormhole as wormhole_product
 import ssh as ssh_product
+import voip as voip_product
+import notifications as notifications_product
+import console as console_product
 
 
 # ==========================================================================
@@ -107,7 +116,9 @@ def _open_db():
     conn = sqlite3.connect(DB_PATH, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("PRAGMA synchronous=NORMAL;")
+    # Payment claims and service entitlements must survive power loss after
+    # COMMIT. FULL is intentionally preferred over a small write-latency gain.
+    conn.execute("PRAGMA synchronous=FULL;")
     conn.execute("PRAGMA busy_timeout=5000;")
     conn.execute("PRAGMA foreign_keys=ON;")
     return conn
@@ -136,98 +147,138 @@ def _close_db_local():
         _local.db = None
 
 def init_db():
-    """Create the schema if it doesn't exist. Migrate lightly if needed."""
+    """Create or migrate the core schema; always release the connection."""
     conn = _open_db()
-    c = conn.cursor()
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS mailboxes (
-            id           INTEGER PRIMARY KEY AUTOINCREMENT,
-            public_token TEXT UNIQUE,
-            address      TEXT UNIQUE NOT NULL,
-            plan         TEXT NOT NULL DEFAULT 'free',
-            created_at   TEXT NOT NULL,
-            expires_at   TEXT NOT NULL,
-            max_messages INTEGER NOT NULL
-        )
-    """)
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS messages (
-            id               INTEGER PRIMARY KEY AUTOINCREMENT,
-            mailbox_id       INTEGER NOT NULL,
-            sender           TEXT,
-            recipient        TEXT,
-            subject          TEXT,
-            body             TEXT,
-            body_html        TEXT,
-            raw_email        TEXT,
-            attachments_json TEXT DEFAULT '[]',
-            received_at      TEXT NOT NULL,
-            FOREIGN KEY (mailbox_id) REFERENCES mailboxes (id) ON DELETE CASCADE
-        )
-    """)
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS subscriptions (
-            id               INTEGER PRIMARY KEY AUTOINCREMENT,
-            mailbox_id       INTEGER NOT NULL,
-            plan             TEXT NOT NULL,
-            transaction_hash TEXT UNIQUE,
-            amount_nch       REAL,
-            activated_at     TEXT NOT NULL,
-            expires_at       TEXT NOT NULL,
-            FOREIGN KEY (mailbox_id) REFERENCES mailboxes (id) ON DELETE CASCADE
-        )
-    """)
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS used_transactions (
-            tx_hash    TEXT PRIMARY KEY,
-            product    TEXT NOT NULL,
-            ref_id     INTEGER,
-            amount_nch INTEGER,
-            used_at    TEXT NOT NULL
-        )
-    """)
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS payment_intents (
-            id               INTEGER PRIMARY KEY AUTOINCREMENT,
-            intent_id        TEXT UNIQUE NOT NULL,
-            plan             TEXT NOT NULL,
-            amount_nch       REAL NOT NULL,
-            pay_address      TEXT NOT NULL,
-            status           TEXT NOT NULL DEFAULT 'pending',
-            tx_hash          TEXT,
-            mailbox_id       INTEGER,
-            created_at       TEXT NOT NULL,
-            expires_at       TEXT NOT NULL,
-            verified_at      TEXT
-        )
-    """)
-    # Lightweight migrations for existing DBs
-    pi_cols = {r[1] for r in c.execute("PRAGMA table_info(payment_intents)").fetchall()}
-    if "product" not in pi_cols:
-        c.execute("ALTER TABLE payment_intents ADD COLUMN product TEXT NOT NULL DEFAULT 'mail'")
-    msg_cols = {r[1] for r in c.execute("PRAGMA table_info(messages)").fetchall()}
-    if "attachments_json" not in msg_cols:
-        c.execute("ALTER TABLE messages ADD COLUMN attachments_json TEXT DEFAULT '[]'")
-    if "body_html" not in msg_cols:
-        c.execute("ALTER TABLE messages ADD COLUMN body_html TEXT")
-
-    mb_cols = {r[1] for r in c.execute("PRAGMA table_info(mailboxes)").fetchall()}
-    if "public_token" not in mb_cols:
-        c.execute("ALTER TABLE mailboxes ADD COLUMN public_token TEXT")
-    # Backfill opaque tokens for any legacy rows (closes IDOR on old DBs)
-    for row in c.execute(
-        "SELECT id FROM mailboxes WHERE public_token IS NULL OR public_token = ''"
-    ).fetchall():
+    try:
+        c = conn.cursor()
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS mailboxes (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                public_token TEXT UNIQUE,
+                address      TEXT UNIQUE NOT NULL,
+                plan         TEXT NOT NULL DEFAULT 'free',
+                created_at   TEXT NOT NULL,
+                expires_at   TEXT NOT NULL,
+                max_messages INTEGER NOT NULL,
+                device_id    TEXT
+            )
+        """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS messages (
+                id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                mailbox_id       INTEGER NOT NULL,
+                sender           TEXT,
+                recipient        TEXT,
+                subject          TEXT,
+                body             TEXT,
+                body_html        TEXT,
+                raw_email        TEXT,
+                attachments_json TEXT DEFAULT '[]',
+                received_at      TEXT NOT NULL,
+                FOREIGN KEY (mailbox_id) REFERENCES mailboxes (id) ON DELETE CASCADE
+            )
+        """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS subscriptions (
+                id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                mailbox_id       INTEGER NOT NULL,
+                plan             TEXT NOT NULL,
+                transaction_hash TEXT UNIQUE,
+                amount_nch       REAL,
+                activated_at     TEXT NOT NULL,
+                expires_at       TEXT NOT NULL,
+                FOREIGN KEY (mailbox_id) REFERENCES mailboxes (id) ON DELETE CASCADE
+            )
+        """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS used_transactions (
+                tx_hash    TEXT PRIMARY KEY,
+                product    TEXT NOT NULL,
+                ref_id     INTEGER,
+                amount_nch INTEGER,
+                used_at    TEXT NOT NULL
+            )
+        """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS payment_intents (
+                id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                intent_id        TEXT UNIQUE NOT NULL,
+                plan             TEXT NOT NULL,
+                amount_nch       REAL NOT NULL,
+                pay_address      TEXT NOT NULL,
+                status           TEXT NOT NULL DEFAULT 'pending',
+                tx_hash          TEXT,
+                mailbox_id       INTEGER,
+                created_at       TEXT NOT NULL,
+                expires_at       TEXT NOT NULL,
+                verified_at      TEXT
+            )
+        """)
+        # Lightweight migrations for existing DBs
+        # The replay ledger is permanent: a blockchain transaction must never
+        # become spendable by the application again just because an audit row aged out.
+        used_cols = {r[1] for r in c.execute("PRAGMA table_info(used_transactions)").fetchall()}
+        if "intent_id" not in used_cols:
+            c.execute("ALTER TABLE used_transactions ADD COLUMN intent_id TEXT")
+        if "state" not in used_cols:
+            c.execute("ALTER TABLE used_transactions ADD COLUMN state TEXT NOT NULL DEFAULT 'consumed'")
+        if "block_seq" not in used_cols:
+            c.execute("ALTER TABLE used_transactions ADD COLUMN block_seq INTEGER")
+        if "block_hash" not in used_cols:
+            c.execute("ALTER TABLE used_transactions ADD COLUMN block_hash TEXT")
+        if "confirmations" not in used_cols:
+            c.execute("ALTER TABLE used_transactions ADD COLUMN confirmations INTEGER")
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_used_transactions_intent ON used_transactions(intent_id) WHERE intent_id IS NOT NULL AND intent_id <> ''")
+        pi_cols = {r[1] for r in c.execute("PRAGMA table_info(payment_intents)").fetchall()}
+        if "product" not in pi_cols:
+            c.execute("ALTER TABLE payment_intents ADD COLUMN product TEXT NOT NULL DEFAULT 'mail'")
+        if "wallet_id" not in pi_cols:
+            c.execute("ALTER TABLE payment_intents ADD COLUMN wallet_id TEXT")
+        if "derivation_branch" not in pi_cols:
+            c.execute("ALTER TABLE payment_intents ADD COLUMN derivation_branch INTEGER")
+        if "derivation_index" not in pi_cols:
+            c.execute("ALTER TABLE payment_intents ADD COLUMN derivation_index INTEGER")
+        if "address_source" not in pi_cols:
+            c.execute("ALTER TABLE payment_intents ADD COLUMN address_source TEXT NOT NULL DEFAULT 'legacy'")
         c.execute(
-            "UPDATE mailboxes SET public_token = ? WHERE id = ?",
-            (secrets.token_urlsafe(18), row[0]),
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_intents_xpub_path "
+            "ON payment_intents(wallet_id, derivation_branch, derivation_index) "
+            "WHERE wallet_id IS NOT NULL AND derivation_branch IS NOT NULL AND derivation_index IS NOT NULL"
         )
-    c.execute(
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_mailboxes_public_token "
-        "ON mailboxes(public_token)"
-    )
-    conn.commit()
-    conn.close()
+        msg_cols = {r[1] for r in c.execute("PRAGMA table_info(messages)").fetchall()}
+        if "attachments_json" not in msg_cols:
+            c.execute("ALTER TABLE messages ADD COLUMN attachments_json TEXT DEFAULT '[]'")
+        if "body_html" not in msg_cols:
+            c.execute("ALTER TABLE messages ADD COLUMN body_html TEXT")
+
+        mb_cols = {r[1] for r in c.execute("PRAGMA table_info(mailboxes)").fetchall()}
+        if "public_token" not in mb_cols:
+            c.execute("ALTER TABLE mailboxes ADD COLUMN public_token TEXT")
+        if "device_id" not in mb_cols:
+            c.execute("ALTER TABLE mailboxes ADD COLUMN device_id TEXT")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_mailboxes_device_id ON mailboxes(device_id)")
+        # Backfill opaque tokens for any legacy rows (closes IDOR on old DBs)
+        for row in c.execute(
+            "SELECT id FROM mailboxes WHERE public_token IS NULL OR public_token = ''"
+        ).fetchall():
+            c.execute(
+                "UPDATE mailboxes SET public_token = ? WHERE id = ?",
+                (secrets.token_urlsafe(18), row[0]),
+            )
+        c.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_mailboxes_public_token "
+            "ON mailboxes(public_token)"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+# Core TempMail schema is required under both direct execution and WSGI imports.
+# Fail fast if the persistent database cannot be initialized: silently starting
+# without the mailbox tables would break SMTP ingestion and notification events.
+if str(DB_PATH) not in (":memory:", ""):
+    Path(DB_PATH).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
+init_db()
 
 # ==========================================================================
 # 4. REQUEST / RESPONSE SHIMS (only used when Flask is absent)
@@ -420,22 +471,47 @@ if HAS_FLASK and app is not None:
         resp.headers["X-Content-Type-Options"] = "nosniff"
         resp.headers["X-Frame-Options"] = "DENY"
         resp.headers["Referrer-Policy"] = "no-referrer"
-        # microphone=(self) required for NESS Burn voice notes (was () → Permission denied)
+        # Camera is denied by default and enabled only on the explicit NESS Voice
+        # route. Without this route-scoped allowance, getUserMedia is blocked by
+        # Permissions-Policy before the browser/WebView can request OS permission.
+        # Burn voice notes require same-origin microphone access.
+        camera_policy = "(self)" if request.path in ("/voip", "/voip/") else "()"
         resp.headers["Permissions-Policy"] = (
-            "camera=(), microphone=(self), geolocation=()"
+            f"camera={camera_policy}, microphone=(self), geolocation=()"
         )
-        resp.headers["Content-Security-Policy"] = (
-            "default-src 'self'; "
-            "script-src 'self' https://code.jquery.com https://cdn.jsdelivr.net 'unsafe-inline'; "
-            "style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; "
-            "font-src https://fonts.gstatic.com data:; "
-            "img-src 'self' data: blob: https://api.qrserver.com; "
-            "media-src 'self' blob:; "
-            "connect-src 'self' blob:; "
-            "base-uri 'self'; "
-            "form-action 'self'; "
-            "frame-ancestors 'none'"
-        )
+        if request.path == "/voip":
+            # NESS Voice has no inline scripts or third-party JavaScript. Keep its
+            # script execution policy substantially tighter than legacy pages.
+            resp.headers["Content-Security-Policy"] = (
+                "default-src 'self'; "
+                "script-src 'self'; "
+                "style-src 'self'; "
+                "font-src 'self'; "
+                "img-src 'self' data: blob:; "
+                "media-src 'self' blob:; "
+                "connect-src 'self'; "
+                "object-src 'none'; "
+                "base-uri 'self'; "
+                "form-action 'self'; "
+                "frame-ancestors 'none'; "
+                "upgrade-insecure-requests"
+            )
+        else:
+            resp.headers["Content-Security-Policy"] = (
+                "default-src 'self'; "
+                "script-src 'self' https://code.jquery.com https://cdn.jsdelivr.net 'unsafe-inline'; "
+                "style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; "
+                "font-src https://fonts.gstatic.com data:; "
+                "img-src 'self' data: blob: https://api.qrserver.com; "
+                "media-src 'self' blob:; "
+                "connect-src 'self' blob:; "
+                "base-uri 'self'; "
+                "form-action 'self'; "
+                "frame-ancestors 'none'"
+            )
+        hsts = _hsts_header_value()
+        if hsts and _request_is_https():
+            resp.headers["Strict-Transport-Security"] = hsts
         # Avoid caching sensitive JSON
         if request.path.startswith("/api/"):
             resp.headers["Cache-Control"] = "no-store"
@@ -582,7 +658,7 @@ class CatchAllHandler:
             for rcpt in rcpt_tos:
                 rcpt_lower = rcpt.lower().strip()
                 row = conn.execute(
-                    """SELECT m.id, m.max_messages, m.plan
+                    """SELECT m.id, m.max_messages, m.plan, m.device_id
                        FROM mailboxes m WHERE m.address = ?""",
                     (rcpt_lower,),
                 ).fetchone()
@@ -610,7 +686,7 @@ class CatchAllHandler:
                 if not body_text and not body_html:
                     body_text = "(empty message)"
 
-                conn.execute(
+                message_cursor = conn.execute(
                     """INSERT INTO messages
                        (mailbox_id, sender, recipient, subject, body, body_html,
                         raw_email, attachments_json, received_at)
@@ -626,6 +702,10 @@ class CatchAllHandler:
                         json.dumps(attachments),
                         now,
                     ),
+                )
+                notifications_product.enqueue_notification(
+                    conn, row["device_id"], "tempmail", "new_message",
+                    dedupe_key=f"tempmail:message:{message_cursor.lastrowid}",
                 )
             conn.commit()
             return "250 Message accepted"
@@ -761,10 +841,8 @@ def cleanup_expired():
                 "DELETE FROM payment_intents WHERE status = 'pending' AND expires_at < ?",
                 ((now - timedelta(hours=1)).isoformat(),),
             )
-            conn.execute(
-                "DELETE FROM used_transactions WHERE used_at < ?",
-                ((datetime.now(timezone.utc) - timedelta(days=365)).isoformat(),),
-            )
+            # Never prune used_transactions. TXID replay protection is a permanent
+            # financial invariant, not a 365-day audit convenience.
             conn.commit()
         except Exception as exc:
             print(f"[CLEANUP] error: {exc}")
@@ -789,6 +867,10 @@ def cleanup_expired():
                 print(f"[SSH] cleanup error: {exc}")
         except Exception as _stg_exc:
             print(f"[CLEANUP] storage: {_stg_exc}")
+        try:
+            voip_product.cleanup_voip_expired()
+        except Exception as exc:
+            print(f"[VOIP] cleanup error: {exc}")
 
         time.sleep(CLEANUP_INTERVAL)
 
@@ -873,11 +955,54 @@ _OG_CATALOG = {
         "description": "EmerSSH — manage SSH public keys on Emercoin NVS.",
         "image": "og-suite.png",
     },
+    "voip": {
+        "title": "NESS Voice",
+        "description": "Private, anonymous, pay-per-second voice calls powered by NCH.",
+        "image": "og-suite.png",
+    },
 }
 
 
+def _hsts_header_value() -> str:
+    """Return the configured HSTS header value, or an empty string."""
+    if not HSTS_ENABLED or HSTS_MAX_AGE <= 0:
+        return ""
+    value = f"max-age={int(HSTS_MAX_AGE)}"
+    if HSTS_INCLUDE_SUBDOMAINS or HSTS_PRELOAD:
+        value += "; includeSubDomains"
+    if HSTS_PRELOAD:
+        value += "; preload"
+    return value
+
+
+def _request_is_https() -> bool:
+    """Trust X-Forwarded-Proto only when the immediate peer is a trusted proxy."""
+    try:
+        if getattr(request, "is_secure", False):
+            return True
+        peer = getattr(request, "remote_addr", None) or ""
+        if peer in TRUSTED_PROXIES:
+            proto = (request.headers.get("X-Forwarded-Proto") or "").split(",", 1)[0].strip().lower()
+            return proto == "https"
+    except Exception:
+        return False
+    return False
+
+
+def _is_loopback_host(host: str) -> bool:
+    """Recognize local Host values; never treat an arbitrary Host as canonical."""
+    host = (host or "").strip().lower()
+    if host.startswith("["):
+        name = host[1:host.find("]")] if "]" in host else ""
+    elif host.count(":") == 1:
+        name = host.rsplit(":", 1)[0]
+    else:
+        name = host
+    return name in ("localhost", "127.0.0.1", "::1")
+
+
 def public_base_url() -> str:
-    """Absolute origin for og:image / og:url. Prefer PUBLIC_BASE_URL, else request."""
+    """Use an operator-configured origin; trust request Host only on loopback."""
     try:
         from config import PUBLIC_BASE_URL as _PBU
         if _PBU:
@@ -886,9 +1011,9 @@ def public_base_url() -> str:
         pass
     if HAS_FLASK:
         try:
-            from flask import request, has_request_context
-            if has_request_context() and request:
-                return request.url_root.rstrip("/")
+            from flask import request as _req, has_request_context
+            if has_request_context() and _is_loopback_host(_req.host):
+                return _req.url_root.rstrip("/")
         except Exception:
             pass
     return ""
@@ -931,6 +1056,13 @@ def og_slug_from_path(path: str) -> str:
     return "tempmail"
 
 
+@app.route("/suite")
+def suite_home():
+    if not HAS_FLASK:
+        return "NESS SUITE requires Flask", 503
+    return render_template("suite.html")
+
+
 @app.route("/")
 def index():
     """Serve the main UI from templates/index.html + static assets."""
@@ -938,7 +1070,7 @@ def index():
         return render_template(
             "index.html",
             domain=DOMAIN,
-            pay_address=NCH_PAYMENT_ADDRESS,
+            pay_address="",
             tiers=_public_tiers(),
         )
     # Stdlib fallback: inject bootstrap constants without Jinja
@@ -952,7 +1084,7 @@ def index():
     )
     html = re.sub(
         r"\{\{\s*pay_address\s*\|\s*tojson\s*\}\}",
-        json.dumps(NCH_PAYMENT_ADDRESS),
+        json.dumps(""),
         html,
     )
     html = re.sub(
@@ -970,7 +1102,8 @@ def api_status():
         "smtp_enabled": HAS_AIOSMTPD,
         "flask_enabled": HAS_FLASK,
         "domain": DOMAIN,
-        "payment_address": NCH_PAYMENT_ADDRESS,
+        "payment_address": None,
+        "payment_address_mode": "per_intent_xpub" if NCH_XPUB_ENABLED else "legacy_static_until_xpub_enabled",
         "tiers": _public_tiers(),
         "explorer_ok": explorer_ok,
         "explorer": explorer_detail,
@@ -1037,68 +1170,137 @@ def _is_connectivity_error(exc):
     return any(r in msg for r in reasons)
 
 
-def _claim_tx(db, txid: str, product: str, amount_nch=None, ref_id=None) -> bool:
-    """Atomically claim a tx_hash. Returns True if claimed, False if already used."""
+def _normalize_txid(tx_hash):
+    """Normalize the 32-byte Skycoin/Fiber transaction hash representation."""
+    value = (tx_hash or "").strip().lower()
+    if value.startswith("0x"):
+        value = value[2:]
+    return value
+
+
+def _is_plausible_txid(tx_hash):
+    """Skycoin/Fiber transaction IDs are exactly 32 bytes encoded as hex."""
+    value = _normalize_txid(tx_hash)
+    return len(value) == 64 and bool(re.fullmatch(r"[0-9a-f]{64}", value))
+
+
+def _claim_tx(
+    db, txid: str, product: str, amount_nch=None, ref_id=None, *,
+    intent_id=None, block_seq=None, block_hash=None, confirmations=None,
+) -> bool:
+    """
+    Atomically bind one chain TXID to one product/payment intent.
+
+    A failed provisioning attempt may be retried only by the exact same
+    product+intent+TXID tuple after its ledger state has explicitly been set
+    to ``provisioning_failed``. Every other reuse is rejected.
+    The caller owns the surrounding SQLite transaction and must commit the
+    entitlement and claim together.
+    """
     txid = _normalize_txid(txid)
-    if not txid:
+    product = str(product or "").strip().lower()
+    intent_id = str(intent_id or "").strip() or None
+    allowed_products = {"mail", "burn", "invoice", "wormhole", "storage", "ssh", "voip"}
+    if not _is_plausible_txid(txid) or product not in allowed_products or not intent_id:
+        return False
+    try:
+        amount_nch = _strict_nonnegative_int(amount_nch, "claimed NCH amount")
+        block_seq = _strict_nonnegative_int(block_seq, "claimed block sequence")
+        confirmations = _strict_nonnegative_int(confirmations, "claimed confirmations")
+    except (TypeError, ValueError):
+        return False
+    block_hash = str(block_hash or "").strip().lower()
+    if amount_nch < 1 or block_seq < 1 or confirmations < 1 or not re.fullmatch(r"[0-9a-f]{64}", block_hash):
         return False
     now = datetime.now(timezone.utc).isoformat()
     try:
+        if intent_id:
+            # A failed Storage provisioning retry must claim the failed state
+            # atomically. A read-then-return would let two concurrent retries
+            # both pass and provision twice.
+            retry = db.execute(
+                """UPDATE used_transactions
+                   SET state='provisioning', block_seq=?, block_hash=?, confirmations=?
+                   WHERE tx_hash=? AND product=? AND intent_id=?
+                     AND state='provisioning_failed'""",
+                (block_seq, block_hash, confirmations, txid, product, intent_id),
+            )
+            if retry.rowcount == 1:
+                return True
+
         db.execute(
-            "INSERT INTO used_transactions (tx_hash, product, ref_id, amount_nch, used_at) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (txid, product, ref_id, amount_nch, now),
+            """INSERT INTO used_transactions
+               (tx_hash, product, ref_id, amount_nch, used_at, intent_id, state,
+                block_seq, block_hash, confirmations)
+               VALUES (?, ?, ?, ?, ?, ?, 'consumed', ?, ?, ?)""",
+            (txid, product, ref_id, amount_nch, now, intent_id,
+             block_seq, block_hash, confirmations),
         )
         return True
     except sqlite3.IntegrityError:
-        return False  # already claimed — expected
+        return False
     except Exception as exc:
         print(f"[PAY] claim_tx unexpected error for {txid[:16]}…: {exc}")
-        return False  # fail-closed, logged
-
-
-def _tx_already_used(db, txid: str) -> bool:
-    """True if this tx was already consumed by any suite product."""
-    txid = _normalize_txid(txid)
-    if not txid:
         return False
+
+
+def _tx_already_used(db, txid: str, *, product=None, intent_id=None) -> bool:
+    """Check the permanent suite ledger, allowing only an exact failed-intent retry."""
+    txid = _normalize_txid(txid)
+    if not _is_plausible_txid(txid):
+        return True
+    product = str(product or "").strip().lower() or None
+    intent_id = str(intent_id or "").strip() or None
+
+    row = db.execute(
+        "SELECT tx_hash, product, intent_id, state FROM used_transactions WHERE tx_hash=?",
+        (txid,),
+    ).fetchone()
+    if row:
+        return not bool(
+            product and intent_id
+            and row["product"] == product
+            and row["intent_id"] == intent_id
+            and row["state"] == "provisioning_failed"
+        )
+
+    if intent_id:
+        other = db.execute(
+            "SELECT 1 FROM used_transactions WHERE intent_id=?", (intent_id,)
+        ).fetchone()
+        if other:
+            return True
+
+    # Legacy product tables remain a defence-in-depth migration bridge. The
+    # permanent used_transactions primary key is the authoritative arbiter.
     for sql in (
-        "SELECT 1 FROM used_transactions WHERE tx_hash = ?",
         "SELECT 1 FROM subscriptions WHERE transaction_hash = ?",
         "SELECT 1 FROM burn_drops WHERE transaction_hash = ?",
         "SELECT 1 FROM invoices WHERE tx_hash = ?",
         "SELECT 1 FROM wormhole_licenses WHERE tx_hash = ?",
+        "SELECT 1 FROM storage_objects WHERE transaction_hash = ?",
+        "SELECT 1 FROM ssh_licenses WHERE tx_hash = ?",
+        "SELECT 1 FROM voip_ledger WHERE tx_hash = ?",
+        "SELECT 1 FROM voip_payment_intents WHERE tx_hash = ?",
     ):
         try:
             if db.execute(sql, (txid,)).fetchone():
                 return True
-        except Exception:
-            # Table may not exist yet on a partial migrate / first boot.
-            continue
+        except sqlite3.OperationalError as exc:
+            # Some product tables are created lazily by their module. Do not
+            # hide arbitrary SQL failures.
+            if "no such table" not in str(exc).lower():
+                raise
     return False
 
-
-def _normalize_txid(tx_hash):
-
-    """Skycoin/Fiber txids are lowercase hex (64 chars typical)."""
-    h = (tx_hash or "").strip().lower()
-    if h.startswith("0x"):
-        h = h[2:]
-    return h
-
-
-def _is_plausible_txid(tx_hash):
-    h = _normalize_txid(tx_hash)
-    if len(h) < 16 or len(h) > 128:
-        return False
-    return bool(re.fullmatch(r"[0-9a-f]+", h))
-
-
-def _explorer_get(path, query=None):
+def _explorer_get(path, query=None, *, base_url=None):
     """
-    GET JSON from the first healthy PrivateNess explorer.
-    404s are accumulated across mirrors (indexing lag) and only raised
-    after every base has been tried. Network failures try the next base.
+    GET JSON from a configured PrivateNess explorer.
+
+    Discovery requests may try mirrors. Once a transaction has been fetched,
+    all inclusion/head checks must be pinned to that same mirror: combining
+    transaction, block and head data from different nodes can manufacture a
+    false canonical proof.
 
     Distinguishes:
       - offline (no usable network path / DNS) → ExplorerUnavailable(kind=offline)
@@ -1110,7 +1312,13 @@ def _explorer_get(path, query=None):
     saw_http = False          # any HTTP layer response (incl. 4xx/5xx)
     network_failures = 0
     total_failures = 0
-    for base in NESS_EXPLORER_URLS:
+    if base_url is not None:
+        if base_url not in NESS_EXPLORER_URLS:
+            raise PaymentVerificationError("Untrusted explorer base URL", http_status=503)
+        bases = [base_url]
+    else:
+        bases = NESS_EXPLORER_URLS
+    for base in bases:
         url = f"{base}{path}{qs}"
         try:
             req = urllib.request.Request(
@@ -1153,6 +1361,11 @@ def _explorer_get(path, query=None):
                 pass
             continue
     if saw_404:
+        if base_url is not None and path != "/api/transaction":
+            raise PaymentVerificationError(
+                f"Required explorer endpoint {path} is unavailable on the transaction's source node",
+                http_status=503,
+            )
         raise PaymentVerificationError(
             "Transaction not found on chain", http_status=404
         )
@@ -1222,7 +1435,7 @@ def probe_explorer_cached():
 
 
 
-# ── Rate limit: IP + Device-ID couple (single-node, no Redis) ─────────────
+# ── Rate limit: trusted client IP, in-process fixed windows (single-node) ─
 _rate_buckets = {}
 _rate_lock = threading.Lock()
 _DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9_\-]{16,64}$")
@@ -1259,20 +1472,20 @@ def _rate_key(action):
 def _owner_key(kind="inv"):
     """Stable resource owner id: device only (survives IP change & process restart).
 
-    Rate-limits still use _rate_key (IP+device). Ownership of invoices/drops
+    Rate limits use _rate_key (trusted client IP only). Ownership of invoices/drops
     must not include IP or process memory — only the browser device id.
     """
     return f"{kind}:{_client_device_id()}"
 
 
 def _rate_global(action, limit=100, window=60):
-    """Shared bucket across all clients — bounds total damage under IP rotation."""
+    """Process-wide fixed-window bucket across clients; bounds single-node bursts."""
     return _rate_ok(f"global:{action}", limit=limit, window=window)
 
 
 def _rate_ok(key, limit=10, window=60):
 
-    """Thread-safe in-process token bucket."""
+    """Thread-safe in-process fixed-window request counter."""
     now = time.time()
     with _rate_lock:
         count, reset = _rate_buckets.get(key, (0, now + window))
@@ -1323,157 +1536,269 @@ def _mailbox_by_token(db, token):
 
 
 def fetch_transaction(tx_hash):
-    """
-    Fetch a transaction by id from the explorer.
-    Returns (payload, explorer_base).
-    """
+    """Fetch the full Skycoin/Fiber transaction record from the explorer."""
     txid = _normalize_txid(tx_hash)
-    data, base = _explorer_get("/api/transaction", {"txid": txid})
+    data, base = _explorer_get("/api/transaction", {"txid": txid, "verbose": 1})
+    if not isinstance(data, dict):
+        raise PaymentVerificationError("Explorer returned a malformed transaction payload", http_status=503)
     return data, base
 
 
-def _extract_outputs(tx_payload):
-    """
-    Normalize explorer transaction JSON into a list of
-    {dst, coins, hours} dicts. Handles several historical shapes.
-    """
-    outputs = []
-    # Shape A: { status, time, txn: { outputs: [...] } }
-    txn = tx_payload.get("txn") or tx_payload.get("transaction") or {}
-    if isinstance(txn, dict) and "txn" in txn:
-        # rare double wrap
-        txn = txn.get("txn") or txn
-    raw_outs = (
-        txn.get("outputs")
-        or tx_payload.get("outputs")
-        or []
+def fetch_chain_head(explorer_base=None):
+    """Return the canonical chain head from the same explorer as the transaction."""
+    data, base = _explorer_get("/api/health", base_url=explorer_base)
+    try:
+        head = data["blockchain"]["head"]
+        seq = _strict_nonnegative_int(head.get("seq"), "chain head sequence")
+        block_hash = str(head.get("block_hash") or "").lower()
+    except (KeyError, TypeError, AttributeError, ValueError) as exc:
+        raise PaymentVerificationError("Explorer returned malformed blockchain head metadata", http_status=503) from exc
+    if not re.fullmatch(r"[0-9a-f]{64}", block_hash):
+        raise PaymentVerificationError("Explorer returned an invalid chain head hash", http_status=503)
+    return {"seq": seq, "block_hash": block_hash, "explorer": base}
+
+
+def fetch_block(block_seq, explorer_base=None):
+    """Fetch a block with transaction IDs from the transaction's source explorer."""
+    data, base = _explorer_get(
+        "/api/block", {"seq": int(block_seq), "verbose": 1}, base_url=explorer_base
     )
-    for o in raw_outs:
-        if not isinstance(o, dict):
-            continue
-        dst = o.get("dst") or o.get("address") or ""
+    if not isinstance(data, dict):
+        raise PaymentVerificationError("Explorer returned a malformed block payload", http_status=503)
+    return data, base
+
+
+def _strict_nonnegative_int(value, label):
+    """Parse integer JSON/API values without float truncation or bool coercion."""
+    if isinstance(value, bool):
+        raise ValueError(f"Invalid {label}")
+    if isinstance(value, int):
+        result = value
+    elif isinstance(value, str) and re.fullmatch(r"[0-9]+", value.strip()):
+        result = int(value.strip())
+    else:
+        raise ValueError(f"Invalid {label}")
+    if result < 0:
+        raise ValueError(f"Invalid {label}")
+    return result
+
+
+def _tx_record(payload):
+    """Return normalized transaction object while preserving Skycoin response variants."""
+    if not isinstance(payload, dict):
+        raise PaymentVerificationError("Malformed transaction response", http_status=503)
+    txn = payload.get("txn") or payload.get("transaction")
+    if not isinstance(txn, dict):
+        raise PaymentVerificationError("Transaction payload is missing its transaction object", http_status=503)
+    if isinstance(txn.get("txn"), dict):
+        txn = txn["txn"]
+    return txn
+
+
+def _extract_outputs(tx_payload):
+    """Strictly normalize Skycoin outputs; malformed output data is never zero-filled."""
+    txn = _tx_record(tx_payload)
+    raw_outs = txn.get("outputs")
+    if not isinstance(raw_outs, list) or not raw_outs:
+        raise PaymentVerificationError("Transaction has no readable outputs", http_status=400)
+    outputs = []
+    for pos, output in enumerate(raw_outs):
+        if not isinstance(output, dict):
+            raise PaymentVerificationError(f"Malformed transaction output at position {pos}", http_status=503)
+        dst = output.get("dst") or output.get("address")
+        if not isinstance(dst, str) or not dst.strip():
+            raise PaymentVerificationError(f"Output {pos} has no valid destination address", http_status=503)
         try:
-            hours = int(float(o.get("hours") or 0))
-        except (TypeError, ValueError):
-            hours = 0
-        try:
-            coins = float(o.get("coins") or 0)
-        except (TypeError, ValueError):
-            coins = 0.0
-        outputs.append({"dst": dst, "hours": hours, "coins": coins})
+            hours = _strict_nonnegative_int(output.get("hours"), f"output {pos} hours")
+        except ValueError as exc:
+            raise PaymentVerificationError(str(exc), http_status=503) from exc
+        outputs.append({"dst": dst.strip(), "hours": hours})
     return outputs
 
 
-def _tx_confirmed(tx_payload):
-    status = tx_payload.get("status") or {}
-    if str(status.get("confirmed", "")).lower() in ("true", "1", "yes"):
-        return True, int(status.get("height") or 0)
-    # Some nodes only set unconfirmed=false
-    if status.get("unconfirmed") is False and status.get("unknown") is not True:
-        return True, int(status.get("height") or 0)
-    return False, 0
+def _verify_tx_identity(payload, requested_txid):
+    txn = _tx_record(payload)
+    returned = str(txn.get("txid") or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", returned) or returned != requested_txid:
+        raise PaymentVerificationError("Explorer transaction ID does not match the requested TXID", http_status=503)
+    return txn
 
 
-def _tx_timestamp(tx_payload):
-    if tx_payload.get("time"):
+def _tx_status(payload):
+    status = payload.get("status")
+    if not isinstance(status, dict):
+        raise PaymentVerificationError("Explorer omitted transaction confirmation status", http_status=503)
+    confirmed = status.get("confirmed")
+    unconfirmed = status.get("unconfirmed")
+    unknown = status.get("unknown")
+    # The Skycoin/Fiber API returns JSON booleans. Numeric 0/1 is tolerated
+    # for compatible Fiber builds, but strings and missing flags are rejected.
+    def _bool_flag(value):
+        if value is True:
+            return True
+        if value is False:
+            return False
+        if type(value) is int and value == 1:
+            return True
+        if type(value) is int and value == 0:
+            return False
+        raise ValueError("invalid boolean status flag")
+    try:
+        confirmed = _bool_flag(confirmed)
+        unconfirmed = _bool_flag(unconfirmed)
+        unknown = _bool_flag(unknown)
+        confirmations = _strict_nonnegative_int(status.get("height"), "transaction confirmations")
+        block_seq = _strict_nonnegative_int(status.get("block_seq"), "transaction block sequence")
+    except ValueError as exc:
+        raise PaymentVerificationError("Explorer returned incomplete or invalid confirmation metadata", http_status=503) from exc
+    if unknown:
+        raise PaymentVerificationError("Explorer cannot determine this transaction's chain status", http_status=402)
+    if unconfirmed or not confirmed or confirmations < 1 or block_seq < 1:
+        raise PaymentVerificationError("Transaction is not confirmed in a canonical block", http_status=402)
+    return confirmations, block_seq
+
+
+def _verify_canonical_inclusion(txid, block_seq, explorer_base):
+    """Verify inclusion and a stable same-node chain snapshot; fail closed on reorgs."""
+    head_before = fetch_chain_head(explorer_base)
+    if head_before["seq"] < block_seq:
+        raise PaymentVerificationError("Explorer chain head is behind the transaction inclusion block", http_status=503)
+
+    block_data, block_explorer = fetch_block(block_seq, explorer_base)
+
+    def _block_identity(data):
+        if not isinstance(data, dict):
+            raise PaymentVerificationError("Explorer returned malformed block data", http_status=503)
+        header = data.get("header")
+        body = data.get("body")
+        if not isinstance(header, dict) or not isinstance(body, dict):
+            raise PaymentVerificationError("Explorer returned incomplete block data", http_status=503)
         try:
-            return int(tx_payload["time"])
-        except (TypeError, ValueError):
-            pass
-    txn = tx_payload.get("txn") or {}
-    if txn.get("timestamp"):
+            seq = _strict_nonnegative_int(header.get("seq"), "block sequence")
+        except ValueError as exc:
+            raise PaymentVerificationError("Explorer returned invalid block sequence", http_status=503) from exc
+        block_hash = str(header.get("block_hash") or "").strip().lower()
         try:
-            return int(txn["timestamp"])
-        except (TypeError, ValueError):
-            pass
-    return None
+            block_timestamp = _strict_nonnegative_int(header.get("timestamp"), "block timestamp")
+        except ValueError as exc:
+            raise PaymentVerificationError("Explorer returned invalid block timestamp", http_status=503) from exc
+        if seq != block_seq or not re.fullmatch(r"[0-9a-f]{64}", block_hash) or block_timestamp <= 0:
+            raise PaymentVerificationError("Explorer block does not match the transaction inclusion reference", http_status=503)
+        txns = body.get("txns")
+        if not isinstance(txns, list):
+            raise PaymentVerificationError("Explorer block is missing its transaction list", http_status=503)
+        included = any(
+            isinstance(item, dict) and str(item.get("txid") or "").strip().lower() == txid
+            for item in txns
+        )
+        if not included:
+            raise PaymentVerificationError("Transaction is not present in the reported inclusion block", http_status=402)
+        return block_hash, block_timestamp
+
+    block_hash, block_timestamp = _block_identity(block_data)
+    head_middle = fetch_chain_head(explorer_base)
+    block_check, _ = fetch_block(block_seq, explorer_base)
+    if _block_identity(block_check) != (block_hash, block_timestamp):
+        raise PaymentVerificationError("Transaction inclusion block changed during verification (possible reorganization)", http_status=503)
+    head_after = fetch_chain_head(explorer_base)
+
+    # A chain head must not move backwards; if its sequence is unchanged, its
+    # hash must be unchanged. The inclusion block is independently re-read.
+    for earlier, later in ((head_before, head_middle), (head_middle, head_after)):
+        if later["seq"] < earlier["seq"] or (
+            later["seq"] == earlier["seq"] and later["block_hash"] != earlier["block_hash"]
+        ):
+            raise PaymentVerificationError("Explorer chain head changed inconsistently during verification", http_status=503)
+    if head_after["seq"] < block_seq:
+        raise PaymentVerificationError("Explorer chain head is behind the transaction inclusion block", http_status=503)
+    confirmations = head_after["seq"] - block_seq + 1
+    return {
+        "block_seq": block_seq,
+        "block_hash": block_hash,
+        "block_timestamp": block_timestamp,
+        "head_seq": head_after["seq"],
+        "head_hash": head_after["block_hash"],
+        "confirmations": confirmations,
+        "explorer": head_after["explorer"] or block_explorer,
+    }
 
 
-def verify_nch_payment_on_chain(tx_hash, expected_address, min_hours, exact_amount=False):
+
+def _iso8601_unix_timestamp(value, label):
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return int(parsed.astimezone(timezone.utc).timestamp())
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise PaymentVerificationError(f"Invalid server-side {label}", http_status=500) from exc
+
+def verify_nch_payment_on_chain(tx_hash, expected_address, min_hours, exact_amount=False, *, not_before=None):
     """
-    Full on-chain verification against PrivateNess explorer.
-
-    Returns dict:
-      {
-        ok, hours_received, confirmed, height, txid, explorer,
-        outputs_matched
-      }
-
-    Raises:
-      ExplorerUnavailable — network / all explorers down
-      PaymentVerificationError — tx invalid for payment rules
+    Strict Skycoin/Fiber payment verification. No client-supplied amount/address
+    is trusted. Activation requires a matching TXID, canonical block inclusion,
+    independently computed confirmation depth, and exact destination/hour data.
     """
     if not _is_plausible_txid(tx_hash):
         raise PaymentVerificationError("Invalid transaction hash format")
-
     txid = _normalize_txid(tx_hash)
+    expected = str(expected_address or "").strip()
+    if not expected:
+        raise PaymentVerificationError("Payment destination is not configured", http_status=503)
+    try:
+        required_hours = _strict_nonnegative_int(min_hours, "required NCH amount")
+    except ValueError as exc:
+        raise PaymentVerificationError("Invalid server-side payment amount", http_status=500) from exc
+    if required_hours <= 0:
+        raise PaymentVerificationError("Paid service amount must be greater than zero", http_status=500)
+
     payload, explorer_base = fetch_transaction(txid)
+    _verify_tx_identity(payload, txid)
+    reported_confirmations, block_seq = _tx_status(payload)
+    canonical = _verify_canonical_inclusion(txid, block_seq, explorer_base)
 
-    # Normalize nested {transaction: {...}} used by some nodes
-    if "transaction" in payload and "status" not in payload:
-        inner = payload["transaction"]
-        if isinstance(inner, dict) and "status" in inner:
-            payload = inner
-
-    confirmed, height = _tx_confirmed(payload)
-    if not confirmed:
+    # Skycoin/Fiber status.height is the confirmation count; block_seq is the
+    # inclusion height. Cross-check the node-reported count against the canonical
+    # chain-head calculation instead of trusting either field in isolation.
+    # A node may append a block between the transaction lookup and the head
+    # snapshot. The independently computed depth may therefore be greater than
+    # status.height, but it must never be smaller than the node's own report.
+    if reported_confirmations > canonical["confirmations"]:
+        raise PaymentVerificationError("Explorer confirmation metadata is internally inconsistent", http_status=503)
+    # Keep the release floor here as well as in config.py: tests, runtime
+    # monkey-patching or an accidental alternate config path cannot lower it.
+    required_confirmations = max(6, int(PAYMENT_MIN_CONFIRMATIONS))
+    if canonical["confirmations"] < required_confirmations:
         raise PaymentVerificationError(
-            "Transaction is not confirmed yet. Wait for a block, then retry.",
+            f"Need at least {required_confirmations} confirmations; current depth is {canonical['confirmations']}.",
             http_status=402,
         )
-    if PAYMENT_MIN_CONFIRMATIONS and height < PAYMENT_MIN_CONFIRMATIONS:
-        raise PaymentVerificationError(
-            f"Need at least {PAYMENT_MIN_CONFIRMATIONS} confirmations "
-            f"(current height depth: {height}).",
-            http_status=402,
-        )
 
-    ts = _tx_timestamp(payload)
-    if ts is not None:
-        age = int(time.time()) - ts
-        if age > PAYMENT_TX_MAX_AGE_SEC:
-            raise PaymentVerificationError(
-                "Transaction is too old to be used for a new activation.",
-                http_status=400,
-            )
-        if age < -300:
-            # clock skew tolerance 5 min
-            raise PaymentVerificationError(
-                "Transaction timestamp is in the future.",
-                http_status=400,
-            )
+    # Bind a transaction to the payment intent's creation time using the
+    # inclusion block timestamp (not client data and not a nullable tx field).
+    block_timestamp = canonical["block_timestamp"]
+    age = int(time.time()) - block_timestamp
+    if age > PAYMENT_TX_MAX_AGE_SEC:
+        raise PaymentVerificationError("Transaction is too old to be used for a new activation", http_status=400)
+    if age < -300:
+        raise PaymentVerificationError("Block timestamp is in the future", http_status=400)
+    if not_before is not None:
+        intent_created = _iso8601_unix_timestamp(not_before, "payment intent creation time")
+        if block_timestamp < intent_created:
+            raise PaymentVerificationError("Transaction was included before this payment intent was created", http_status=400)
 
     outputs = _extract_outputs(payload)
-    if not outputs:
-        raise PaymentVerificationError(
-            "Transaction has no readable outputs.",
-            http_status=400,
-        )
-
-    expected = (expected_address or "").strip()
-    matched_hours = 0
-    matched = []
-    for o in outputs:
-        if o["dst"] == expected:
-            matched_hours += max(0, o["hours"])
-            matched.append(o)
-
+    matched_hours = sum(o["hours"] for o in outputs if o["dst"] == expected)
+    matched = [o for o in outputs if o["dst"] == expected]
     if not matched:
+        raise PaymentVerificationError("No output pays the required PrivateNess payment address", http_status=402)
+    if exact_amount and matched_hours != required_hours:
         raise PaymentVerificationError(
-            "No output pays the required PrivateNess payment address.",
-            http_status=402,
+            f"Amount mismatch: got {matched_hours} NCH, need exactly {required_hours}.", http_status=402
         )
-
-    if exact_amount:
-        if int(matched_hours) != int(min_hours):
-            raise PaymentVerificationError(
-                f"Amount mismatch: got {matched_hours} NCH, need exactly {int(min_hours)}.",
-                http_status=402,
-            )
-    elif matched_hours < int(min_hours):
+    if not exact_amount and matched_hours < required_hours:
         raise PaymentVerificationError(
-            f"Insufficient NCH received: got {matched_hours}, need {int(min_hours)}.",
-            http_status=402,
+            f"Insufficient NCH received: got {matched_hours}, need {required_hours}.", http_status=402
         )
 
     return {
@@ -1481,12 +1806,17 @@ def verify_nch_payment_on_chain(tx_hash, expected_address, min_hours, exact_amou
         "txid": txid,
         "hours_received": matched_hours,
         "confirmed": True,
-        "height": height,
+        "height": canonical["confirmations"],  # legacy response key; now explicitly a depth
+        "confirmations": canonical["confirmations"],
+        "block_seq": canonical["block_seq"],
+        "block_hash": canonical["block_hash"],
+        "block_timestamp": canonical["block_timestamp"],
+        "head_seq": canonical["head_seq"],
+        "head_hash": canonical["head_hash"],
         "explorer": explorer_base,
         "outputs_matched": matched,
-        "timestamp": ts,
+        "timestamp": block_timestamp,
     }
-
 
 def _generate_random_local(length=10):
     return "".join(random.choices(string.ascii_lowercase + string.digits, k=length))
@@ -1583,8 +1913,8 @@ def create_mailbox():
         try:
             db.execute(
                 """INSERT INTO mailboxes
-                   (public_token, address, plan, created_at, expires_at, max_messages)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
+                   (public_token, address, plan, created_at, expires_at, max_messages, device_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
                 (
                     public_token,
                     address,
@@ -1592,6 +1922,7 @@ def create_mailbox():
                     now.isoformat(),
                     expires_at.isoformat(),
                     tier["max_messages"],
+                    _client_device_id() if _client_device_id() != "anon" else None,
                 ),
             )
             db.commit()
@@ -1628,6 +1959,10 @@ def get_mailbox(token):
 
     plan_id = mb["plan"]
     tier = TIERS.get(plan_id, TIERS["free"])
+    current_device = _client_device_id()
+    mailbox_device = str(mb["device_id"] or "")
+    binding_state = ("current_device" if mailbox_device and mailbox_device == current_device
+                     else "legacy_unbound" if not mailbox_device else "other_device")
     return jsonify({
         "success": True,
         "token": mb["public_token"],
@@ -1638,7 +1973,53 @@ def get_mailbox(token):
         "max_messages": mb["max_messages"],
         "expires_at": mb["expires_at"],
         "created_at": mb["created_at"],
+        # Coarse state only: never disclose the other device's identifier.
+        "notification_binding": binding_state,
     })
+
+
+@app.route("/api/mailbox/<token>/claim-device", methods=["POST"])
+def claim_legacy_mailbox_device(token):
+    """Bind a pre-notification mailbox once, without transferring ownership."""
+    device_id = _client_device_id()
+    if device_id == "anon":
+        return jsonify({"success": False, "error": "A valid NESS device identifier is required."}), 403
+    if not _rate_global("mb_device_claim", limit=90, window=60):
+        return jsonify({"success": False, "error": "Mailbox binding service is busy."}), 503
+    if not _rate_ok(_rate_key("mb_device_claim"), limit=15, window=60):
+        return jsonify({"success": False, "error": "Too many mailbox binding requests."}), 429
+    if not _rate_ok(f"mb_device_claim:{device_id}", limit=6, window=3600):
+        return jsonify({"success": False, "error": "Mailbox notification binding limit reached for this device."}), 429
+
+    db = get_db()
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        mailbox = _mailbox_by_token(db, token)
+        if not mailbox:
+            db.rollback()
+            return jsonify({"success": False, "error": "Mailbox not found."}), 404
+        if mailbox["expires_at"] < datetime.now(timezone.utc).isoformat():
+            db.rollback()
+            return jsonify({"success": False, "error": "Mailbox expired."}), 410
+        owner = str(mailbox["device_id"] or "")
+        if owner == device_id:
+            db.commit()
+            return jsonify({"success": True, "binding": "current_device", "already_bound": True})
+        if owner:
+            db.rollback()
+            return jsonify({"success": False, "error": "This mailbox is already bound to another device and cannot be transferred by notification setup."}), 409
+        changed = db.execute(
+            "UPDATE mailboxes SET device_id=? WHERE id=? AND (device_id IS NULL OR device_id='')",
+            (device_id, mailbox["id"]),
+        )
+        if changed.rowcount != 1:
+            db.rollback()
+            return jsonify({"success": False, "error": "Mailbox ownership changed during binding. Reload and try again."}), 409
+        db.commit()
+        return jsonify({"success": True, "binding": "current_device", "already_bound": False})
+    except sqlite3.Error:
+        db.rollback()
+        return jsonify({"success": False, "error": "Could not bind mailbox notification ownership."}), 500
 
 
 def _attachment_meta(attachments_json):
@@ -1847,21 +2228,19 @@ def create_payment_intent():
     now = datetime.now(timezone.utc)
     expires = now + timedelta(minutes=15)
     db = get_db()
-    db.execute(
-        """INSERT INTO payment_intents
-           (intent_id, plan, amount_nch, pay_address, status, created_at, expires_at, product)
-           VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)""",
-        (intent_id, plan_id, amount, NCH_PAYMENT_ADDRESS, now.isoformat(), expires.isoformat(), product),
-    )
     try:
-        db.commit()
-    except Exception:
-        pass
+        created_intent = persist_payment_intent(
+            db, intent_id=intent_id, product=product, plan=plan_id,
+            amount_nch=amount, created_at=now.isoformat(), expires_at=expires.isoformat(),
+        )
+    except PaymentIntentError as exc:
+        print(f"[PAY] payment intent creation refused: {exc}")
+        return jsonify({"success": False, "error": str(exc)}), 503
     return jsonify({
         "success": True,
         "intent_id": intent_id,
         "amount_nch": amount,
-        "pay_address": NCH_PAYMENT_ADDRESS,
+        "pay_address": created_intent["pay_address"],
         "expires_at": expires.isoformat(),
         "plan": plan_id,
         "product": product,
@@ -1892,19 +2271,26 @@ def api_mailbox_renew():
     ).fetchone()
     if not intent or (intent["plan"] or "") != plan_id:
         return jsonify({"success": False, "error": "Invalid payment intent"}), 404
+    if not payment_intent_is_live(intent):
+        return jsonify({"success": False, "error": "Payment intent expired or invalid"}), 410
     required_nch = int(intent["amount_nch"])
-    if _tx_already_used(db, tx_hash):
+    if _tx_already_used(db, tx_hash, product="mail", intent_id=intent_id):
         return jsonify({"success": False, "error": "Transaction already used"}), 409
     try:
         chain = verify_nch_payment_on_chain(
-            tx_hash, expected_address=NCH_PAYMENT_ADDRESS,
+            tx_hash, expected_address=intent["pay_address"],
             min_hours=required_nch, exact_amount=False,
+            not_before=intent["created_at"],
         )
     except ExplorerUnavailable as e:
         return jsonify(_explorer_unavailable_payload(e)), 503
     except PaymentVerificationError as e:
         return jsonify({"success": False, "error": str(e), "explorer_ok": True}), getattr(e, "http_status", 400)
-    if not _claim_tx(db, tx_hash, "mail", amount_nch=required_nch):
+    if not _claim_tx(
+        db, tx_hash, "mail", amount_nch=required_nch, intent_id=intent_id,
+        block_seq=chain.get("block_seq"), block_hash=chain.get("block_hash"),
+        confirmations=chain.get("confirmations"),
+    ):
         return jsonify({"success": False, "error": "Transaction already used"}), 409
     now = datetime.now(timezone.utc)
     try:
@@ -1920,13 +2306,17 @@ def api_mailbox_renew():
         (new_exp.isoformat(), plan_id, token),
     )
     try:
-        db.execute(
-            "UPDATE payment_intents SET status='paid', tx_hash=?, verified_at=? WHERE intent_id=?",
+        changed = db.execute(
+            "UPDATE payment_intents SET status='paid', tx_hash=?, verified_at=? WHERE intent_id=? AND status='pending' AND product='mail'",
             (tx_hash, now.isoformat(), intent_id),
         )
+        if changed.rowcount != 1:
+            raise RuntimeError("Mailbox renewal payment intent changed")
         db.commit()
-    except Exception:
-        pass
+    except Exception as exc:
+        db.rollback()
+        print(f"[PAY] mailbox renewal commit failed: {exc}")
+        return jsonify({"success": False, "error": "Mailbox renewal could not be committed"}), 500
     return jsonify({
         "success": True,
         "expires_at": new_exp.isoformat(),
@@ -1982,18 +2372,15 @@ def verify_payment():
     ).fetchone()
     if not intent:
         return jsonify({"success": False, "error": "Payment intent not found or already used"}), 404
-    try:
-        if intent["expires_at"] < datetime.now(timezone.utc).isoformat():
-            return jsonify({"success": False, "error": "Payment intent expired — open payment again"}), 410
-    except Exception:
-        pass
+    if not payment_intent_is_live(intent):
+        return jsonify({"success": False, "error": "Payment intent expired or invalid — open payment again"}), 410
     if (intent["plan"] or "") != plan_id:
         return jsonify({"success": False, "error": "Plan mismatch with payment intent"}), 400
     required_nch = int(intent["amount_nch"])
 
 
     # Anti-replay cross-product (mail + burn + invoice)
-    if _tx_already_used(db, tx_hash):
+    if _tx_already_used(db, tx_hash, product="mail", intent_id=intent_id):
         return jsonify({"success": False, "error": "Transaction already used"}), 409
 
     # Pre-validate address allocation BEFORE on-chain verification so a doomed
@@ -2013,9 +2400,10 @@ def verify_payment():
     try:
         chain = verify_nch_payment_on_chain(
             tx_hash,
-            expected_address=NCH_PAYMENT_ADDRESS,
+            expected_address=intent["pay_address"],
             min_hours=required_nch,
             exact_amount=False,
+            not_before=intent["created_at"],
         )
     except ExplorerUnavailable as e:
         return jsonify(_explorer_unavailable_payload(e)), 503
@@ -2028,15 +2416,19 @@ def verify_payment():
 
     hours_received = int(chain["hours_received"])
     now = datetime.now(timezone.utc)
-    if not _claim_tx(db, tx_hash, "mail", amount_nch=hours_received):
+    if not _claim_tx(
+        db, tx_hash, "mail", amount_nch=hours_received, intent_id=intent_id,
+        block_seq=chain.get("block_seq"), block_hash=chain.get("block_hash"),
+        confirmations=chain.get("confirmations"),
+    ):
         return jsonify({"success": False, "error": "Transaction already used"}), 409
-    try:
-        db.execute(
-            "UPDATE payment_intents SET status = 'paid', tx_hash = ?, verified_at = ? WHERE intent_id = ?",
-            (tx_hash, datetime.now(timezone.utc).isoformat(), intent_id),
-        )
-    except Exception:
-        pass
+    changed = db.execute(
+        "UPDATE payment_intents SET status = 'paid', tx_hash = ?, verified_at = ? WHERE intent_id = ? AND status = 'pending' AND product='mail'",
+        (tx_hash, datetime.now(timezone.utc).isoformat(), intent_id),
+    )
+    if changed.rowcount != 1:
+        db.rollback()
+        return jsonify({"success": False, "error": "Payment intent changed during verification"}), 409
 
     new_expires = now + timedelta(minutes=tier["ttl_minutes"])
     address = None
@@ -2070,9 +2462,11 @@ def verify_payment():
             }), 400
         db.execute(
             """UPDATE mailboxes
-               SET plan = ?, expires_at = ?, max_messages = ?
+               SET plan = ?, expires_at = ?, max_messages = ?,
+                   device_id = COALESCE(device_id, ?)
                WHERE id = ?""",
-            (tier["id"], new_expires.isoformat(), tier["max_messages"], mailbox_id),
+            (tier["id"], new_expires.isoformat(), tier["max_messages"],
+             _client_device_id() if _client_device_id() != "anon" else None, mailbox_id),
         )
     else:
         # Race window between pre-check and INSERT — retry like create_mailbox
@@ -2092,11 +2486,12 @@ def verify_payment():
                 }), 500
 
             public_token = _new_public_token()
+            db.execute("SAVEPOINT mailbox_allocation")
             try:
                 db.execute(
                     """INSERT INTO mailboxes
-                       (public_token, address, plan, created_at, expires_at, max_messages)
-                       VALUES (?, ?, ?, ?, ?, ?)""",
+                       (public_token, address, plan, created_at, expires_at, max_messages, device_id)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
                     (
                         public_token,
                         address,
@@ -2104,12 +2499,18 @@ def verify_payment():
                         now.isoformat(),
                         new_expires.isoformat(),
                         tier["max_messages"],
+                        _client_device_id() if _client_device_id() != "anon" else None,
                     ),
                 )
                 mailbox_id = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+                db.execute("RELEASE SAVEPOINT mailbox_allocation")
                 break
             except sqlite3.IntegrityError:
-                db.rollback()
+                # A SAVEPOINT isolates this expected uniqueness collision. A
+                # full rollback here would also erase the TXID claim and intent
+                # transition created earlier in this same payment transaction.
+                db.execute("ROLLBACK TO SAVEPOINT mailbox_allocation")
+                db.execute("RELEASE SAVEPOINT mailbox_allocation")
                 address = None
                 public_token = None
                 continue
@@ -2158,7 +2559,9 @@ def verify_payment():
         "hours_received": hours_received,
         "txid": chain["txid"],
         "explorer": chain["explorer"],
-        "confirmations_height": chain["height"],
+        "confirmations": chain["confirmations"],
+        "confirmations_height": chain["confirmations"],  # deprecated compatibility alias
+        "block_seq": chain["block_seq"],
     })
 
 
@@ -2172,6 +2575,8 @@ burn_product.register(app, {
     "request": request,
     "HAS_FLASK": HAS_FLASK,
     "render_template": render_template if HAS_FLASK else None,
+    "read_service_worker": lambda: open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "service-worker.js"), "rb").read(),
+    "read_manifest": lambda: open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "manifest.webmanifest"), "rb").read(),
     "_rate_ok": _rate_ok,
     "_rate_key": _rate_key,
     "_client_ip": _client_ip,
@@ -2185,6 +2590,7 @@ burn_product.register(app, {
     "_is_plausible_txid": _is_plausible_txid,
     "probe_explorer_cached": probe_explorer_cached,
     "_explorer_unavailable_payload": _explorer_unavailable_payload,
+    "_enqueue_notification": notifications_product.enqueue_notification,
     "Path": Path,
     "json": json,
 })
@@ -2195,6 +2601,8 @@ invoice_product.register(app, {
     "request": request,
     "HAS_FLASK": HAS_FLASK,
     "render_template": render_template if HAS_FLASK else None,
+    "read_service_worker": lambda: open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "service-worker.js"), "rb").read(),
+    "read_manifest": lambda: open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "manifest.webmanifest"), "rb").read(),
     "_rate_ok": _rate_ok,
     "_rate_key": _rate_key,
     "_tx_already_used": _tx_already_used,
@@ -2208,6 +2616,7 @@ invoice_product.register(app, {
     "_is_plausible_txid": _is_plausible_txid,
     "probe_explorer_cached": probe_explorer_cached,
     "_explorer_unavailable_payload": _explorer_unavailable_payload,
+    "_enqueue_notification": notifications_product.enqueue_notification,
     "Path": Path,
     "json": json,
 })
@@ -2218,6 +2627,8 @@ storage_product.register(app, {
     "request": request,
     "HAS_FLASK": HAS_FLASK,
     "render_template": render_template if HAS_FLASK else None,
+    "read_service_worker": lambda: open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "service-worker.js"), "rb").read(),
+    "read_manifest": lambda: open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "manifest.webmanifest"), "rb").read(),
     "_rate_ok": _rate_ok,
     "_rate_key": _rate_key,
     "_rate_global": _rate_global,
@@ -2232,6 +2643,7 @@ storage_product.register(app, {
     "_is_plausible_txid": _is_plausible_txid,
     "probe_explorer_cached": probe_explorer_cached,
     "_explorer_unavailable_payload": _explorer_unavailable_payload,
+    "_enqueue_notification": notifications_product.enqueue_notification,
 })
 
 wormhole_product.register(app, {
@@ -2240,6 +2652,8 @@ wormhole_product.register(app, {
     "request": request,
     "HAS_FLASK": HAS_FLASK,
     "render_template": render_template if HAS_FLASK else None,
+    "read_service_worker": lambda: open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "service-worker.js"), "rb").read(),
+    "read_manifest": lambda: open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "manifest.webmanifest"), "rb").read(),
     "_rate_ok": _rate_ok,
     "_rate_key": _rate_key,
     "_rate_global": _rate_global,
@@ -2252,6 +2666,7 @@ wormhole_product.register(app, {
     "_normalize_txid": _normalize_txid,
     "_is_plausible_txid": _is_plausible_txid,
     "_explorer_unavailable_payload": _explorer_unavailable_payload,
+    "_enqueue_notification": notifications_product.enqueue_notification,
 })
 
 ssh_product.register(app, {
@@ -2260,6 +2675,8 @@ ssh_product.register(app, {
     "request": request,
     "HAS_FLASK": HAS_FLASK,
     "render_template": render_template if HAS_FLASK else None,
+    "read_service_worker": lambda: open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "service-worker.js"), "rb").read(),
+    "read_manifest": lambda: open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "manifest.webmanifest"), "rb").read(),
     "_rate_ok": _rate_ok,
     "_rate_key": _rate_key,
     "_rate_global": _rate_global,
@@ -2273,7 +2690,56 @@ ssh_product.register(app, {
     "_normalize_txid": _normalize_txid,
     "_is_plausible_txid": _is_plausible_txid,
     "_explorer_unavailable_payload": _explorer_unavailable_payload,
+    "_enqueue_notification": notifications_product.enqueue_notification,
 })
+
+voip_product.register(app, {
+    "get_db": get_db,
+    "jsonify": jsonify,
+    "request": request,
+    "HAS_FLASK": HAS_FLASK,
+    "render_template": render_template if HAS_FLASK else None,
+    "read_service_worker": lambda: open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "service-worker.js"), "rb").read(),
+    "read_manifest": lambda: open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "manifest.webmanifest"), "rb").read(),
+    "_claim_tx": _claim_tx,
+    "_tx_already_used": _tx_already_used,
+    "_rate_ok": _rate_ok,
+    "_rate_key": _rate_key,
+    "_rate_global": _rate_global,
+    "verify_nch_payment_on_chain": verify_nch_payment_on_chain,
+    "ExplorerUnavailable": ExplorerUnavailable,
+    "PaymentVerificationError": PaymentVerificationError,
+    "_normalize_txid": _normalize_txid,
+    "_is_plausible_txid": _is_plausible_txid,
+    "_explorer_unavailable_payload": _explorer_unavailable_payload,
+})
+
+notifications_product.register(app, {
+    "get_db": get_db,
+    "jsonify": jsonify,
+    "request": request,
+    "_rate_ok": _rate_ok,
+    "_rate_global": _rate_global,
+    "_rate_key": _rate_key,
+    # Reuse the exact paired-device P-256 verifier; service alert registration
+    # is a distinct purpose and storage namespace, not a second identity system.
+    "_native_verify_signature": voip_product._verify_signature_bytes,
+})
+
+# NESS Console — merged from Jeff build; control endpoints disabled by default.
+if HAS_FLASK:
+    console_product.register(app, {
+        "jsonify": jsonify,
+        "request": request,
+        "render_template": render_template if HAS_FLASK else None,
+        "_rate_ok": _rate_ok,
+        "_rate_key": _rate_key,
+        "smtp_available": HAS_AIOSMTPD,
+        "smtp_port": lambda: _smtp_bound_port,
+        "smtp_start": start_smtp_server,
+        "smtp_stop": lambda: False,  # no safe SMTP stop lifecycle exists yet
+        "http_port": HTTP_PORT,
+    })
 
 
 
@@ -2286,7 +2752,6 @@ ssh_product.register(app, {
 # ==========================================================================
 
 if __name__ == "__main__":
-    init_db()
     try:
         burn_product._init_burn_schema()
     except Exception as exc:
@@ -2315,7 +2780,7 @@ if __name__ == "__main__":
         print(f"  Persisted        : mailboxes={mb}  unpaid_invoices={inv_u}  active_burns={br_a}")
     except Exception as _exc:
         print(f"  Persisted        : (counts unavailable: {_exc})")
-    print(f"  Payment address  : {NCH_PAYMENT_ADDRESS}")
+    print(f"  Payment mode     : {'xPub per-intent (fail-closed)' if NCH_XPUB_ENABLED else 'legacy shared address'}")
     print(f"  Explorer         : {NESS_EXPLORER_URLS[0]}")
     print(f"  HTTP             : http://{HTTP_HOST}:{HTTP_PORT}")
     print(f"  SMTP             : {'enabled' if HAS_AIOSMTPD else 'disabled'}")

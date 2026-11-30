@@ -1,0 +1,70 @@
+{
+  "release": "M5.3.1.3a",
+  "title": "NESS Voice QR Scanner & Android WebView Camera Permission Hardening",
+  "baseline": "NESS_SUITE_VoIP_Contact_Launch_QR_UX_Refinement_2026-11-28",
+  "root_cause": {
+    "scan_contact_ui": "The previous Scan their QR presentation was a non-interactive div with no click handler, camera session or QR decoder.",
+    "user_error": false
+  },
+  "implementation": {
+    "scan_contact_control": "real accessible button opening a camera scanner dialog",
+    "camera_api": "getUserMedia rear-camera stream",
+    "qr_decoder": "feature-detected BarcodeDetector with qr_code format",
+    "qr_image_import": "local ImageBitmap decode when BarcodeDetector is available",
+    "manual_fallback": "Enter identity code instead action returns focus to existing code field",
+    "payload_parser": "accepts NESSVOICE1 public identity code or exactly one same-origin HTTPS /voip fragment invitation; rejects external origins, query strings, malformed and duplicate parameters",
+    "camera_cleanup": [
+      "successful scan",
+      "dialog close/cancel",
+      "pagehide",
+      "document hidden/backgrounded"
+    ],
+    "privacy": "camera frames and selected images remain local; no upload, navigation, contact save, fingerprint trust or call initiation"
+  },
+  "browser_compatibility": {
+    "secure_context_required": true,
+    "chrome_android_barcode_detector_support_from": 83,
+    "android_system_webview": "must be verified on the exact runtime; Chrome Android support is not assumed to prove WebView support",
+    "unsupported_behavior": "show a clear explanation and direct manual identity-code fallback"
+  },
+  "android_shell": {
+    "camera_permission_declared": true,
+    "video_capture_grant_scope": "exact trusted NESS origin + active /voip route + Android CAMERA runtime grant + single RESOURCE_VIDEO_CAPTURE request",
+    "audio_camera_permissions_independent": true,
+    "duplicate_on_request_permissions_result_callbacks": "consolidated into one dispatcher; prior duplicate signature was a Java compile blocker"
+  },
+  "invariants": {
+    "native_webrtc_media_enabled": false,
+    "server_native_media_claim_allowed": false,
+    "webview_remains_production_media_owner": true,
+    "qr_scan_auto_saves_contact": false,
+    "qr_scan_auto_trusts_fingerprint": false,
+    "qr_scan_auto_starts_call": false,
+    "qr_scan_auto_navigates_external_url": false,
+    "camera_frames_uploaded": false
+  },
+  "preservation": {
+    "baseline_files": 264,
+    "deleted_files": 0,
+    "modified_files": 12,
+    "new_files": 6,
+    "final_source_files": 270,
+    "native_webrtc_engine_sources_unchanged": true
+  },
+  "tests": {
+    "python_passed": 279,
+    "python_skipped": 2,
+    "python_subtests_passed": 68,
+    "python_excluded_collection_failure": "tests/test_burn_download_quota.py could not be collected because werkzeug.test is not installed",
+    "native_node_passed": 58,
+    "native_node_failed": 0,
+    "qr_parser_runtime_tests": "passed",
+    "qr_scanner_contract_tests": 5,
+    "javascript_syntax": "passed",
+    "android_manifest_xml": "passed",
+    "android_build": "not_run; Gradle and Android SDK unavailable",
+    "physical_camera_test": "not_run",
+    "browser_camera_runtime_test": "not_run"
+  },
+  "next_native_webrtc_gate": "M5.3.1.4 Android Native WebRTC compilation and physical runtime qualification; no production activation before exact AAR hash verification, compilation and hardware qualification"
+}

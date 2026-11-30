@@ -1,0 +1,76 @@
+{
+  "release": "M5.3.1.4A",
+  "title": "Native Suite Service Notification Bridge - Android FCM Registration and Server Dispatch",
+  "date": "2026-11-29",
+  "baseline_archive": "NESS_SUITE_Native_Suite_Notification_Receiver_Foundation_M5_3_1_4_2026-11-29.zip",
+  "scope": {
+    "android_registration": true,
+    "android_fcm_dispatch": true,
+    "native_transactional_outbox": true,
+    "signed_device_proof": true,
+    "encrypted_provider_tokens": true,
+    "provider_accepted_state": true,
+    "per_service_android_channels": true,
+    "ios_ordinary_apns_enrollment": false,
+    "device_delivery_receipt": false
+  },
+  "audit_findings_fixed": [
+    "M5.3.1.4 receiver-only gap closed with signed server registration and native outbox",
+    "Android replay-guard eviction now prunes by stored timestamp",
+    "Notification dedupe marker is saved only after notification manager accepts presentation",
+    "Notification IDs use SHA-256-derived values instead of String.hashCode",
+    "Each opted-in service gets an Android notification channel before its first alert",
+    "Server consent preflight prevents prompting when Android native service transport is unavailable",
+    "Service preference hashing canonicalizes order",
+    "Native device revocation also revokes Suite alert token and suppresses queued events",
+    "Outbox terminal state names provider_accepted to avoid claiming device delivery"
+  ],
+  "endpoints": [
+    "POST /api/notifications/native/challenge",
+    "POST /api/notifications/native/register",
+    "POST /api/notifications/native/revoke",
+    "GET /api/notifications/config"
+  ],
+  "services": ["tempmail", "burn", "pay", "ssh", "storage", "wormhole"],
+  "providers": {
+    "android": "FCM HTTP v1 data-only normal priority",
+    "ios": "ordinary APNs alert transport source present; native enrollment and receiver not implemented"
+  },
+  "security": {
+    "consent_version": "suite-alerts-v1",
+    "challenge_ttl_seconds": 120,
+    "device_timestamp_skew_seconds": 120,
+    "token_encryption": "AES-256-GCM",
+    "token_key_env": "NESS_NATIVE_SUITE_PUSH_STORAGE_KEY",
+    "pushkit_repurposed": false,
+    "provider_payload_contains_private_business_content": false
+  },
+  "tests": {
+    "python_passed": 302,
+    "python_skipped": 2,
+    "python_subtests_passed": 68,
+    "python_excluded_file": "tests/test_burn_download_quota.py (werkzeug.test unavailable)",
+    "node_passed": 66,
+    "node_failed": 0,
+    "python_compile": "passed",
+    "registration_route_harness": "passed with mocked signature verifier",
+    "dispatcher_harness": "passed with mocked FCM provider",
+    "live_fcm_send": "not executed",
+    "android_gradle_build": "not executed; Gradle/Android SDK unavailable",
+    "physical_android_test": "not executed",
+    "ios_build_or_device_test": "not executed"
+  },
+  "invariants": {
+    "nativeWebRTCMedia": false,
+    "server_native_media_claim": "HTTP 403",
+    "pushkit_voip_only": true,
+    "nch_and_xpub_modified": false
+  },
+  "baseline_preservation": {
+    "baseline_files": 279,
+    "deleted": 0,
+    "modified": 13,
+    "added": 4,
+    "final_files": 283
+  }
+}

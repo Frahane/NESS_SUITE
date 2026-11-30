@@ -212,6 +212,7 @@ $.ajaxSetup({
 });
 
 function saveSession(data) {
+  if (window.__NESS_SUITE_VAULT_ORPHANED) return;
   (async function () {
     try {
       const payload = {
@@ -258,18 +259,32 @@ function loadSession() {
 
 async function loadSessionAsync() {
   try {
-    if (window.NessVault && !NessVault.isUnlocked()) await NessVault.ensureVault();
     const raw = localStorage.getItem(SESSION_KEY);
     if (!raw) return null;
     const sess = JSON.parse(raw);
-    if (sess && sess.enc && sess.sealed && window.NessVault && NessVault.isUnlocked()) {
-      return await NessVault.decryptJson(sess.sealed);
+    if (sess && sess.enc && sess.sealed) {
+      if (!localStorage.getItem("ness_vault_meta_v1")) {
+        if (window.NESS_SUITE_REPORT_STORAGE_ISSUE) NESS_SUITE_REPORT_STORAGE_ISSUE("NESS TempMail", "An encrypted mailbox session exists, but its local vault metadata is absent in this app context. The session was preserved, not deleted. Reopen the original browser profile or restore its encrypted vault backup.");
+        return null;
+      }
+      if (window.NessVault && !NessVault.isUnlocked()) {
+        const unlocked = await NessVault.ensureVault();
+        if (!unlocked || !unlocked.ok || !NessVault.isUnlocked()) {
+          if (window.NESS_SUITE_REPORT_STORAGE_ISSUE) NESS_SUITE_REPORT_STORAGE_ISSUE("NESS TempMail", "The local vault could not be unlocked. The encrypted mailbox session was preserved. Do not clear site data or create a replacement vault.");
+          return null;
+        }
+      }
+      if (window.NessVault && NessVault.isUnlocked()) return await NessVault.decryptJson(sess.sealed);
+      if (window.NESS_SUITE_REPORT_STORAGE_ISSUE) NESS_SUITE_REPORT_STORAGE_ISSUE("NESS TempMail", "The vault is unavailable in this browser context. The encrypted mailbox session was preserved.");
+      return null;
     }
     if (sess && sess.token && !sess.enc) {
+      // Legacy plaintext capabilities are deliberately removed.
       try { localStorage.removeItem(SESSION_KEY); } catch (e2) {}
     }
     return null;
   } catch (e) {
+    if (window.NESS_SUITE_REPORT_STORAGE_ISSUE) NESS_SUITE_REPORT_STORAGE_ISSUE("NESS TempMail", "The saved session could not be decrypted, parsed, or read. Its stored bytes were not deleted.");
     return null;
   }
 }
@@ -308,6 +323,8 @@ function restoreSession() {
   loadSessionAsync().then(function (sess) {
     if (!sess || !sess.token) return;
     _restoreSessionFrom(sess);
+  }).catch(function () {
+    if (window.NESS_SUITE_REPORT_STORAGE_ISSUE) NESS_SUITE_REPORT_STORAGE_ISSUE("NESS TempMail", "The mailbox session could not be restored. Its encrypted storage was preserved.");
   });
 }
 
@@ -325,6 +342,21 @@ function _restoreSessionFrom(sess) {
       if (!data.success) {
         clearSession();
         return;
+      }
+      // Pre-notification mailboxes can be bound once to the restoring device.
+      // A mailbox already owned by another device is never transferred. This
+      // request is non-blocking: the owner may still open the existing inbox.
+      if (data.notification_binding === "legacy_unbound") {
+        $.ajax({
+          url: "/api/mailbox/" + encodeURIComponent(sess.token) + "/claim-device",
+          method: "POST",
+          dataType: "json",
+          headers: { "X-Requested-With": "XMLHttpRequest" }
+        }).fail(function (xhr) {
+          if (!xhr || (xhr.status !== 409 && xhr.status !== 429)) {
+            console.warn("[NESS TempMail] Legacy notification binding unavailable; mailbox access remains intact.");
+          }
+        });
       }
       activateMailboxUI(data, { silent: true });
     })
@@ -694,7 +726,7 @@ function openPayModal(tier) {
   pendingIntentAmount = null;
   $("#pay-title").text("Activate " + tier.label);
   $("#pay-sub").text("Preparing payment…");
-  $("#pay-address").text(PAY_ADDRESS);
+  $("#pay-address").text("Generating unique payment address…");
   $("#pay-amount").html("…");
   $("#tx-hash").val("");
   $("#btn-copy-pay").removeClass("copied");
@@ -705,6 +737,11 @@ function openPayModal(tier) {
     .done(function (data) {
       if (!data || !data.success) {
         toast((data && data.error) || "Could not create payment intent", "err");
+        closePay();
+        return;
+      }
+      if (typeof data.pay_address !== "string" || !data.pay_address.trim()) {
+        toast("The payment service did not return a bound receiving address", "err");
         closePay();
         return;
       }
@@ -723,9 +760,9 @@ function openPayModal(tier) {
         "Send at least " + Number(data.amount_nch).toLocaleString() +
         " NCH to the address below, then paste the transaction hash."
       );
-      $("#pay-address").text(data.pay_address || PAY_ADDRESS);
+      $("#pay-address").text(data.pay_address);
       $("#pay-amount").html(Number(data.amount_nch).toLocaleString() + ' <span>NCH</span>');
-      if (typeof renderPayQr === "function") renderPayQr(data.pay_address || PAY_ADDRESS);
+      if (typeof renderPayQr === "function") renderPayQr(data.pay_address);
     })
     .fail(function () {
       toast("Could not create payment intent", "err");
@@ -798,7 +835,12 @@ function togglePayQr() {
   $wrap.addClass("open");
   $("#btn-qr-toggle").text("Hide QR code");
   const $frame = $("#pay-qr-frame").empty();
-  const addr = PAY_ADDRESS || "";
+  const addr = String($("#pay-address").text() || "").trim();
+  if (!addr || /generating|preparing|—/i.test(addr)) {
+    toast("No payment address is bound to the current intent", "err");
+    $wrap.removeClass("open");
+    return;
+  }
   if (typeof QRCode === "undefined") {
     // CDN fallback: external QR image
     const url = "https://api.qrserver.com/v1/create-qr-code/?size=140x140&margin=8&data=" +
@@ -1001,29 +1043,8 @@ function refreshStatus() {
     });
 }
 
-// ── Theme ────────────────────────────────────────────────
-function applyTheme(theme) {
-  if (theme === "light") {
-    document.documentElement.setAttribute("data-theme", "light");
-  } else {
-    document.documentElement.removeAttribute("data-theme");
-  }
-  try { localStorage.setItem("ness_theme", theme); } catch (e) {}
-}
-
-function toggleTheme() {
-  const isLight = document.documentElement.getAttribute("data-theme") === "light";
-  applyTheme(isLight ? "dark" : "light");
-}
-
 // ── Boot ─────────────────────────────────────────────────
 $(function () {
-  // Restore theme preference
-  let saved = "dark";
-  try { saved = localStorage.getItem("ness_theme") || "dark"; } catch (e) {}
-  applyTheme(saved === "light" ? "light" : "dark");
-  $("#theme-toggle").on("click", toggleTheme);
-
   renderPlans();
   refreshStatus();
   setInterval(refreshStatus, 30000);

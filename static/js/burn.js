@@ -364,6 +364,7 @@ async function idbClearFiles() {
 }
 
 function saveBurnDraft() {
+  if (window.__NESS_SUITE_VAULT_ORPHANED) return;
   (async function () {
     try {
       if (window.NessVault && !NessVault.isUnlocked()) {
@@ -373,7 +374,7 @@ function saveBurnDraft() {
       const payload = {
         plan: selectedPlanId,
         planLocked: planLocked,
-        noteHtml: noteEl ? noteEl.innerHTML : "",
+        noteHtml: noteEl ? sanitizeNoteHtml(noteEl.innerHTML) : "",
         allow_view: $("#opt-allow-view").length ? $("#opt-allow-view").is(":checked") : true,
         allow_download: $("#opt-allow-download").length ? $("#opt-allow-download").is(":checked") : true,
         burn_after: $("#opt-burn-after").length ? $("#opt-burn-after").is(":checked") : true,
@@ -401,6 +402,7 @@ function clearBurnDraft() {
 }
 
 function saveBurnActive(data) {
+  if (window.__NESS_SUITE_VAULT_ORPHANED) return;
   (async function () {
     try {
       if (window.NessVault && !NessVault.isUnlocked()) await NessVault.ensureVault();
@@ -444,12 +446,22 @@ function loadBurnActiveSyncMeta() {
 
 async function loadBurnActive() {
   try {
-    if (window.NessVault && !NessVault.isUnlocked()) await NessVault.ensureVault();
     const raw = localStorage.getItem(BURN_ACTIVE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (parsed && parsed.enc && parsed.sealed && window.NessVault && NessVault.isUnlocked()) {
-      return await NessVault.decryptJson(parsed.sealed);
+    if (parsed && parsed.enc && parsed.sealed) {
+      if (!localStorage.getItem("ness_vault_meta_v1")) {
+        if (window.NESS_SUITE_REPORT_STORAGE_ISSUE) NESS_SUITE_REPORT_STORAGE_ISSUE("NESS Burn", "An encrypted active-drop record exists without its vault metadata in this app context. The record was preserved.");
+        return null;
+      }
+      if (window.NessVault && !NessVault.isUnlocked()) {
+        const unlocked = await NessVault.ensureVault();
+        if (!unlocked || !unlocked.ok || !NessVault.isUnlocked()) {
+          if (window.NESS_SUITE_REPORT_STORAGE_ISSUE) NESS_SUITE_REPORT_STORAGE_ISSUE("NESS Burn", "The encrypted active-drop record could not be unlocked. It was preserved.");
+          return null;
+        }
+      }
+      if (window.NessVault && NessVault.isUnlocked()) return await NessVault.decryptJson(parsed.sealed);
     }
     // Legacy plaintext active record: wipe — do not rehydrate secrets in clear
     if (parsed && parsed.token && !parsed.enc) {
@@ -486,17 +498,29 @@ function readBurnLibrary() {
 
 async function hydrateBurnLibrary() {
   try {
-    if (window.NessVault && !NessVault.isUnlocked()) await NessVault.ensureVault();
     var raw = localStorage.getItem(BURN_LIBRARY_KEY);
     if (!raw) {
       _burnLibraryCache = [];
       return [];
     }
     var parsed = JSON.parse(raw);
-    if (parsed && parsed.enc && parsed.sealed && window.NessVault && NessVault.isUnlocked()) {
+    if (parsed && parsed.enc && parsed.sealed) {
+      if (!localStorage.getItem("ness_vault_meta_v1")) {
+        if (window.NESS_SUITE_REPORT_STORAGE_ISSUE) NESS_SUITE_REPORT_STORAGE_ISSUE("NESS Burn", "An encrypted Burn library exists without its vault metadata in this app context. The library was preserved.");
+        return [];
+      }
+      if (window.NessVault && !NessVault.isUnlocked()) {
+        const unlocked = await NessVault.ensureVault();
+        if (!unlocked || !unlocked.ok || !NessVault.isUnlocked()) {
+          if (window.NESS_SUITE_REPORT_STORAGE_ISSUE) NESS_SUITE_REPORT_STORAGE_ISSUE("NESS Burn", "The encrypted Burn library could not be unlocked. It was preserved.");
+          return [];
+        }
+      }
+      if (window.NessVault && NessVault.isUnlocked()) {
       var dec = await NessVault.decryptJson(parsed.sealed);
       _burnLibraryCache = Array.isArray(dec) ? dec : [];
       return _burnLibraryCache.slice();
+      }
     }
     if (Array.isArray(parsed)) {
       // Migrate once under vault, then discard plaintext form
@@ -507,12 +531,14 @@ async function hydrateBurnLibrary() {
     _burnLibraryCache = [];
     return [];
   } catch (e) {
+    if (window.NESS_SUITE_REPORT_STORAGE_ISSUE) NESS_SUITE_REPORT_STORAGE_ISSUE("NESS Burn", "An encrypted library record could not be unlocked. Its stored bytes were preserved.");
     _burnLibraryCache = [];
     return [];
   }
 }
 
 async function persistBurnLibrary(items) {
+  if (window.__NESS_SUITE_VAULT_ORPHANED) return;
   _burnLibraryCache = (items || []).slice(0, 40);
   try {
     if (window.NessVault && !NessVault.isUnlocked()) await NessVault.ensureVault();
@@ -557,16 +583,25 @@ async function upsertBurnLibrary(data) {
 async function restoreBurnDraft() {
   let draft = null;
   try {
-    if (window.NessVault && !NessVault.isUnlocked()) {
-      await NessVault.ensureVault();
-    }
     const raw = JSON.parse(localStorage.getItem(BURN_DRAFT_KEY) || "null");
-    if (raw && raw.enc && raw.sealed && window.NessVault) {
-      draft = await NessVault.decryptJson(raw.sealed);
+    if (raw && raw.enc && raw.sealed) {
+      if (!localStorage.getItem("ness_vault_meta_v1")) {
+        if (window.NESS_SUITE_REPORT_STORAGE_ISSUE) NESS_SUITE_REPORT_STORAGE_ISSUE("NESS Burn", "An encrypted draft exists, but this app context does not contain its vault metadata. The draft was preserved. Return to the original browser profile or restore the vault backup.");
+        return false;
+      }
+      if (window.NessVault && !NessVault.isUnlocked()) {
+        const unlocked = await NessVault.ensureVault();
+        if (!unlocked || !unlocked.ok || !NessVault.isUnlocked()) {
+          if (window.NESS_SUITE_REPORT_STORAGE_ISSUE) NESS_SUITE_REPORT_STORAGE_ISSUE("NESS Burn", "The local vault could not be unlocked. The encrypted draft and files were preserved.");
+          return false;
+        }
+      }
+      if (window.NessVault && NessVault.isUnlocked()) draft = await NessVault.decryptJson(raw.sealed);
     } else if (raw && raw.plan && !raw.enc) {
       draft = raw;
     }
   } catch (e) {
+    if (window.NESS_SUITE_REPORT_STORAGE_ISSUE) NESS_SUITE_REPORT_STORAGE_ISSUE("NESS Burn", "An encrypted draft could not be unlocked. Its stored bytes were preserved.");
     draft = null;
   }
   if (!draft || !draft.plan) return false;
@@ -660,19 +695,6 @@ function restoreBurnActive() {
           clearBurnActive();
         }
       });
-  });
-}
-
-function initThemeToggle() {
-  $("#theme-toggle").on("click", function () {
-    const cur = document.documentElement.getAttribute("data-theme");
-    if (cur === "light") {
-      document.documentElement.removeAttribute("data-theme");
-      localStorage.setItem("ness_theme", "dark");
-    } else {
-      document.documentElement.setAttribute("data-theme", "light");
-      localStorage.setItem("ness_theme", "light");
-    }
   });
 }
 
@@ -1127,7 +1149,7 @@ function openPay() {
   pendingIntentAmount = null;
   $("#pay-title").text("Activate " + (t.label || "plan"));
   $("#pay-sub").text("Preparing payment…");
-  $("#pay-address").text(typeof PAY_ADDRESS !== "undefined" ? PAY_ADDRESS : "—");
+  $("#pay-address").text("Generating unique payment address…");
   $("#pay-amount").html("…");
   $("#tx-hash").val("");
   // Must clear any inline display:none left by closePay (class alone cannot override it)
@@ -1141,6 +1163,11 @@ function openPay() {
     .done(function (data) {
       if (!data || !data.success) {
         toast((data && data.error) || "Could not create payment intent", "err");
+        closePay();
+        return;
+      }
+      if (typeof data.pay_address !== "string" || !data.pay_address.trim()) {
+        toast("The payment service did not return a bound receiving address", "err");
         closePay();
         return;
       }
@@ -1159,7 +1186,7 @@ function openPay() {
         "Send at least " + Number(data.amount_nch).toLocaleString() +
         " NCH, then paste the transaction hash."
       );
-      $("#pay-address").text(data.pay_address || PAY_ADDRESS);
+      $("#pay-address").text(data.pay_address);
       $("#pay-amount").html(Number(data.amount_nch).toLocaleString() + " <span>NCH</span>");
     })
     .fail(function (xhr) {
@@ -1627,7 +1654,7 @@ function buildNoteFileIfAny() {
   const el = document.getElementById("note-editor");
   if (!el) return null;
   const text = (el.innerText || "").replace(/\u200B/g, "").trim();
-  const html = (el.innerHTML || "").trim();
+  const html = sanitizeNoteHtml((el.innerHTML || "").trim());
   if (!text && html.indexOf("<img") === -1) return null;
   const doc =
     "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" +
@@ -2968,15 +2995,26 @@ function _renderDropAccessBody(token, data, viewToken) {
 
 function sanitizeNoteHtml(html) {
   const doc = new DOMParser().parseFromString(String(html || ""), "text/html");
-  doc.querySelectorAll("script, iframe, object, embed, form, link[rel=import], meta, base").forEach(function (n) {
+  // Note markup is untrusted content rendered inside the authenticated Suite.
+  // A note must never inject page CSS or carry a competing editorial font.
+  doc.querySelectorAll("script, style, iframe, object, embed, form, link, meta, base").forEach(function (n) {
     n.remove();
   });
   doc.querySelectorAll("*").forEach(function (el) {
     Array.from(el.attributes).forEach(function (attr) {
       const n = attr.name.toLowerCase();
       const v = (attr.value || "").trim().toLowerCase();
-      if (n.startsWith("on")) {
+      if (n.startsWith("on") || n === "face") {
         el.removeAttribute(attr.name);
+        return;
+      }
+      if (n === "style") {
+        // Preserve other inline formatting, but remove both the explicit
+        // family and the shorthand that can silently replace it.
+        el.style.removeProperty("font-family");
+        el.style.removeProperty("font");
+        if (el.style.cssText) el.setAttribute("style", el.style.cssText);
+        else el.removeAttribute("style");
         return;
       }
       if (
@@ -3116,11 +3154,10 @@ function openAuthorPreview() {
 $(function () {
   bindPassphraseToggles();
 
-  initThemeToggle();
 
   // Restore published drop or in-progress draft after reload
   const pathTokBoot = (location.pathname || "").match(/\/burn\/d\/([A-Za-z0-9_\-]+)/);
-  const vaultBoot = (window.NessVault ? NessVault.ensureVault() : Promise.resolve({ ok: true }));
+  const vaultBoot = Promise.resolve();
   vaultBoot.then(function () {
     if (!pathTokBoot) {
       // Home first (plans + live drops). Soft-restore library; draft only if no sticky manage UI.

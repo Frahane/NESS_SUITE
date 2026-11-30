@@ -49,6 +49,9 @@ System user, `/opt/ness-suite`, systemd system unit, optional nginx + UFW, optio
 ## Security (both modes)
 
 - Keep `.env` mode `600`
-- Set a real `NCH_PAYMENT_ADDRESS`
+- Prefer xPub mode; the deployment script asks only for the Account xPub without echoing it and validates its `/0/0..2` derivations against all three wallet receive-address vectors before writing `.env`; branch xPubs are optional supplemental audit inputs
+- The deployment script stores only the Account xPub; branch xPubs are validation-only and are not persisted
+- Legacy `NCH_PAYMENT_ADDRESS` mode is an explicit fallback, not unique-address settlement
+- Upgrade note: if an existing `.env` omits `NCH_XPUB_ENABLED`, the new default is `1` and new paid intents fail closed until a valid Account xPub is configured. Set `NCH_XPUB_ENABLED=0` plus `NCH_PAYMENT_ADDRESS` only for a deliberate temporary legacy migration; existing pending intents retain their stored destination.
 - Leave `FLASK_DEBUG=0`
 - Prefer bind `127.0.0.1` if a reverse proxy terminates TLS in front of you

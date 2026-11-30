@@ -96,6 +96,7 @@
   }
 
   function ensureVault() {
+    if (window.__NESS_SUITE_VAULT_ORPHANED) return Promise.reject(new Error("An existing encrypted NESS SUITE vault could not be unlocked in this storage context. Restore it before creating new encrypted data."));
     if (!window.NessVault) return Promise.reject(new Error("Vault unavailable"));
     return NessVault.ensureVault().then(function (r) {
       if (r && r.ok === false && r.needPassphrase) {
@@ -103,20 +104,6 @@
       }
       if (!NessVault.isUnlocked()) throw new Error("Vault locked");
       return r;
-    });
-  }
-
-  function initThemeToggle() {
-    var btn = el("theme-toggle");
-    if (!btn) return;
-    btn.addEventListener("click", function () {
-      if (document.documentElement.getAttribute("data-theme") === "light") {
-        document.documentElement.removeAttribute("data-theme");
-        try { localStorage.setItem("ness_theme", "dark"); } catch (e) {}
-      } else {
-        document.documentElement.setAttribute("data-theme", "light");
-        try { localStorage.setItem("ness_theme", "light"); } catch (e) {}
-      }
     });
   }
 
@@ -243,7 +230,7 @@
   }
 
   function saveStorageDraft() {
-    if (draftRestoring) return;
+    if (draftRestoring || window.__NESS_SUITE_VAULT_ORPHANED) return;
     (async function () {
       try {
         if (window.NessVault && !NessVault.isUnlocked()) {
@@ -274,12 +261,23 @@
   async function restoreStorageDraft() {
     var draft = null;
     try {
-      if (window.NessVault && !NessVault.isUnlocked()) await NessVault.ensureVault();
       var raw = JSON.parse(localStorage.getItem(STG_DRAFT_KEY) || "null");
-      if (raw && raw.enc && raw.sealed && window.NessVault) {
-        draft = await NessVault.decryptJson(raw.sealed);
+      if (raw && raw.enc && raw.sealed) {
+        if (!localStorage.getItem("ness_vault_meta_v1")) {
+          if (window.NESS_SUITE_REPORT_STORAGE_ISSUE) NESS_SUITE_REPORT_STORAGE_ISSUE("NESS Storage", "An encrypted draft exists, but this app context does not contain its vault metadata. The draft was preserved.");
+          return false;
+        }
+        if (window.NessVault && !NessVault.isUnlocked()) {
+          var unlocked = await NessVault.ensureVault();
+          if (!unlocked || !unlocked.ok || !NessVault.isUnlocked()) {
+            if (window.NESS_SUITE_REPORT_STORAGE_ISSUE) NESS_SUITE_REPORT_STORAGE_ISSUE("NESS Storage", "The local vault could not be unlocked. The encrypted draft and files were preserved.");
+            return false;
+          }
+        }
+        if (window.NessVault && NessVault.isUnlocked()) draft = await NessVault.decryptJson(raw.sealed);
       }
     } catch (e) {
+      if (window.NESS_SUITE_REPORT_STORAGE_ISSUE) NESS_SUITE_REPORT_STORAGE_ISSUE("NESS Storage", "An encrypted draft could not be unlocked. Its stored bytes were preserved.");
       draft = null;
     }
     if (!draft || !draft.plan || !TIERS[draft.plan]) return false;
@@ -467,7 +465,7 @@
     var t = TIERS[selectedPlanId] || {};
     el("pay-title").textContent = "Activate " + (t.label || "plan");
     el("pay-sub").textContent = "Preparing payment…";
-    el("pay-address").textContent = typeof PAY_ADDRESS !== "undefined" ? PAY_ADDRESS : "—";
+    el("pay-address").textContent = "Generating unique payment address…";
     el("pay-amount").innerHTML = "…";
     el("tx-hash").value = "";
     el("pay-modal").style.display = "flex";
@@ -484,6 +482,7 @@
           el("pay-modal").style.display = "none";
           return;
         }
+        if (typeof data.pay_address !== "string" || !data.pay_address.trim()) throw new Error("Payment service returned no bound receiving address");
         pendingIntentId = data.intent_id;
         pendingIntentAmount = data.amount_nch;
         try {
@@ -498,7 +497,7 @@
         el("pay-sub").textContent =
           "Send at least " + Number(data.amount_nch).toLocaleString() +
           " NCH to the address below, then paste the transaction hash.";
-        el("pay-address").textContent = data.pay_address || PAY_ADDRESS;
+        el("pay-address").textContent = data.pay_address;
         el("pay-amount").innerHTML = Number(data.amount_nch).toLocaleString() + " <span>NCH</span>";
       })
       .catch(function () {
@@ -644,7 +643,7 @@
     var t = TIERS[selectedPlanId] || {};
     el("pay-title").textContent = "Renew · " + (t.label || "plan");
     el("pay-sub").textContent = "Remaining time is kept and the new plan duration is added.";
-    el("pay-address").textContent = typeof PAY_ADDRESS !== "undefined" ? PAY_ADDRESS : "—";
+    el("pay-address").textContent = "Generating unique payment address…";
     el("pay-amount").innerHTML = "…";
     el("tx-hash").value = "";
     el("pay-modal").style.display = "flex";
@@ -660,6 +659,7 @@
           renewToken = null;
           return;
         }
+        if (typeof data.pay_address !== "string" || !data.pay_address.trim()) throw new Error("Payment service returned no bound receiving address");
         pendingIntentId = data.intent_id;
         pendingIntentAmount = data.amount_nch;
         try {
@@ -675,7 +675,7 @@
         el("pay-sub").textContent =
           "Send at least " + Number(data.amount_nch).toLocaleString() +
           " NCH. Remaining time will be added to the new period.";
-        el("pay-address").textContent = data.pay_address || PAY_ADDRESS;
+        el("pay-address").textContent = data.pay_address;
         el("pay-amount").innerHTML = Number(data.amount_nch).toLocaleString() + " <span>NCH</span>";
       })
       .catch(function () {
@@ -728,10 +728,9 @@
   }
 
   function bind() {
-    initThemeToggle();
     renderPlans();
 
-    var vaultBoot = window.NessVault ? NessVault.ensureVault() : Promise.resolve({ ok: true });
+    var vaultBoot = Promise.resolve();
     vaultBoot.then(function () {
       return restoreStorageDraft();
     }).then(function (restored) {

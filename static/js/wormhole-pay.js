@@ -70,17 +70,21 @@
   }
 
   function renderAccessMeta(data) {
-    var label = qs("#wh-access-label");
-    if (!label) return;
+    // Both the compact status area and the access gate show the same state.
+    // Keep their IDs unique; duplicate IDs make DOM targeting nondeterministic.
+    var labels = document.querySelectorAll("#wh-access-status-label, #wh-access-label");
+    if (!labels.length) return;
+    var text;
     if (data.free) {
-      label.textContent = "Free access";
-      return;
+      text = "Free access";
+    } else if (data.allowed && data.expires_at) {
+      text = "Licensed until " + fmtExpiry(data.expires_at);
+    } else {
+      text = (data.price_nch || "?") + " NCH · access license";
     }
-    if (data.allowed && data.expires_at) {
-      label.textContent = "Licensed until " + fmtExpiry(data.expires_at);
-      return;
-    }
-    label.textContent = (data.price_nch || "?") + " NCH · access license";
+    labels.forEach(function (label) {
+      label.textContent = text;
+    });
   }
 
   var pendingIntent = null;
@@ -110,6 +114,11 @@
           if (modal) modal.style.display = "none";
           return;
         }
+        if (typeof res.j.pay_address !== "string" || !res.j.pay_address.trim()) {
+          toast("The payment service did not return a bound receiving address", "err");
+          if (modal) modal.style.display = "none";
+          return;
+        }
         pendingIntent = res.j;
         try {
           sessionStorage.setItem("ness_pay_intent_wormhole_" + currentTool, JSON.stringify({
@@ -121,7 +130,7 @@
         } catch (e) {}
         var addr = qs("#wh-pay-address");
         var amt = qs("#wh-pay-amount");
-        if (addr) addr.textContent = res.j.pay_address || "—";
+        if (addr) addr.textContent = res.j.pay_address;
         if (amt) amt.textContent = res.j.amount_nch + " NCH";
         var sub = qs("#wh-pay-sub");
         if (sub) {

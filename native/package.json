@@ -1,0 +1,16 @@
+{
+  "name": "ness-suite-native-shell",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Integrated NESS SUITE Android/iOS WebView shells with an origin-bound native host protocol.",
+  "scripts": {
+    "preflight": "node ./scripts/preflight.mjs && node ./scripts/render-config.mjs",
+    "test": "node --test ./tests/*.test.mjs ../tests/test_ness_voice_qr.js ../tests/test_ness_native_host_adapter.mjs ../tests/test_ness_native_media_lifecycle.mjs ../tests/test_ness_media_engine_authority.mjs ../tests/test_native_webrtc_dependency_lock.mjs ../tests/test_ness_media_engine_call_integration.mjs",
+    "build:android:debug": "npm run preflight && gradle -p android assembleDebug",
+    "build:android:release": "node ./scripts/preflight.mjs --android-release && node ./scripts/render-config.mjs && gradle -p android bundleRelease",
+    "build:ios:simulator": "npm run preflight && xcodebuild -project ios/NESS_SUITE.xcodeproj -scheme NESS_SUITE -sdk iphonesimulator -configuration Debug build",
+    "build:ios:release": "node ./scripts/preflight.mjs --ios-release && node ./scripts/render-config.mjs && node ./scripts/ensure-build-dir.mjs && xcodebuild -allowProvisioningUpdates -project ios/NESS_SUITE.xcodeproj -scheme NESS_SUITE -sdk iphoneos -configuration Release -archivePath build/NESS_SUITE.xcarchive archive",
+    "qualify:android:native-webrtc": "node ./scripts/qualify-android-native-webrtc.mjs"
+  }
+}

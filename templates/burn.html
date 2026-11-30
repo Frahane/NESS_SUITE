@@ -3,6 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#080d12">
+<link rel="manifest" href="/manifest.webmanifest?v=2">
+<link rel="apple-touch-icon" href="/static/icons/ness-suite-180.png?v=1">
 <title>NESS Burn — Publish &amp; vanish</title>
 
 <meta name="description" content="{{ og_description | default('PrivateNess Network suite') }}">
@@ -20,20 +23,15 @@
 <meta name="twitter:description" content="{{ og_description | default('PrivateNess Network suite') }}">
 <meta name="twitter:image" content="{{ og_image | default('/static/og/og-burn.png') }}">
 
-<script>
-(function () {
-  try {
-    if (localStorage.getItem("ness_theme") === "light") {
-      document.documentElement.setAttribute("data-theme", "light");
-    }
-  } catch (e) {}
-})();
-</script>
+<script src="/static/js/theme.js?v=3"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet">
 <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
-<link rel="stylesheet" href="/static/css/app.css">
-<link rel="stylesheet" href="/static/css/burn.css">
+<link rel="stylesheet" href="/static/css/app.css?v=3">
+<link rel="stylesheet" href="/static/css/burn.css?v=3">
+ <link rel="stylesheet" href="/static/css/suite-nav.css?v=8">
+  <link rel="stylesheet" href="/static/css/ness-suite-runtime.css?v=2">
 </head>
 <body>
 <div id="toasts"></div>
@@ -264,9 +262,11 @@
 const PAY_ADDRESS = {{ pay_address|tojson }};
 const TIERS = {{ tiers|tojson }};
 </script>
-<script src="/static/js/ness-crypto.js"></script>
+<script src="/static/js/ness-crypto.js?v=2"></script>
 <script src="/static/js/confirm-modal.js"></script>
-<script src="/static/js/suite-nav.js"></script>
-<script src="/static/js/burn.js"></script>
+<script src="/static/js/suite-nav.js?v=9"></script>
+<script src="/static/js/ness-native-host-adapter.js?v=8"></script>
+<script src="/static/js/ness-suite-runtime.js?v=12" defer></script>
+<script src="/static/js/burn.js?v=3"></script>
 </body>
 </html>

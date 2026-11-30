@@ -1,0 +1,12 @@
+# Native toolchain output (root .gitignore contains shared rules).
+/android/.gradle/
+/android/.cxx/
+/android/local.properties
+/android/**/build/
+/android/app/google-services.json
+/android/app/build-config.properties
+/ios/Config/Native.xcconfig
+/ios/DerivedData/
+/ios/**/xcuserdata/
+/ios/**/*.xcuserstate
+/build/
