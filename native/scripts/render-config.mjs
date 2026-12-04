@@ -25,7 +25,9 @@ const properties = [
   `NESS_SERVER_ORIGIN=${origin}`,
   `NESS_APP_ID=${appId}`
 ].join('\n') + '\n';
-fs.writeFileSync(path.join(androidDir, 'build-config.properties'), properties, { mode: 0o600 });
+const androidConfigPath = path.join(androidDir, 'build-config.properties');
+fs.writeFileSync(androidConfigPath, properties, { mode: 0o600 });
+if (process.platform !== 'win32') fs.chmodSync(androidConfigPath, 0o600);
 
 // The xcconfig values accepted here are validated to prevent build-setting injection.
 const xcconfig = [
@@ -46,7 +48,9 @@ if (process.env.NESS_IOS_PROVISIONING_PROFILE_SPECIFIER) {
   xcconfig.push('CODE_SIGN_STYLE = Manual');
   xcconfig.push('CODE_SIGN_IDENTITY = Apple Distribution');
 }
-fs.writeFileSync(path.join(iosDir, 'Native.xcconfig'), xcconfig.join('\n') + '\n', { mode: 0o600 });
+const iosConfigPath = path.join(iosDir, 'Native.xcconfig');
+fs.writeFileSync(iosConfigPath, xcconfig.join('\n') + '\n', { mode: 0o600 });
+if (process.platform !== 'win32') fs.chmodSync(iosConfigPath, 0o600);
 
 console.log('[NESS Native config] Android and iOS build settings rendered.');
 console.log(`  origin: ${origin}`);

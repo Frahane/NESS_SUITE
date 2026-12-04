@@ -21,13 +21,17 @@ final class SuiteNotificationPresenter {
             manager.createNotificationChannel(channel);
         }
     }
-    static boolean show(Context c, String eventId, SuiteNotificationContract.Entry entry) {
+    static boolean show(Context c, String eventId, String service, long expiresAt, SuiteNotificationContract.Entry entry) {
         ensureChannel(c, entry);
         NotificationManager manager = (NotificationManager)c.getSystemService(Context.NOTIFICATION_SERVICE);
         if (manager == null || !manager.areNotificationsEnabled()) return false;
         Intent open = new Intent(c, MainActivity.class).setAction("ness_suite_service_alert")
             .setData(android.net.Uri.parse("nesssuite://service-alert/" + eventId))
-            .putExtra("suite_notification_route", entry.route).setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            .putExtra("suite_notification_route", entry.route)
+            .putExtra("suite_notification_service", service)
+            .putExtra("suite_notification_event_id", eventId)
+            .putExtra("suite_notification_expires_at", expiresAt)
+            .setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         int notificationId = stableNotificationId(eventId);
         PendingIntent pi = PendingIntent.getActivity(c, notificationId, open,
             PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0));

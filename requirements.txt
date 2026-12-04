@@ -2,9 +2,12 @@ flask>=3.0.0
 aiosmtpd>=1.4.0
 python-dotenv>=1.0.0
 cryptography>=42.0.0
-pywebpush>=2.0.3
 
-bip_utils==2.9.3
 # Native call-alert provider transports (optional until operator credentials are configured)
 google-auth>=2.30.0
 httpx[http2]>=0.27.0
+
+# Production WSGI server; do not expose Flask development server.
+waitress>=3.0.2,<4
+
+# Optional transports and wallet features are installed from their dedicated files.

@@ -104,6 +104,7 @@ final class NativeSuiteNotificationRegistrar {
         prefs.set(deviceID, forKey: "ness_suite_native_alerts_device_id_for_revoke")
         prefs.set(revision, forKey: "ness_suite_native_alerts_revision")
         prefs.set(needsRevoke, forKey: "ness_suite_native_alerts_revocation_pending")
+        discardPendingAcknowledgements(for: removedServices)
         removeDeliveredNotifications(for: removedServices)
         if needsRevoke {
             prefs.set("revocation_pending", forKey: "ness_suite_native_alerts_state")
@@ -152,6 +153,9 @@ final class NativeSuiteNotificationRegistrar {
         let validDevice = deviceID.range(of: "^nd_[A-Za-z0-9_-]{27}$", options: .regularExpression) != nil
         prefs.set([], forKey: "ness_suite_native_alerts_services")
         prefs.set(false, forKey: "ness_suite_native_alerts_consented")
+        // Unpairing invalidates the identity used to sign pending callbacks.
+        // Drop the entire local queue; it must never be replayed by a later pairing.
+        prefs.set([], forKey: "ness_suite_native_alerts_ack_queue_v1")
         removeDeliveredNotifications(for: previousServices)
         prefs.set(validDevice ? deviceID : "", forKey: "ness_suite_native_alerts_device_id_for_revoke")
         prefs.set(potentiallyActive, forKey: "ness_suite_native_alerts_revocation_pending")
@@ -209,7 +213,106 @@ final class NativeSuiteNotificationRegistrar {
     }
 
     static func scheduleProcessing() {
-        workerQueue.async { processRegistrationState() }
+        workerQueue.async {
+            processRegistrationState()
+            flushAcknowledgements()
+        }
+    }
+
+    /// Called only after the APNs payload has passed the local consent and event allowlist.
+    /// `received` means the app callback ran; `opened` means the user tapped the alert.
+    static func acknowledge(userInfo: [AnyHashable: Any], ackType: String) {
+        guard ["received", "opened"].contains(ackType), allowsNotification(userInfo),
+              let service = NativeSuiteNotificationContract.service(from: userInfo),
+              let payload = userInfo["ness"] as? [String: Any],
+              let eventID = payload["event_id"] as? String,
+              let expiryText = payload["expires_at"] as? String,
+              let expiresAt = Int64(expiryText),
+              expiresAt > Int64(Date().timeIntervalSince1970),
+              expiresAt <= Int64(Date().timeIntervalSince1970) + 7 * 86_400,
+              eventID.range(of: "^[A-Za-z0-9_-]{16,96}$", options: .regularExpression) != nil else { return }
+        workerQueue.async {
+            var queue = pendingAcknowledgements()
+            if let index = queue.firstIndex(where: { ($0["event_id"] as? String) == eventID }) {
+                if ackType == "opened" { queue[index]["ack_type"] = "opened" }
+                queue[index]["service"] = service
+                queue[index]["expires_at"] = expiryText
+            } else {
+                queue.append(["event_id": eventID, "service": service, "expires_at": expiryText,
+                              "ack_type": ackType, "queued_at": Date().timeIntervalSince1970])
+            }
+            if queue.count > 64 { queue.removeFirst(queue.count - 64) }
+            prefs.set(queue, forKey: "ness_suite_native_alerts_ack_queue_v1")
+            flushAcknowledgements()
+        }
+    }
+
+    private static func pendingAcknowledgements() -> [[String: Any]] {
+        prefs.array(forKey: "ness_suite_native_alerts_ack_queue_v1") as? [[String: Any]] ?? []
+    }
+
+    private static func discardPendingAcknowledgements(for services: Set<String>) {
+        guard !services.isEmpty else { return }
+        let remaining = pendingAcknowledgements().filter { item in
+            guard let service = item["service"] as? String else { return false }
+            return !services.contains(service)
+        }
+        prefs.set(remaining, forKey: "ness_suite_native_alerts_ack_queue_v1")
+    }
+
+    private static func flushAcknowledgements() {
+        guard prefs.bool(forKey: "ness_suite_native_alerts_consented"),
+              prefs.bool(forKey: "ness_suite_native_alerts_server_active"),
+              let deviceID = prefs.string(forKey: "ness_native_paired_device_id"),
+              let walletID = prefs.string(forKey: "ness_native_paired_wallet_id"),
+              deviceID.range(of: "^nd_[A-Za-z0-9_-]{27}$", options: .regularExpression) != nil,
+              walletID.range(of: "^nv_[A-Za-z0-9_-]{27}$", options: .regularExpression) != nil else { return }
+        var queue = pendingAcknowledgements()
+        guard !queue.isEmpty else { return }
+        let selected = Set(storedServices())
+        var remaining: [[String: Any]] = []
+        for (index, item) in queue.enumerated() {
+            guard let eventID = item["event_id"] as? String,
+                  eventID.range(of: "^[A-Za-z0-9_-]{16,96}$", options: .regularExpression) != nil,
+                  let service = item["service"] as? String, selected.contains(service),
+                  let expiryText = item["expires_at"] as? String, let expiresAt = Int64(expiryText),
+                  expiresAt > Int64(Date().timeIntervalSince1970),
+                  let ackType = item["ack_type"] as? String, ["received", "opened"].contains(ackType) else {
+                continue
+            }
+            do {
+                let nonce = randomBase64URL(count: 24)
+                let timestamp = Int64(Date().timeIntervalSince1970)
+                let proof = try NativeDeviceIdentity.signSuitePushAcknowledgement(
+                    walletID: walletID, deviceID: deviceID, eventID: eventID,
+                    provider: provider, ackType: ackType, nonce: nonce, timestamp: timestamp
+                )
+                guard let signature = proof["device_signature"] as? String else {
+                    remaining.append(item)
+                    remaining.append(contentsOf: queue.dropFirst(index + 1))
+                    break
+                }
+                let response = try post(path: "/api/notifications/native/acknowledge", body: [
+                    "device_id": deviceID, "event_id": eventID, "provider": provider,
+                    "ack_type": ackType, "nonce": nonce, "device_timestamp": timestamp,
+                    "device_signature": signature
+                ])
+                guard (response["success"] as? Bool) == true,
+                      (response["acknowledged"] as? Bool) == true else {
+                    remaining.append(item)
+                    remaining.append(contentsOf: queue.dropFirst(index + 1))
+                    break
+                }
+            } catch let error as NSError where error.domain == "NESSNativeSuitePush" &&
+                (400...499).contains(error.code) && error.code != 429 {
+                continue // Permanent event/identity rejection; discard this receipt only.
+            } catch {
+                remaining.append(item)
+                remaining.append(contentsOf: queue.dropFirst(index + 1))
+                break // Preserve order and retry the rest on the next app activation.
+            }
+        }
+        prefs.set(remaining, forKey: "ness_suite_native_alerts_ack_queue_v1")
     }
 
     private static func requestPermissionIfNeeded(application: UIApplication) {

@@ -14,6 +14,7 @@
 <meta property="og:title" content="{{ og_title | default('PrivateNess Network') }}">
 <meta property="og:description" content="{{ og_description | default('PrivateNess Network suite') }}">
 <meta property="og:image" content="{{ og_image | default('/static/og/og-invoice.png') }}">
+<meta property="og:image:secure_url" content="{{ og_image | default('/static/og/og-invoice.png') }}">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="{{ og_image_alt | default('PrivateNess Network') }}">
@@ -29,7 +30,7 @@
 <link rel="stylesheet" href="/static/css/app.css?v=3">
 <link rel="stylesheet" href="/static/css/invoice.css">
  <link rel="stylesheet" href="/static/css/suite-nav.css?v=8">
-  <link rel="stylesheet" href="/static/css/ness-suite-runtime.css?v=2">
+  <link rel="stylesheet" href="/static/css/ness-suite-runtime.css?v=3">
 </head>
 <body>
 <div id="toasts"></div>
@@ -192,7 +193,8 @@
         </div>
       </label>
       <div class="qr-wrap">
-        <img id="pay-qr" alt="Payment QR" width="160" height="160">
+        <img id="pay-qr" alt="Payment address QR code" width="200" height="200" hidden>
+        <p id="pay-qr-status" class="fineprint" role="status" aria-live="polite">Preparing local payment QR…</p>
       </div>
       <label class="field">
         <span>Transaction hash</span>
@@ -220,7 +222,8 @@
 <script src="/static/js/confirm-modal.js"></script>
 <script src="/static/js/suite-nav.js?v=9"></script>
 <script src="/static/js/ness-native-host-adapter.js?v=8"></script>
-<script src="/static/js/ness-suite-runtime.js?v=12" defer></script>
-<script src="/static/js/invoice.js?v=2"></script>
+<script src="/static/js/ness-suite-runtime.js?v=22" defer></script>
+<script src="/static/vendor/qrcode-1.5.3.min.js" integrity="sha384-4cElnUkeTDXM9zfRti3zi0wnPxI7nV7j/Op7mQ84ToEdcSoLXD2VuLhfkE8yO1+P" crossorigin="anonymous"></script>
+<script src="/static/js/invoice.js?v=5"></script>
 </body>
 </html>

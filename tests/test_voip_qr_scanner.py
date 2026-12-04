@@ -43,12 +43,15 @@ class VoipQrScannerContracts(unittest.TestCase):
         self.assertNotIn('importContactCode(result.identityCode)', JS)
         self.assertIn('Nothing is added until you review the identity', HTML)
 
-    def test_qr_parser_only_accepts_public_codes_or_same_origin_voip_invites(self):
+    def test_qr_parser_accepts_portable_identity_envelopes_without_opening_external_origins(self):
         self.assertIn('const PREFIX = "NESSVOICE1:"', QR_JS)
-        self.assertIn('invitation.origin !== application.origin', QR_JS)
         self.assertIn('!/^\\/voip\\/?$/.test(invitation.pathname)', QR_JS)
         self.assertIn('params.getAll("ness_voice_identity")', QR_JS)
         self.assertIn('invitation.search', QR_JS)
+        self.assertIn('invitation.username || invitation.password', QR_JS)
+        self.assertIn('Invitation URLs are parsed as data envelopes only', QR_JS)
+        self.assertNotIn('window.location.href = rawValue', JS)
+        self.assertNotIn('fetch(rawValue', JS)
 
     def test_native_webview_has_exactly_one_permission_dispatcher_with_camera_scoped_to_voice(self):
         self.assertEqual(ANDROID.count('public void onRequestPermissionsResult('), 1)

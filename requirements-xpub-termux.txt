@@ -1,0 +1,2 @@
+# NESS watch-only BIP32 derivation uses Python standard-library primitives.
+# No extra pip package is required on Android/Termux.

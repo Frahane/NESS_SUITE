@@ -29,9 +29,9 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet">
 <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
 <link rel="stylesheet" href="/static/css/app.css?v=3">
-<link rel="stylesheet" href="/static/css/burn.css?v=3">
+<link rel="stylesheet" href="/static/css/burn.css?v=6">
  <link rel="stylesheet" href="/static/css/suite-nav.css?v=8">
-  <link rel="stylesheet" href="/static/css/ness-suite-runtime.css?v=2">
+  <link rel="stylesheet" href="/static/css/ness-suite-runtime.css?v=3">
 </head>
 <body>
 <div id="toasts"></div>
@@ -88,6 +88,197 @@
       <button type="button" class="btn" id="btn-continue-plan">Continue with plan</button>
     </div>
   </div>
+
+  {% if not burn_download_page|default(false) %}
+  <section class="card burn-api-card" id="burn-api-card" data-webhooks-enabled="{{ '1' if burn_api is defined and burn_api.webhooks_enabled else '0' }}" data-sandbox-enabled="{{ '1' if burn_api is defined and burn_api.sandbox_enabled else '0' }}" aria-labelledby="burn-api-heading">
+    <div class="burn-api-eyebrow"><span class="burn-api-eyebrow-mark" aria-hidden="true">&lt;/&gt;</span><span>DEVELOPER PLATFORM</span><span class="burn-api-eyebrow-line" aria-hidden="true"></span><span>PAID ACCESS</span></div>
+
+    <div class="burn-api-hero">
+      <div class="burn-api-title-block">
+        <h2 id="burn-api-heading">Build with <span>NESS Burn</span></h2>
+        <p>Secure, ephemeral file drops for your product, backend and automations. One developer subscription, independent from consumer Burn purchases.</p>
+        <div class="burn-api-hero-tags" aria-label="Platform capabilities"><span>REST API v1</span><span>Client-side encryption</span><span>NCH settlement</span></div>
+      </div>
+      <div class="burn-api-price-card">
+        <span class="burn-api-price-label">DEVELOPER API MONTH</span>
+        <div class="burn-api-price"><strong id="burn-api-price">{{ "{:,}".format(burn_api.price_nch|int) if burn_api is defined else "5,000" }}</strong><span>NCH</span></div>
+        <span class="burn-api-price-term">30-day license</span>
+        <span class="burn-api-sale-state {% if burn_api is defined and burn_api.available %}is-open{% else %}is-paused{% endif %}" id="burn-api-sale-badge">
+          <i aria-hidden="true"></i>{{ "Purchasing open" if burn_api is defined and burn_api.available else "Purchasing paused" }}
+        </span>
+      </div>
+    </div>
+
+    <div class="burn-api-availability {% if burn_api is defined and burn_api.available %}is-ready{% else %}is-blocked{% endif %}" id="burn-api-availability" role="status" aria-live="polite">
+      <span class="burn-api-availability-indicator" aria-hidden="true"></span>
+      <div class="burn-api-availability-copy">
+        {% if burn_api is defined and burn_api.available %}
+          <strong>Developer API purchasing is enabled</strong>
+          <p>Required server configuration passed its readiness checks.</p>
+        {% else %}
+          <strong>Developer API purchasing is paused</strong>
+          <p>Purchasing remains disabled until the operator completes the required server configuration.</p>
+          <details class="burn-api-requirements">
+            <summary>View setup requirements</summary>
+            <ul class="burn-api-blocker-list">
+              {% for reason in (burn_api.availability_reasons if burn_api is defined else ["invalid_commercial_configuration"]) %}
+                {% if reason == "sales_disabled" %}<li>Set <code>BURN_API_ENABLED=1</code> in the private server <code>.env</code>.</li>
+                {% elif reason == "key_pepper_missing" %}<li>Generate and configure <code>BURN_API_KEY_PEPPER</code> (at least 32 random bytes).</li>
+                {% elif reason == "rate_limit_pepper_missing_or_reused" %}<li>Generate <code>BURN_API_RATE_LIMIT_PEPPER</code> (at least 32 random bytes), distinct from the API, sandbox and webhook secrets.</li>
+                {% elif reason == "price_not_positive" %}<li>Set a positive <code>BURN_API_MONTH_PRICE_NCH</code> value.</li>
+                {% elif reason == "upload_limit_mismatch" %}<li>Align <code>BURN_API_MAX_DROP_MB</code> with the Burn Month and HTTP upload limits.</li>
+                {% elif reason == "monthly_quota_below_drop_limit" %}<li>Set <code>BURN_API_MONTHLY_BYTES_MB</code> at or above the per-drop limit.</li>
+                {% else %}<li>Review the Developer API commercial settings in <code>.env</code>.</li>{% endif %}
+              {% endfor %}
+            </ul>
+            <p class="burn-api-env-hint">The exact activation and price variables are documented in the <code>NESS BURN — PAID DEVELOPER API MONTH</code> block of <code>.env.example</code>. Copy the approved settings into the server's private <code>.env</code>, provision the pepper, then restart NESS SUITE; editing the example file alone does not change a running service.</p>
+          </details>
+        {% endif %}
+      </div>
+    </div>
+
+    <details class="burn-api-disclosure burn-api-plan-details">
+      <summary class="burn-api-disclosure-summary">
+        <span><strong>Plan limits &amp; security model</strong><small>Quotas, encryption and credential boundaries</small></span>
+      </summary>
+      <div class="burn-api-disclosure-body">
+        <div class="burn-api-metrics" id="burn-api-facts" aria-label="Subscription limits">
+          <div class="burn-api-metric"><strong>{{ burn_api.limits.drops_per_month if burn_api is defined else 100 }}</strong><span>Drops / cycle</span></div>
+          <div class="burn-api-metric"><strong>{{ "{:,}".format(burn_api.limits.requests_per_month|int) if burn_api is defined else "30,000" }}</strong><span>Requests / cycle</span></div>
+          <div class="burn-api-metric"><strong>{{ ((burn_api.limits.bytes_per_month // 1048576) if burn_api is defined else 102400) }}</strong><span>MB transfer / cycle</span></div>
+          <div class="burn-api-metric"><strong>{{ burn_api.limits.max_drop_bytes // 1048576 if burn_api is defined else 1984 }} MB</strong><span>Maximum per drop</span></div>
+          <div class="burn-api-metric"><strong>{{ burn_api.limits.max_keys if burn_api is defined else 5 }}</strong><span>Active API keys</span></div>
+        </div>
+        <div class="burn-api-principles">
+          <div><span class="burn-api-principle-icon" aria-hidden="true">01</span><div><strong>Encrypt before upload</strong><p>Files are encrypted client-side. NESS Burn never receives your content-encryption key.</p></div></div>
+          <div><span class="burn-api-principle-icon" aria-hidden="true">02</span><div><strong>Isolated credentials</strong><p>Dedicated license, scoped API keys and explicit rotation or revocation.</p></div></div>
+          <div><span class="burn-api-principle-icon" aria-hidden="true">03</span><div><strong>Predictable lifecycle</strong><p>API-created drops use the Burn Month limits and 30-day lifetime.</p></div></div>
+        </div>
+      </div>
+    </details>
+
+    <div class="burn-api-workspace">
+      <section class="burn-api-panel burn-api-purchase" aria-labelledby="burn-api-purchase-heading">
+        <div class="burn-api-panel-heading"><span>SUBSCRIPTION</span><h3 id="burn-api-purchase-heading">Buy or renew API Month</h3><p>New license: leave both fields empty. Renewal: provide both existing credentials.</p></div>
+        <div class="burn-api-fields">
+          <div class="burn-api-field"><label for="burn-api-license-id">License ID <small>Optional for a new license</small></label><input type="text" id="burn-api-license-id" autocomplete="off" spellcheck="false" placeholder="Paste your existing license ID"></div>
+          <div class="burn-api-field"><label for="burn-api-license-secret">License recovery secret <small>Required for renewal and management</small></label><div class="burn-api-sensitive-input"><input type="password" id="burn-api-license-secret" autocomplete="off" spellcheck="false" placeholder="Stored offline — never in source code"><button type="button" class="btn btn-ghost btn-sm burn-api-reveal-toggle" id="btn-toggle-burn-api-license-secret" aria-controls="burn-api-license-secret" aria-pressed="false">Show</button></div></div>
+        </div>
+        <button type="button" class="btn burn-api-primary" id="btn-burn-api-intent" {% if burn_api is defined and not burn_api.available %}disabled aria-disabled="true"{% endif %}>Buy / renew API Month <span aria-hidden="true">→</span></button>
+        <a class="burn-api-doc-link" href="/api/v1/burn/openapi.json" target="_blank" rel="noopener noreferrer"><span aria-hidden="true">{ }</span> Read API specification <span aria-hidden="true">↗</span></a>
+      </section>
+    </div>
+
+    <div class="burn-api-recovery-result" id="burn-api-recovery-result" hidden>
+      <div class="burn-api-result-head"><span>LICENSE RECOVERY · SAVE BEFORE PAYMENT</span><h3>Keep this recovery secret offline</h3><p>This secret is generated once for your new license. You must save it before verifying payment; it is required for renewal, key rotation and revocation.</p></div>
+      <div class="burn-api-secret-field"><label for="burn-api-secret-output">License recovery secret <span>Issued once · hidden by default</span></label><div class="burn-api-copy-row burn-api-sensitive-copy-row"><input type="password" id="burn-api-secret-output" readonly autocomplete="off" spellcheck="false" aria-label="New license recovery secret, masked"><button type="button" class="btn btn-ghost btn-sm burn-api-reveal-toggle" id="btn-toggle-burn-api-secret-output" aria-controls="burn-api-secret-output" aria-pressed="false">Show</button><button type="button" class="btn btn-ghost btn-sm" id="btn-copy-burn-api-secret">Copy secret</button></div><p class="burn-api-secret-guidance">Reveal only long enough to copy it into your offline password manager. This page clears the value when you start a new operation or revoke the license.</p></div>
+    </div>
+
+    <div class="burn-api-payment" id="burn-api-purchase-panel" hidden>
+      <div class="burn-api-panel-heading"><span>NCH SETTLEMENT</span><h3>Complete your payment</h3><p>Send the exact amount to this unique receiving address. The intent expires and cannot be extended.</p></div>
+      <div class="burn-api-payment-grid">
+        <div><span class="burn-api-small-label">UNIQUE NCH RECEIVING ADDRESS</span><div class="pay-addr-row"><div class="pay-addr" id="burn-api-address">—</div><button type="button" class="pay-icon-btn" id="btn-burn-api-copy-address" aria-label="Copy API payment address">Copy</button></div></div>
+        <div class="burn-api-payment-total"><span class="burn-api-small-label">AMOUNT DUE</span><strong id="burn-api-amount">—</strong></div>
+      </div>
+      <div class="burn-api-field"><label for="burn-api-tx-hash">NCH transaction hash</label><input type="text" id="burn-api-tx-hash" placeholder="Paste the confirmed transaction hash" autocomplete="off" spellcheck="false"></div>
+      <label class="burn-api-recovery-ack" id="burn-api-recovery-ack" hidden><input type="checkbox" id="burn-api-secret-saved"><span>I have securely saved the new license recovery secret outside this browser. I understand it cannot be recovered by the server.</span></label>
+      <div class="burn-api-payment-actions"><button type="button" class="btn burn-api-primary" id="btn-burn-api-verify">Verify payment &amp; issue credentials</button><p class="audio-fineprint" id="burn-api-payment-expiry"></p></div>
+    </div>
+
+    <div class="burn-api-issued-result" id="burn-api-issued-result" hidden>
+      <div class="burn-api-result-head"><span>API CREDENTIAL DELIVERY</span><h3 id="burn-api-issued-heading">Your API key is ready</h3><p id="burn-api-issued-message">The bearer key is displayed once. Store it in a server-side secret manager; never embed it in browser code or a mobile application.</p></div>
+      <div class="burn-api-secret-field" id="burn-api-key-credential" hidden><label for="burn-api-key-output">API bearer key <span>Shown once</span></label><div class="burn-api-copy-row"><input type="text" id="burn-api-key-output" readonly autocomplete="off" spellcheck="false"><button type="button" class="btn btn-ghost btn-sm" id="btn-copy-burn-api-key">Copy key</button></div></div>
+      <p class="fineprint" id="burn-api-expiry"></p>
+    </div>
+
+    <details class="burn-api-disclosure burn-api-panel burn-api-management">
+      <summary class="burn-api-disclosure-summary"><span><h3 id="burn-api-management-heading">License management</h3><small>Status, key rotation and permanent revocation</small></span></summary>
+      <div class="burn-api-disclosure-body">
+        <p class="burn-api-disclosure-intro">Use the same License ID and recovery secret entered above. A fresh active-license check is required before key rotation.</p>
+        <button type="button" class="btn btn-ghost burn-api-manage-primary" id="btn-burn-api-status" disabled>Check license status</button>
+        <details class="burn-api-danger-details">
+          <summary>Advanced actions <span>Rotation &amp; revocation</span></summary>
+          <p>These actions affect every key belonging to this license. Revocation is permanent.</p>
+          <div class="burn-api-danger-actions">
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-burn-api-rotate" disabled>Rotate all API keys</button>
+            <button type="button" class="btn btn-danger-ghost btn-sm" id="btn-burn-api-revoke" disabled>Revoke license</button>
+          </div>
+        </details>
+      </div>
+    </details>
+
+    <pre class="burn-api-status" id="burn-api-status-output" role="status" aria-live="polite" hidden></pre>
+
+    <details class="burn-api-disclosure burn-api-panel burn-api-analytics">
+      <summary class="burn-api-disclosure-summary"><span><h3 id="burn-api-analytics-heading">Usage analytics</h3><small>Per-key activity, daily volume and operation mix</small></span></summary>
+      <div class="burn-api-disclosure-body">
+        <p class="burn-api-disclosure-intro">Current 30-day billing cycle. Each request is attributed to the credential that made it.</p>
+        <button type="button" class="btn btn-ghost burn-api-manage-primary" id="btn-burn-api-load-analytics" disabled>Load key analytics</button>
+        <div class="burn-api-key-analytics" id="burn-api-key-analytics" hidden aria-live="polite"></div>
+      </div>
+    </details>
+
+    <details class="burn-api-disclosure burn-api-panel burn-api-webhooks">
+      <summary class="burn-api-disclosure-summary"><span><h3 id="burn-api-webhooks-heading">Signed webhooks</h3><small>Lifecycle events delivered to your HTTPS endpoint</small></span></summary>
+      <div class="burn-api-disclosure-body">
+        {% if burn_api is defined and burn_api.webhooks_enabled %}
+        <p class="burn-api-feature-state is-enabled">Webhook delivery is enabled by the operator.</p>
+        {% else %}
+        <p class="burn-api-feature-state">Webhook delivery is disabled by the operator. Existing endpoints can still be reviewed or disabled.</p>
+        {% endif %}
+        <p class="burn-api-disclosure-intro">Register an operator-allowlisted HTTPS endpoint. The signing secret is displayed once.</p>
+        <div class="burn-api-field">
+          <label for="burn-api-webhook-url">HTTPS endpoint</label>
+          <input type="url" id="burn-api-webhook-url" inputmode="url" autocomplete="url" placeholder="https://hooks.your-domain.example/ness-burn">
+        </div>
+        <fieldset class="burn-api-webhook-events" id="burn-api-webhook-events">
+          <legend>Subscribe to events</legend>
+          <label><input type="checkbox" value="drop.created" checked> Drop created</label>
+          <label><input type="checkbox" value="drop.deleted" checked> Drop deleted</label>
+          <label><input type="checkbox" value="license.renewed"> License renewed</label>
+          <label><input type="checkbox" value="license.revoked"> License revoked</label>
+          <label><input type="checkbox" value="key.created"> API key created</label>
+          <label><input type="checkbox" value="key.revoked"> API key revoked</label>
+        </fieldset>
+        <div class="burn-api-webhook-actions">
+          <button type="button" class="btn burn-api-primary" id="btn-burn-api-webhook-create" disabled>Add endpoint</button>
+          <button type="button" class="btn btn-ghost" id="btn-burn-api-webhook-refresh" disabled>Refresh endpoints</button>
+        </div>
+        <div class="burn-api-webhook-list" id="burn-api-webhook-list" hidden></div>
+        <div class="burn-api-webhook-secret" id="burn-api-webhook-secret-panel" hidden>
+          <strong>Webhook signing secret — shown once</strong>
+          <div class="burn-api-copy-row"><input type="password" id="burn-api-webhook-secret-output" readonly autocomplete="off"><button type="button" class="btn btn-ghost btn-sm" id="btn-copy-burn-api-webhook-secret">Copy secret</button></div>
+          <p>Store it in your server-side secret manager. It cannot be retrieved later; create a new endpoint secret if it is lost.</p>
+        </div>
+        <p class="burn-api-inline-status" id="burn-api-webhook-status" role="status" aria-live="polite" hidden></p>
+      </div>
+    </details>
+
+    <details class="burn-api-disclosure burn-api-panel burn-api-sandbox">
+      <summary class="burn-api-disclosure-summary"><span><h3 id="burn-api-sandbox-heading">Developer sandbox</h3><small>Short-lived credentials · synthetic metadata only</small></span></summary>
+      <div class="burn-api-disclosure-body">
+        <p class="burn-api-disclosure-intro">No NCH payment, paid license, real file upload or production Burn storage is involved.</p>
+        <div class="burn-api-sandbox-toolbar">
+          <button type="button" class="btn btn-ghost" id="btn-burn-api-sandbox-session" {% if burn_api is defined and not burn_api.sandbox_enabled %}disabled aria-disabled="true"{% endif %}>Create sandbox key</button>
+          <span class="burn-api-sandbox-state">{% if burn_api is defined and burn_api.sandbox_enabled %}Sandbox enabled by operator{% else %}Sandbox disabled by operator{% endif %}</span>
+        </div>
+        <div class="burn-api-webhook-secret" id="burn-api-sandbox-key-panel" hidden>
+          <strong>Sandbox bearer key — shown once</strong>
+          <div class="burn-api-copy-row"><input type="password" id="burn-api-sandbox-key-output" readonly autocomplete="off"><button type="button" class="btn btn-ghost btn-sm" id="btn-copy-burn-api-sandbox-key">Copy key</button></div>
+          <p id="burn-api-sandbox-expiry">This key expires automatically. Never use it against the production API endpoints.</p>
+          <button type="button" class="btn btn-danger btn-sm" id="btn-revoke-burn-api-sandbox-key">Revoke sandbox key</button>
+        </div>
+        <pre class="burn-api-sandbox-example">POST /api/v1/burn/sandbox/drops
+Authorization: Bearer nburn_test_…
+Content-Type: application/json
+
+{"filename":"sample.pdf","size_bytes":4096,"content_type":"application/pdf"}</pre>
+        <p class="burn-api-inline-status" id="burn-api-sandbox-status" role="status" aria-live="polite" hidden></p>
+      </div>
+    </details>
+
+  </section>
+  {% endif %}
 
   <div class="card" id="compose-card" style="display:none;">
     <div class="section-label">Compose what you publish</div>
@@ -261,12 +452,13 @@
 <script>
 const PAY_ADDRESS = {{ pay_address|tojson }};
 const TIERS = {{ tiers|tojson }};
+const BURN_API = {{ burn_api|tojson }};
 </script>
 <script src="/static/js/ness-crypto.js?v=2"></script>
 <script src="/static/js/confirm-modal.js"></script>
 <script src="/static/js/suite-nav.js?v=9"></script>
 <script src="/static/js/ness-native-host-adapter.js?v=8"></script>
-<script src="/static/js/ness-suite-runtime.js?v=12" defer></script>
-<script src="/static/js/burn.js?v=3"></script>
+<script src="/static/js/ness-suite-runtime.js?v=22" defer></script>
+<script src="/static/js/burn.js?v=6"></script>
 </body>
 </html>

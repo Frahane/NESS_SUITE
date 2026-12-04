@@ -1,6 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+
+const NATIVE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const fail = (message) => {
   console.error(`[NESS Native preflight] BLOCKED: ${message}`);
@@ -8,7 +11,11 @@ const fail = (message) => {
 };
 
 const args = new Set(process.argv.slice(2));
+for (const arg of args) {
+  if (!['--android-release', '--ios-release', '--require-android-push'].includes(arg)) fail(`Unknown preflight argument: ${arg}`);
+}
 const releaseTarget = args.has('--android-release') ? 'android' : args.has('--ios-release') ? 'ios' : null;
+const requireAndroidPush = args.has('--require-android-push') || process.env.NESS_NATIVE_REQUIRE_FCM === '1';
 if (args.has('--android-release') && args.has('--ios-release')) {
   fail('Choose one platform release target per preflight invocation.');
 }
@@ -48,9 +55,10 @@ if (!['development', 'staging', 'release'].includes(channel)) {
   fail('NESS_BUILD_CHANNEL must be development, staging or release.');
 }
 
-const androidGoogleServicesPath = path.resolve(process.cwd(), 'android/app/google-services.json');
+const androidGoogleServicesPath = path.join(NATIVE_ROOT, 'android/app/google-services.json');
 let androidFirebaseConfigured = false;
-if (fs.existsSync(androidGoogleServicesPath)) {
+const inspectAndroidFirebase = releaseTarget !== 'ios' && fs.existsSync(androidGoogleServicesPath);
+if (inspectAndroidFirebase) {
   let googleServices;
   try { googleServices = JSON.parse(fs.readFileSync(androidGoogleServicesPath, 'utf8')); }
   catch { fail('android/app/google-services.json exists but is not valid JSON.'); }
@@ -64,9 +72,12 @@ if (fs.existsSync(androidGoogleServicesPath)) {
   }
   androidFirebaseConfigured = true;
 }
+if (releaseTarget !== 'ios' && requireAndroidPush && !androidFirebaseConfigured) {
+  fail('Native background-call wake-up requires native/android/app/google-services.json for the exact selected Android package. A PWA or shell without Firebase cannot receive FCM wake messages.');
+}
 
-const iosInfoPath = path.resolve(process.cwd(), 'ios/NESS_SUITE/Info.plist');
-const iosEntitlementsPath = path.resolve(process.cwd(), 'ios/NESS_SUITE/NESS_SUITE.entitlements');
+const iosInfoPath = path.join(NATIVE_ROOT, 'ios/NESS_SUITE/Info.plist');
+const iosEntitlementsPath = path.join(NATIVE_ROOT, 'ios/NESS_SUITE/NESS_SUITE.entitlements');
 const iosInfoText = fs.existsSync(iosInfoPath) ? fs.readFileSync(iosInfoPath, 'utf8') : '';
 const iosEntitlementsText = fs.existsSync(iosEntitlementsPath) ? fs.readFileSync(iosEntitlementsPath, 'utf8') : '';
 if (!iosInfoText.includes('<string>voip</string>') ||
@@ -95,6 +106,10 @@ if (channel === 'release') {
     for (const name of ['NESS_ANDROID_KEYSTORE_PASSWORD', 'NESS_ANDROID_KEY_ALIAS', 'NESS_ANDROID_KEY_PASSWORD']) {
       if (!process.env[name]) fail(`Android release requires ${name} in the protected build environment.`);
     }
+    const signingFingerprint = (process.env.NESS_ANDROID_SIGNING_CERT_SHA256 || '').replace(/[:\s]/g, '').toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(signingFingerprint)) {
+      fail('Android release requires NESS_ANDROID_SIGNING_CERT_SHA256 with the pinned release certificate SHA-256 fingerprint.');
+    }
   }
 
   if (releaseTarget === 'ios') {
@@ -115,7 +130,7 @@ console.log(`  app id: ${appId}`);
 console.log(`  trusted origin: ${canonicalOrigin}`);
 console.log('  initial route: /suite');
 console.log('  privileged native bridge: exact-origin + main-frame + trusted product/Voice path allowlists (method-scoped)');
-console.log(`  Android FCM client config: ${androidFirebaseConfigured ? 'present for exact variant' : 'absent (Android native push disabled)'}`);
+console.log(`  Android FCM client config: ${releaseTarget === 'ios' ? 'not applicable to iOS-only release' : androidFirebaseConfigured ? 'present for exact variant' : 'absent (Android native push disabled)'}`);
 console.log('  Android call alert engine: source integrated; runtime gated by FCM, notification permission and system policy');
 console.log('  iOS ordinary APNs Suite alerts: source integrated; runtime gated by server APNs credentials, aps entitlement, consent and pairing');
 console.log('  Apple PushKit/CallKit: source integrated; reserved for genuine NESS Voice calls');

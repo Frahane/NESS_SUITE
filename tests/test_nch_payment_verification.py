@@ -44,6 +44,10 @@ def _install_chain(monkeypatch, payload=None, *, head_seq=105, block_seq=100,
         "header": {"seq": block_seq, "block_hash": block_hash, "timestamp": block_timestamp},
         "body": {"txns": [{"txid": x} for x in (block_txids if block_txids is not None else [TXID])]},
     }
+    monkeypatch.setattr(payment_app, "verify_nch_chain_identity", lambda base, expected=None: {
+        "genesis_hash": "f" * 64, "coin_name": "privateness", "ticker": "NESS",
+        "hours_ticker": "NCH", "node_url": base,
+    })
     monkeypatch.setattr(payment_app, "fetch_transaction", lambda txid: (payload, "https://explorer.test"))
     monkeypatch.setattr(payment_app, "fetch_block", lambda seq, explorer_base=None: (block, "https://explorer.test"))
     monkeypatch.setattr(payment_app, "fetch_chain_head", lambda explorer_base=None: {
@@ -62,6 +66,8 @@ def test_valid_payment_requires_canonical_inclusion_and_computed_depth(monkeypat
     assert result["block_hash"] == BLOCK_HASH
     assert result["head_seq"] == 105
     assert result["hours_received"] == 100
+    assert result["chain_genesis_hash"] == "f" * 64
+    assert result["chain_hours_ticker"] == "NCH"
 
 
 def test_wrong_explorer_txid_is_rejected(monkeypatch):
@@ -252,3 +258,76 @@ def test_stale_inclusion_block_is_rejected_even_when_transaction_payload_time_is
     _install_chain(monkeypatch, block_timestamp=int(time.time()) - 7200)
     with pytest.raises(payment_app.PaymentVerificationError, match="too old"):
         payment_app.verify_nch_payment_on_chain(TXID, DESTINATION, 80)
+
+
+def test_source_bound_payment_verification_does_not_require_genesis_or_health_identity(monkeypatch):
+    payload = _payload()
+    now = int(time.time())
+    block = {
+        "header": {"seq": 100, "block_hash": BLOCK_HASH, "timestamp": now},
+        "body": {"txns": [{"txid": TXID}]},
+    }
+    monkeypatch.setattr(payment_app, "NCH_PAYMENT_CHAIN_IDENTITY_MODE", "source-bound")
+    monkeypatch.setattr(payment_app, "NCH_CHAIN_GENESIS_HASH", "d" * 64)
+    monkeypatch.setattr(payment_app, "NCH_CHAIN_EXPECTED_COIN_NAME", "privateness")
+    monkeypatch.setattr(payment_app, "NCH_CHAIN_EXPECTED_TICKER", "NESS")
+    monkeypatch.setattr(payment_app, "NCH_CHAIN_EXPECTED_HOURS_TICKER", "NCH")
+    monkeypatch.setattr(payment_app, "fetch_transaction", lambda txid: (payload, "https://skycoin-fiber.example"))
+    monkeypatch.setattr(payment_app, "_explorer_get", lambda *a, **k: pytest.fail("source-bound settlement must not request health/genesis metadata"))
+    monkeypatch.setattr(payment_app, "fetch_block", lambda seq, explorer_base=None: (block, "https://skycoin-fiber.example"))
+    heads = iter([
+        {"seq": 105, "block_hash": HEAD_HASH, "explorer": "https://skycoin-fiber.example"},
+        {"seq": 105, "block_hash": HEAD_HASH, "explorer": "https://skycoin-fiber.example"},
+        {"seq": 105, "block_hash": HEAD_HASH, "explorer": "https://skycoin-fiber.example"},
+    ])
+    monkeypatch.setattr(payment_app, "fetch_chain_head", lambda explorer_base=None: next(heads))
+    monkeypatch.setattr(payment_app, "PAYMENT_MIN_CONFIRMATIONS", 6)
+    monkeypatch.setattr(payment_app, "PAYMENT_TX_MAX_AGE_SEC", 3600)
+    result = payment_app.verify_nch_payment_on_chain(TXID, DESTINATION, 80, expected_chain_genesis_hash="e" * 64)
+    assert result["ok"] is True
+    assert result["hours_received"] == 100
+    assert result["chain_genesis_hash"] == ""
+
+
+def test_fiber_base_coin_asset_uses_coins_field_and_exact_atomic_units(monkeypatch):
+    payload = _payload(outputs=[
+        {"dst": DESTINATION, "coins": "0.750001", "hours": 42},
+        {"dst": "other-address", "coins": "9.000000", "hours": 500},
+    ])
+    _install_chain(monkeypatch, payload)
+    monkeypatch.setattr(payment_app, "NCH_PAYMENT_CHAIN_IDENTITY_MODE", "source-bound")
+    result = payment_app.verify_fiber_asset_payment_on_chain(
+        TXID, DESTINATION, 750001, "FIBER_BASE_COIN", exact_amount=True,
+        expected_chain_genesis_hash="f" * 64,
+    )
+    assert result["asset_code"] == "FIBER_BASE_COIN"
+    assert result["asset_amount_atomic"] == 750001
+    assert result["coins_atomic_received"] == 750001
+    assert result["coins_received"] == "0.750001"
+    assert "hours_received" not in result
+
+
+def test_fiber_asset_parser_never_uses_float_or_rounds_base_coin_values():
+    from fiber_payment_assets import get_fiber_asset
+
+    coin = get_fiber_asset("FIBER_BASE_COIN")
+    assert coin.parse_output("1513.000000") == 1_513_000_000
+    assert coin.parse_configured_amount("0.000001") == 1
+    assert coin.format_atomic(1_513_000_000) == "1513.000000"
+    with pytest.raises(ValueError):
+        coin.parse_output(1.5)
+    with pytest.raises(ValueError):
+        coin.parse_output("0.0000001")
+    with pytest.raises(ValueError):
+        coin.parse_output("1e-6")
+
+
+def test_fiber_coin_hours_and_base_coin_are_separate_asset_rails():
+    from fiber_payment_assets import get_fiber_asset
+
+    hours = get_fiber_asset("NCH")
+    base = get_fiber_asset("FIBER_BASE_COIN")
+    assert hours.output_field == "hours" and hours.decimals == 0
+    assert base.output_field == "coins" and base.decimals == 6
+    assert hours.parse_output("120") == 120
+    assert base.parse_output("120.000000") == 120_000_000

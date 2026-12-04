@@ -1,0 +1,250 @@
+{
+  "schemaVersion": 1,
+  "qualification": "NESS_SUITE_M5_3_1_6",
+  "generatedAt": "2026-11-30T16:23:20.478Z",
+  "requestedPlatform": "all",
+  "buildRequested": false,
+  "deviceMatrix": {
+    "status": "BLOCKED",
+    "requiredScenarios": 39,
+    "passedRequiredScenarios": 0,
+    "verifiedEvidenceFiles": 0
+  },
+  "host": {
+    "platform": "linux",
+    "architecture": "x64",
+    "nodeMajor": 22
+  },
+  "releaseInputs": {
+    "canonicalHttpsOriginPresent": false,
+    "productionApplicationIdPresent": false,
+    "originApprovalPresent": false
+  },
+  "summary": {
+    "sourceStatus": "PASS",
+    "buildStatus": "BLOCKED",
+    "runtimeStatus": "BLOCKED",
+    "overallStatus": "BLOCKED"
+  },
+  "checks": [
+    {
+      "id": "shared.native_webrtc_production_lock",
+      "scope": "source",
+      "status": "PASS",
+      "code": "NATIVE_WEBRTC_REMAINS_DISABLED"
+    },
+    {
+      "id": "shared.pushkit_scope",
+      "scope": "source",
+      "status": "PASS",
+      "code": "PUSHKIT_VOICE_ONLY_CONTRACT_PRESENT"
+    },
+    {
+      "id": "shared.generated_config_gitignore",
+      "scope": "source",
+      "status": "PASS",
+      "code": "GENERATED_NATIVE_CONFIG_IGNORED"
+    },
+    {
+      "id": "shared.runtime_evidence_integrity",
+      "scope": "source",
+      "status": "PASS",
+      "code": "RUNTIME_EVIDENCE_FILES_HASHED_AND_PATH_CONFINED"
+    },
+    {
+      "id": "android.source_release_contract",
+      "scope": "source",
+      "status": "PASS",
+      "code": "ANDROID_RELEASE_SOURCE_CONTRACT_PRESENT"
+    },
+    {
+      "id": "android.release.certificate_pin_gate",
+      "scope": "source",
+      "status": "PASS",
+      "code": "APK_AND_AAB_SIGNERS_PINNED_TO_APPROVED_CERTIFICATE"
+    },
+    {
+      "id": "ios.source_release_contract",
+      "scope": "source",
+      "status": "PASS",
+      "code": "IOS_RELEASE_SOURCE_CONTRACT_PRESENT"
+    },
+    {
+      "id": "ios.release.profile_and_device_gate",
+      "scope": "source",
+      "status": "PASS",
+      "code": "XCODE_PROFILE_PATHS_AND_PHYSICAL_IOS_DEVICE_VERIFIED"
+    },
+    {
+      "id": "release.approved_server_origin",
+      "scope": "build",
+      "status": "BLOCKED",
+      "code": "CANONICAL_HTTPS_ORIGIN_REQUIRED"
+    },
+    {
+      "id": "shared.git_index_secret_audit",
+      "scope": "build",
+      "status": "BLOCKED",
+      "code": "GIT_WORKTREE_NOT_INCLUDED_OR_NOT_AVAILABLE",
+      "trackedFilesChecked": 0,
+      "changedPathCount": 0,
+      "historyScanned": false
+    },
+    {
+      "id": "android.toolchain.java",
+      "scope": "build",
+      "status": "PASS",
+      "code": "JAVA_VERSION_SUPPORTED",
+      "major": 21
+    },
+    {
+      "id": "android.toolchain.gradle",
+      "scope": "build",
+      "status": "BLOCKED",
+      "code": "GRADLE_NOT_INSTALLED"
+    },
+    {
+      "id": "android.toolchain.sdk",
+      "scope": "build",
+      "status": "BLOCKED",
+      "code": "ANDROID_SDK_36_OR_BUILD_TOOLS_35_MISSING"
+    },
+    {
+      "id": "android.runtime.android10_device",
+      "scope": "runtime",
+      "status": "BLOCKED",
+      "code": "PHYSICAL_ANDROID_10_NOT_CONNECTED",
+      "connectedDevices": 0,
+      "physicalDevices": 0,
+      "emulators": 0
+    },
+    {
+      "id": "android.release.firebase_client",
+      "scope": "build",
+      "status": "BLOCKED",
+      "code": "FIREBASE_CONFIG_NOT_INSTALLED"
+    },
+    {
+      "id": "android.release.signing",
+      "scope": "build",
+      "status": "BLOCKED",
+      "code": "ANDROID_KEYSTORE_MISSING_OR_NOT_ABSOLUTE"
+    },
+    {
+      "id": "ios.host.macos",
+      "scope": "build",
+      "status": "BLOCKED",
+      "code": "XCODE_REQUIRES_MACOS"
+    },
+    {
+      "id": "ios.toolchain.xcode",
+      "scope": "build",
+      "status": "BLOCKED",
+      "code": "XCODE_NOT_AVAILABLE_ON_THIS_HOST"
+    },
+    {
+      "id": "ios.release.signing",
+      "scope": "build",
+      "status": "BLOCKED",
+      "code": "APPLE_SIGNING_IDENTITY_NOT_VERIFIABLE_ON_THIS_HOST"
+    },
+    {
+      "id": "ios.release.provisioning_profile",
+      "scope": "build",
+      "status": "BLOCKED",
+      "code": "IOS_PROFILE_NOT_VERIFIABLE_ON_THIS_HOST"
+    },
+    {
+      "id": "ios.runtime.physical_device",
+      "scope": "runtime",
+      "status": "BLOCKED",
+      "code": "PHYSICAL_IOS_DEVICE_NOT_VERIFIABLE_ON_THIS_HOST"
+    },
+    {
+      "id": "shared.runtime_evidence_matrix",
+      "scope": "runtime",
+      "status": "BLOCKED",
+      "code": "DEVICE_MATRIX_INCOMPLETE",
+      "requiredScenarios": 39,
+      "passedRequiredScenarios": 0,
+      "findings": [
+        "MATRIX_NOT_SIGNED_OFF",
+        "ANDROID_RELEASE_ARTIFACT_NOT_VERIFIED",
+        "IOS_RELEASE_ARTIFACT_NOT_VERIFIED",
+        "PHYSICAL_ANDROID_10_DEVICE_NOT_QUALIFIED",
+        "ANDROID_13_PLUS_PERMISSION_DEVICE_NOT_QUALIFIED",
+        "PHYSICAL_IOS_15_PLUS_DEVICE_NOT_QUALIFIED",
+        "REQUIRED_SCENARIO_NOT_PASSED:android10.consent.tempmail",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:android10.consent.tempmail",
+        "REQUIRED_SCENARIO_NOT_PASSED:android10.consent.burn",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:android10.consent.burn",
+        "REQUIRED_SCENARIO_NOT_PASSED:android10.consent.pay",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:android10.consent.pay",
+        "REQUIRED_SCENARIO_NOT_PASSED:android10.consent.ssh",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:android10.consent.ssh",
+        "REQUIRED_SCENARIO_NOT_PASSED:android10.consent.storage",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:android10.consent.storage",
+        "REQUIRED_SCENARIO_NOT_PASSED:android10.consent.wormhole",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:android10.consent.wormhole",
+        "REQUIRED_SCENARIO_NOT_PASSED:android10.install_pairing_restart",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:android10.install_pairing_restart",
+        "REQUIRED_SCENARIO_NOT_PASSED:android10.permission_model",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:android10.permission_model",
+        "REQUIRED_SCENARIO_NOT_PASSED:android10.foreground_delivery",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:android10.foreground_delivery",
+        "REQUIRED_SCENARIO_NOT_PASSED:android10.background_delivery",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:android10.background_delivery",
+        "REQUIRED_SCENARIO_NOT_PASSED:android10.process_recovery",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:android10.process_recovery",
+        "REQUIRED_SCENARIO_NOT_PASSED:android10.token_rotation",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:android10.token_rotation",
+        "REQUIRED_SCENARIO_NOT_PASSED:android10.offline_recovery",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:android10.offline_recovery",
+        "REQUIRED_SCENARIO_NOT_PASSED:android10.withdrawal_race",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:android10.withdrawal_race",
+        "REQUIRED_SCENARIO_NOT_PASSED:android10.unpair_revocation",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:android10.unpair_revocation",
+        "REQUIRED_SCENARIO_NOT_PASSED:android10.receipt_semantics",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:android10.receipt_semantics",
+        "REQUIRED_SCENARIO_NOT_PASSED:android10.replay_and_expiry",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:android10.replay_and_expiry",
+        "REQUIRED_SCENARIO_NOT_PASSED:android13.notification_permission_grant",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:android13.notification_permission_grant",
+        "REQUIRED_SCENARIO_NOT_PASSED:android13.notification_permission_denial",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:android13.notification_permission_denial",
+        "REQUIRED_SCENARIO_NOT_PASSED:ios15.consent.tempmail",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:ios15.consent.tempmail",
+        "REQUIRED_SCENARIO_NOT_PASSED:ios15.consent.burn",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:ios15.consent.burn",
+        "REQUIRED_SCENARIO_NOT_PASSED:ios15.consent.pay",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:ios15.consent.pay",
+        "REQUIRED_SCENARIO_NOT_PASSED:ios15.consent.ssh",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:ios15.consent.ssh",
+        "REQUIRED_SCENARIO_NOT_PASSED:ios15.consent.storage",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:ios15.consent.storage",
+        "REQUIRED_SCENARIO_NOT_PASSED:ios15.consent.wormhole",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:ios15.consent.wormhole",
+        "REQUIRED_SCENARIO_NOT_PASSED:ios15.install_pairing_restart",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:ios15.install_pairing_restart",
+        "REQUIRED_SCENARIO_NOT_PASSED:ios15.apns_registration",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:ios15.apns_registration",
+        "REQUIRED_SCENARIO_NOT_PASSED:ios15.foreground_alert",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:ios15.foreground_alert",
+        "REQUIRED_SCENARIO_NOT_PASSED:ios15.background_alert",
+        "REQUIRED_SCENARIO_EVIDENCE_MISSING_OR_UNPINNED:ios15.background_alert"
+      ]
+    },
+    {
+      "id": "android.build.execution",
+      "scope": "build",
+      "status": "INFO",
+      "code": "INSPECTION_ONLY_BUILD_NOT_REQUESTED"
+    },
+    {
+      "id": "ios.build.execution",
+      "scope": "build",
+      "status": "INFO",
+      "code": "INSPECTION_ONLY_BUILD_NOT_REQUESTED"
+    }
+  ]
+}

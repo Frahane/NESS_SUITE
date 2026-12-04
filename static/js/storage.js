@@ -478,11 +478,11 @@
       .then(function (r) { return r.json(); })
       .then(function (data) {
         if (!data || !data.success) {
-          toast((data && data.error) || "Could not create payment intent", "err");
+          toast("We couldn't prepare your payment right now. Please try again shortly.", "err");
           el("pay-modal").style.display = "none";
           return;
         }
-        if (typeof data.pay_address !== "string" || !data.pay_address.trim()) throw new Error("Payment service returned no bound receiving address");
+        if (typeof data.pay_address !== "string" || !data.pay_address.trim()) throw new Error("We couldn't prepare your payment right now. Please try again shortly.");
         pendingIntentId = data.intent_id;
         pendingIntentAmount = data.amount_nch;
         try {
@@ -501,7 +501,7 @@
         el("pay-amount").innerHTML = Number(data.amount_nch).toLocaleString() + " <span>NCH</span>";
       })
       .catch(function () {
-        toast("Could not create payment intent", "err");
+        toast("We couldn't prepare your payment right now. Please try again shortly.", "err");
         el("pay-modal").style.display = "none";
       });
   }
@@ -654,12 +654,12 @@
       .then(function (r) { return r.json(); })
       .then(function (data) {
         if (!data || !data.success) {
-          toast((data && data.error) || "Could not create payment intent", "err");
+          toast("We couldn't prepare your payment right now. Please try again shortly.", "err");
           el("pay-modal").style.display = "none";
           renewToken = null;
           return;
         }
-        if (typeof data.pay_address !== "string" || !data.pay_address.trim()) throw new Error("Payment service returned no bound receiving address");
+        if (typeof data.pay_address !== "string" || !data.pay_address.trim()) throw new Error("We couldn't prepare your payment right now. Please try again shortly.");
         pendingIntentId = data.intent_id;
         pendingIntentAmount = data.amount_nch;
         try {
@@ -679,7 +679,7 @@
         el("pay-amount").innerHTML = Number(data.amount_nch).toLocaleString() + " <span>NCH</span>";
       })
       .catch(function () {
-        toast("Could not create payment intent", "err");
+        toast("We couldn't prepare your payment right now. Please try again shortly.", "err");
         el("pay-modal").style.display = "none";
         renewToken = null;
       });

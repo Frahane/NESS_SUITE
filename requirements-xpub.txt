@@ -1,0 +1,2 @@
+# NESS watch-only BIP32 derivation is implemented with the Python standard library.
+# No bip_utils, coincurve, ecdsa, Rust or native secp256k1 package is required.

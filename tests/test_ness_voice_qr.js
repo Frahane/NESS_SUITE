@@ -24,9 +24,12 @@ assert.equal(result.ok, true, "same-origin NESS invitation links decode");
 assert.equal(result.identityCode, code);
 assert.equal(result.source, "invitation-link");
 
-result = parser.extractIdentityCode("https://evil.example/voip#ness_voice_identity=" + encodeURIComponent(code), origin + "/voip");
-assert.equal(result.ok, false, "foreign QR origins are rejected rather than navigated");
-assert.match(result.message, /does not point to this NESS Voice service/i);
+result = parser.extractIdentityCode("https://tunnel.example.net/voip#ness_voice_identity=" + encodeURIComponent(code), origin + "/voip");
+assert.equal(result.ok, true, "secure cross-origin tunnel invitations decode as inert data");
+assert.equal(result.identityCode, code);
+assert.equal(result.source, "invitation-link");
+// The parser returns only the public identity. The scanner never navigates to
+// or fetches the origin carried by an invitation URL.
 
 result = parser.extractIdentityCode("https://voice.example.test/burn#ness_voice_identity=" + encodeURIComponent(code), origin + "/voip");
 assert.equal(result.ok, false, "a trusted host's non-Voice route is still rejected");

@@ -27,9 +27,11 @@ class VoipQrTabsPaginationContracts(unittest.TestCase):
         self.assertIn('id="copy-identity-invite"', HTML)
         self.assertIn('id="download-identity-qr"', HTML)
         self.assertIn('function buildIdentityInviteUrl()', JS)
-        self.assertIn('errorCorrectionLevel: "H"', JS)
-        self.assertIn('The NESS logo could not be loaded. The branded QR was not published', JS)
-        self.assertIn('context.clearRect(0, 0, canvas.width, canvas.height)', JS)
+        self.assertIn('errorCorrectionLevel: "Q"', JS)
+        self.assertIn('renderIdentityQr(buildPublicIdentityCode())', JS)
+        self.assertIn('portable public identity code', JS)
+        self.assertNotIn('loadIdentityQrLogo', JS)
+        self.assertNotIn('visibleIdentityLogoBounds', JS)
         self.assertIn('let identityQrReady = false;', JS)
         self.assertIn('if (!identityQrReady || !canvas || !canvas.width)', JS)
         self.assertIn('$("download-identity-qr").disabled = !identityQrReady;', JS)
@@ -82,17 +84,15 @@ class VoipQrTabsPaginationContracts(unittest.TestCase):
         self.assertIn('Enter their identity code', HTML)
         self.assertIn('Only identities with a confirmed full fingerprint can be called.', HTML)
 
-    def test_qr_brand_mark_is_cropped_to_visible_alpha_and_preserves_intrinsic_ratio(self):
-        self.assertIn('function visibleIdentityLogoBounds(logo)', JS)
-        self.assertIn('logo.naturalWidth || logo.width', JS)
-        self.assertIn('logo.naturalHeight || logo.height', JS)
-        self.assertIn('const scale = logoMaxSize / Math.max(bounds.sw, bounds.sh)', JS)
-        self.assertIn('bounds.sx, bounds.sy, bounds.sw, bounds.sh', JS)
-        self.assertIn('x + paddingX, y + paddingY, logoWidth, logoHeight', JS)
-        self.assertNotIn('drawImage(logo, x, y, logoSize, logoSize)', JS)
-        self.assertIn('context.quadraticCurveTo', JS)
-        self.assertIn('errorCorrectionLevel: "H"', JS)
-        self.assertIn('ness-mark.png?v=2', JS)
+    def test_identity_qr_has_small_branded_centre_with_q_correction(self):
+        render = JS[JS.index('async function renderIdentityQr'):JS.index('async function copyIdentityInvite')]
+        self.assertIn('const code = String(identityCode || "").trim()', JS)
+        self.assertIn('await window.QRCode.toCanvas(canvas, code', JS)
+        self.assertIn('errorCorrectionLevel: "Q"', render)
+        self.assertIn('ness-suite-mark-96.png', render)
+        self.assertIn('const plate = 40;', render)
+        self.assertIn('ctx.drawImage(mark', render)
+        self.assertNotIn('api.qrserver.com', JS)
 
     def test_contact_book_and_share_dialog_are_visually_scannable_on_mobile(self):
         self.assertIn('class="contacts-add-methods"', HTML)

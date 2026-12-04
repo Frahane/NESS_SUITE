@@ -1,0 +1,171 @@
+{
+  "release": "M5.3.1.23",
+  "title": "NESS SUITE — Voice QR, Call Audio & Social Preview",
+  "date": "2026-12-02",
+  "baseline": "M5.3.1.22",
+  "validation": {
+    "python": {
+      "passed": 557,
+      "skipped": 9,
+      "subtests_passed": 79,
+      "excluded_modules": [
+        "tests/test_burn_download_quota.py"
+      ],
+      "exclusion_reason": "werkzeug.test is unavailable in the audit environment"
+    },
+    "native_node": {
+      "passed": 98,
+      "failed": 0,
+      "skipped": 0,
+      "command": "npm test (from native/)"
+    },
+    "additional_node_scripts": [
+      "tests/test_ness_platform_bridge.js",
+      "tests/test_ness_vault_runtime.js",
+      "tests/test_ness_voice_qr.js",
+      "tests/test_theme_sync.js",
+      "tests/test_voice_identity_parser.js"
+    ],
+    "compileall": "PASS",
+    "javascript_syntax": "PASS",
+    "shell_syntax": "PASS"
+  },
+  "runtime_limits": [
+    "No real two-device call was executed in the audit environment.",
+    "No live Android notification or remote Web Push was received during this audit.",
+    "PWA ringtone playback remains subject to browser audio policy; Android native notification-channel sound is OS-controlled.",
+    "No third-party crawler cache refresh or live Chromium visual certification was performed."
+  ],
+  "files": [
+    {
+      "path": "app.py",
+      "sha256": "a86087398687a0b8a0557ade21a2b3216496b0aa4cc8894f3d1136e065b04e69",
+      "bytes": 134314
+    },
+    {
+      "path": ".env.example",
+      "sha256": "96a5344ffac3dcf7d1b099977808bfec3ba3cac73ca7291014bd18dc053a79bf",
+      "bytes": 14732
+    },
+    {
+      "path": "templates/index.html",
+      "sha256": "6d67f828ecd0432bd0a0e4363cfa327100c5be0714511bf5b066c73d46689beb",
+      "bytes": 8473
+    },
+    {
+      "path": "templates/suite.html",
+      "sha256": "36a4658fc77f840688dd81f19a4e7363ecf4044c7010861358f751b56013ce28",
+      "bytes": 7965
+    },
+    {
+      "path": "templates/voip.html",
+      "sha256": "88f12231b1382774572df3de35ace49e88ab9142d406b03add5499dc1c504aa2",
+      "bytes": 60072
+    },
+    {
+      "path": "templates/invoice.html",
+      "sha256": "7213a1a0490ab7c02dce1b5874637e84f4aceccb8cb8f430f975afc62d5d0a5c",
+      "bytes": 11774
+    },
+    {
+      "path": "static/js/voip.js",
+      "sha256": "820eb63ed9462e13bd7ae50fdd11301a7b46ac26a70f272174eec58c44b43c0e",
+      "bytes": 282277
+    },
+    {
+      "path": "static/js/ness-voice-qr.js",
+      "sha256": "5f563b3fa7e6578970de011d01567b6c9b065f08d733f72161be119145d3673a",
+      "bytes": 2780
+    },
+    {
+      "path": "static/js/app.js",
+      "sha256": "725f5a99a65325ebaa7304ea394c3a63b92a35cc78e4a6e6a676bcbedd03dd3b",
+      "bytes": 38431
+    },
+    {
+      "path": "static/js/invoice.js",
+      "sha256": "93826a323647b395af981ee2326c702d2fa86d5c27bc49ecd2a32bf566a5e4b4",
+      "bytes": 44475
+    },
+    {
+      "path": "static/service-worker.js",
+      "sha256": "fadfa783b52953cf48091ea048524a8dc41015ecdea1d84b93434e93564c048e",
+      "bytes": 6382
+    },
+    {
+      "path": "static/og/og-home.png",
+      "sha256": "6a172cd2cd946a209ce8ee70832e9e369554cb83eefb770ebab470049cd6ba30",
+      "bytes": 61868
+    },
+    {
+      "path": "static/og/og-tempmail.png",
+      "sha256": "b5097419af4207af3ed06a4749cfcb8ee19797c157b8a2caa073a0638a3caa78",
+      "bytes": 66239
+    },
+    {
+      "path": "static/og/og-burn.png",
+      "sha256": "1da66128136e8f2eb3a118b4eecae395a341cb99b17a816c3541e9f9873a62d6",
+      "bytes": 65834
+    },
+    {
+      "path": "static/og/og-invoice.png",
+      "sha256": "20a4e93ba64132928bb53b3e8b2f5782f4c21f4b68ba6b303e668dfeb8cb0a0b",
+      "bytes": 63313
+    },
+    {
+      "path": "static/og/og-coffee.png",
+      "sha256": "42111d1eb6de776019490fbf53fc6d576d58faba7509679eeec8c02b05adeaab",
+      "bytes": 68811
+    },
+    {
+      "path": "static/og/og-fund.png",
+      "sha256": "5991b3f8978cb8878db921889fb3e09e8185b9d4808e9bdb592b7076c3f14a5a",
+      "bytes": 61733
+    },
+    {
+      "path": "static/og/og-other.png",
+      "sha256": "fd94efb646d9fb672c58427a59c7777582d2fabd050167be5df9a348f03df91c",
+      "bytes": 69406
+    },
+    {
+      "path": "static/og/og-tips.png",
+      "sha256": "b56c4eedde5aff68a174787b84cfa77f1eee1f0455e596b88864e7bc843034e7",
+      "bytes": 62540
+    },
+    {
+      "path": "static/og/og-storage.png",
+      "sha256": "e2f32317b082af6afb51907daf75b3ee950577f0cb0628212bb42c5ad7acf6ce",
+      "bytes": 64584
+    },
+    {
+      "path": "static/og/og-wormhole.png",
+      "sha256": "6ca7cbea4157758b5c61b6c9fa6666e3738fbd3da82b6db36a10e2ef4e6d152d",
+      "bytes": 67012
+    },
+    {
+      "path": "static/og/og-suite.png",
+      "sha256": "d0751bfcd289b7861abbef2092a1e546543f22f689c8b3fdc4d332b955011001",
+      "bytes": 68588
+    },
+    {
+      "path": "tests/test_ui_audit_fixes.py",
+      "sha256": "81e98d304352c7a7297e13bad0a16b078b658db75b9b8c84d15e25f9664706a5",
+      "bytes": 8200
+    },
+    {
+      "path": "tests/test_voice_identity_ui.py",
+      "sha256": "011636d45180eabcdacb01d2a3c9d7597281d8ea821ff325815699d3979c8a5a",
+      "bytes": 13410
+    },
+    {
+      "path": "tests/test_voip_qr_scanner.py",
+      "sha256": "8fd3848d2c2308013d78093b997dd0117145f8ec0af50f3a7ad6106cfd4a01cb",
+      "bytes": 4235
+    },
+    {
+      "path": "native/tests/native-shell.test.mjs",
+      "sha256": "533bb9f25412768625b5f81aa3ba9b8796dd06805a74cf8a1d4587c3d71f53d2",
+      "bytes": 21666
+    }
+  ]
+}

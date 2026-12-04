@@ -1,0 +1,161 @@
+{
+  "project": "NESS SUITE",
+  "release": "M5.3.1.13",
+  "release_title": "NESS BURN Recovery UX, xPub Activation Path & Fiber Chain Identity Hardening",
+  "date": "2026-12-01",
+  "baseline": "M5.3.1.12 — Transactional & Runtime Assurance",
+  "release_status": "SOURCE_DELIVERED_LIVE_WALLET_AND_NODE_QUALIFICATION_REQUIRED",
+  "production_authorized": false,
+  "qualification": {
+    "python": {
+      "command": "python -m pytest -q --ignore=tests/test_burn_download_quota.py",
+      "passed": 469,
+      "skipped": 9,
+      "subtests_passed": 79,
+      "multiprocessing_deprecation_warnings": 8,
+      "excluded_module": "tests/test_burn_download_quota.py",
+      "excluded_reason": "The audit container lacks werkzeug.test; the module could not be collected here."
+    },
+    "javascript": {
+      "scripts_executed": 10,
+      "node_test_subtests_passed": 29,
+      "burn_js_syntax": "PASS"
+    },
+    "python_compile": "PASS",
+    "live_flask_routes": "NOT_RUN_IN_AUDIT_CONTAINER_WERKZEUG_MISSING",
+    "real_wallet_xpub_vector_validation": "NOT_RUN_BIP_UTILS_MISSING_IN_AUDIT_CONTAINER",
+    "live_privateNess_node_inspection": "NOT_RUN_REQUIRES_OPERATOR_NODE_URL",
+    "live_nch_settlement": "NOT_RUN"
+  },
+  "important_configuration": [
+    "NCH_XPUB_ENABLED=1",
+    "NCH_ACCOUNT_XPUB=<operator supplies locally>",
+    "NCH_NODE_URL=<operator supplies node origin>",
+    "NCH_CHAIN_GENESIS_HASH=<exact sequence-0 block hash>",
+    "NCH_CHAIN_EXPECTED_COIN_NAME=privateness",
+    "NCH_CHAIN_EXPECTED_TICKER=NESS",
+    "NCH_CHAIN_EXPECTED_HOURS_TICKER=NCH"
+  ],
+  "files_changed": [
+    {
+      "path": ".env.example",
+      "size_bytes": 12781,
+      "sha256": "d9c4b6aee051470b16e414f8c00287b6eff7d823dddb8506e662d4556beb6c7f"
+    },
+    {
+      "path": "README.md",
+      "size_bytes": 35360,
+      "sha256": "3dedf64cbf4bb731a89d5651de605a1a4e9f19bd19493c29283a1043c77291fc"
+    },
+    {
+      "path": "app.py",
+      "size_bytes": 126650,
+      "sha256": "0464e8433dc18a16803f17407950412eb4273421a6fb80efbc99cb337cb8b43e"
+    },
+    {
+      "path": "burn.py",
+      "size_bytes": 67337,
+      "sha256": "337a1424837468e8ec4b0f81706f0f502477c9bd9bcba61a74f584eb6fed65b0"
+    },
+    {
+      "path": "burn_public_api.py",
+      "size_bytes": 149018,
+      "sha256": "32849a97aca9377df305b502374a4cff13d587a0cfbd16e33ed8306bda4b8a60"
+    },
+    {
+      "path": "config.py",
+      "size_bytes": 23312,
+      "sha256": "4531e23b207f0ad601d8b3f7775228eab63e16481355cd83d6d8d57fb1738ce4"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_13_FIBER_XPUB_OPERATIONS_2026-12-01.md",
+      "size_bytes": 6299,
+      "sha256": "afdb514ceb4f6fe1ba36ca57fb56f4784651f7073259ea832e9f64cc1f1b242c"
+    },
+    {
+      "path": "invoice.py",
+      "size_bytes": 28399,
+      "sha256": "aef35f1664f0f911dc93eeadc384b7d61f32693566500df297bd6e46ad248b0d"
+    },
+    {
+      "path": "payment_intents.py",
+      "size_bytes": 6166,
+      "sha256": "09b5bf21beb846f6e3ea1d1298a5174caedcda2eef4f00a17aefdd23064d8919"
+    },
+    {
+      "path": "scripts/inspect_nch_node.py",
+      "size_bytes": 2772,
+      "sha256": "d8ef0776afa39f8c3642e5d33d77dff3618e6a8a93f92bf38b9da44f1d31afff"
+    },
+    {
+      "path": "scripts/production_preflight.py",
+      "size_bytes": 27598,
+      "sha256": "101c323f1b8a2eb890b83d254c94a3233f3bbfbfc0a70ab8dcb36e7f3bb518f9"
+    },
+    {
+      "path": "ssh.py",
+      "size_bytes": 31256,
+      "sha256": "c3025c4cc071261a3248287d96951b9497a3ce6f2231b594890a7481cf08c3e6"
+    },
+    {
+      "path": "static/css/burn.css",
+      "size_bytes": 38480,
+      "sha256": "b7ad7fd3caf3370e822e9b10b2a9c5102e51a6cca05b0504eb0a462a52edc131"
+    },
+    {
+      "path": "static/js/burn.js",
+      "size_bytes": 157333,
+      "sha256": "264f467757749c32aea080827810a4ca25b8560852ffe2c917d623a6c561ff0a"
+    },
+    {
+      "path": "storage.py",
+      "size_bytes": 36573,
+      "sha256": "73719b5d80aff13f120daa99d3599bce031d521125cc487a31c009dc93fbfc7b"
+    },
+    {
+      "path": "templates/burn.html",
+      "size_bytes": 34312,
+      "sha256": "ec8d2e46ab549e80f81419e6864d625035f3efbd7bde16283e3773bbefaee10d"
+    },
+    {
+      "path": "tests/test_nch_node_api.py",
+      "size_bytes": 7984,
+      "sha256": "88985e323ca03f55ca51e9bc5e15e2f3a9d6b8924179b143232527e5bf7a7fe6"
+    },
+    {
+      "path": "tests/test_nch_node_inspector.py",
+      "size_bytes": 2294,
+      "sha256": "b763bf30e59da1d7fc9a38a56c0c74f48d6f4e78dff26306e27a1fdee9a438d2"
+    },
+    {
+      "path": "tests/test_nch_payment_intent_xpub.py",
+      "size_bytes": 13444,
+      "sha256": "e267e5de00c8f343e4a11a82e7371618bd33ec76c5e3a42593152f8830c7c655"
+    },
+    {
+      "path": "tests/test_nch_payment_verification.py",
+      "size_bytes": 12705,
+      "sha256": "b137f01d0a0cb06f40f46726a0880c997e611e8961c14f238cc0d393d13eb4aa"
+    },
+    {
+      "path": "tests/test_production_runtime.py",
+      "size_bytes": 16534,
+      "sha256": "51c49b199f6653d04668c7c41c0780de9d0e7683bb8dcecd11bfad47722f49ac"
+    },
+    {
+      "path": "voip.py",
+      "size_bytes": 181110,
+      "sha256": "dc45bc653afef9953dd2309332ee71211c37c7b21ece9e4175929911aa28d46a"
+    },
+    {
+      "path": "wormhole.py",
+      "size_bytes": 16010,
+      "sha256": "557de155727f7469d94fc27500cddfcbaeaaff04a9d1aae475e95f05fa02180c"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_13_BURN_XPUB_FIBER_CHAIN_HARDENING_2026-12-01.md",
+      "size_bytes": 9193,
+      "sha256": "67295124e555f00d7a107d822e5347d37ca662ba74c94b72c55368146cc02d17"
+    }
+  ]
+}

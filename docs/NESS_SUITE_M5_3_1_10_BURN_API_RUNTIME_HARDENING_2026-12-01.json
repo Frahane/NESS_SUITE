@@ -1,0 +1,80 @@
+{
+  "product": "NESS SUITE",
+  "component": "NESS BURN Developer API",
+  "release": "M5.3.1.10",
+  "release_date": "2026-12-01",
+  "baseline": {
+    "release": "M5.3.1.9",
+    "archive": "NESS_SUITE_M5_3_1_9_BURN_DEVELOPER_PLATFORM_2026-12-01(1).zip",
+    "sha256": "974eedfa265905913a2aec12cff7df3725fd4828c1345dd59daa656730461801"
+  },
+  "status": "SOURCE_HARDENED_STAGING_QUALIFICATION_REQUIRED",
+  "changes": {
+    "rate_limiter": "Atomic SQLite token buckets shared by local WSGI processes on one host",
+    "identity_privacy": "HMAC-SHA256 bucket identifiers; raw client IPs and raw limiter keys are not persisted",
+    "secret": "BURN_API_RATE_LIMIT_PEPPER; at least 32 bytes and distinct from API, sandbox and webhook secrets",
+    "failure_mode": "Fail closed on missing/weak/reused secret or unavailable limiter storage",
+    "authentication": "Service and source-IP throttles are charged before bearer parsing and credential lookup",
+    "webhook_url": "Bare allowlisted HTTPS origins normalize to root path while strict origin checks remain"
+  },
+  "architecture_boundary": {
+    "supported": "Multiple local processes on one host sharing the same writable local SQLite database",
+    "not_supported": "Multi-host/distributed rate limiting or high-throughput distributed coordination",
+    "future_requirement": "Shared atomic Redis or equivalent plus shared transactional database/outbox and failover qualification"
+  },
+  "verification": {
+    "python_pytest": {
+      "passed": 430,
+      "skipped": 9,
+      "subtests_passed": 79,
+      "excluded_module": "tests/test_burn_download_quota.py",
+      "exclusion_reason": "werkzeug.test unavailable in audit runtime"
+    },
+    "focused_burn_tests": {
+      "passed": 48,
+      "skipped": 7
+    },
+    "node_mjs_tests": {
+      "passed": 29,
+      "failed": 0
+    },
+    "standalone_node_scripts": {
+      "count": 5,
+      "result": "PASS"
+    },
+    "python_compile": "PASS",
+    "openapi_contract_parity": "PASS",
+    "concurrency": {
+      "threads": {
+        "allowed": 40,
+        "attempts": 160
+      },
+      "processes": {
+        "allowed": 20,
+        "attempts": 100,
+        "workers": 8
+      }
+    }
+  },
+  "remaining_gates": [
+    "Flask/Werkzeug route integration qualification in the real runtime",
+    "Real NCH settlement lifecycle and duplicate/replay handling in staging",
+    "Real HTTPS webhook receiver, DNS, TLS, retry and delivery persistence qualification",
+    "Backup/restore and operational monitoring drills",
+    "Distributed limiter and shared outbox/database before multi-host deployment"
+  ],
+  "modified_or_added_files": {
+    ".env.example": "225c5e42b34d419e1c9f25b8546920e522769930582404fcad248df1a983d24c",
+    "README.md": "d25b596f2291f421fb0743af92e34455b28308afaa8e722bf8f48fc42ae5644b",
+    "burn_public_api.py": "b5e3f82c24fbb37a0f1a8aba98474585f613b4596108a327f64b85cbf28d0012",
+    "config.py": "430854923c345ce7dc4933fbb6b3952898100b89fd6bdefe5e2a4dd60374735e",
+    "docs/NESS_BURN_DEVELOPER_PLATFORM_M5_3_1_9.md": "000c6ba422df71b1c81ca318b6cee40aa1b2c274b6d5760a488e7ddfc9ceabbf",
+    "scripts/production_preflight.py": "c0a0561dcb91f16c88394b7f2b0a38bce8368f0d280093eeacfb82d1f6ae5d62",
+    "templates/burn.html": "7d96d4392b76babaff610bbabd9ebefa23f3ce074ab60f020d47dafdc1dbb952",
+    "tests/test_burn_api_configuration_ui.py": "6885b006c5d1a4951b31562eef1a58dc1e15b43b17443b7e2328f2d420105995",
+    "tests/test_burn_public_api.py": "8ffbc55033adffbe5bc56dbb04fc6e4f6de718fa0e0d3e47b026d8b231da3b11",
+    "tests/test_burn_public_api_platform_security.py": "2493173b8964e4862b636fa1b81340a47dc58e236e5cd150ede0f4f60ce6b327",
+    "tests/test_production_runtime.py": "0aff6e5b2e2f2c3e3b4709e77909154d230f8f2cd8c443f05fd5bdca6bca203b",
+    "docs/NESS_SUITE_M5_3_1_10_BURN_API_RUNTIME_HARDENING_2026-12-01.md": "707d1845d36c4c4d02b26cd1d15547e5095b8de1c06b81caddb4b60e54b8bc54"
+  }
+}

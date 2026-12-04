@@ -1162,12 +1162,12 @@ function openPay() {
   })
     .done(function (data) {
       if (!data || !data.success) {
-        toast((data && data.error) || "Could not create payment intent", "err");
+        toast("We couldn't prepare your payment right now. Please try again shortly.", "err");
         closePay();
         return;
       }
       if (typeof data.pay_address !== "string" || !data.pay_address.trim()) {
-        toast("The payment service did not return a bound receiving address", "err");
+        toast("We couldn't prepare your payment right now. Please try again shortly.", "err");
         closePay();
         return;
       }
@@ -1190,13 +1190,10 @@ function openPay() {
       $("#pay-amount").html(Number(data.amount_nch).toLocaleString() + " <span>NCH</span>");
     })
     .fail(function (xhr) {
-      var msg = "Could not create payment intent";
-      try {
-        var body = xhr.responseJSON || JSON.parse(xhr.responseText || "{}");
-        if (body && body.error) msg = body.error;
-      } catch (e) {}
-      if (xhr.status === 429) msg = "Too many payment attempts — wait a moment";
-      if (xhr.status === 503) msg = "Service busy — try again shortly";
+      // Customer UI receives a neutral message; operator diagnostics stay in server logs.
+      var msg = xhr && xhr.status === 429
+        ? "Please wait a moment before trying again."
+        : "We couldn't prepare your payment right now. Please try again shortly.";
       toast(msg, "err");
       closePay();
     });
@@ -1781,9 +1778,7 @@ function payAndUpload() {
     }).fail(function (xhr) {
       if (typeof setPayBtnBusy === "function") setPayBtnBusy($btn, false, "Verify & upload");
       else $btn.prop("disabled", false).text("Verify & upload");
-      var msg = "Renew failed";
-      try { msg = (xhr.responseJSON && xhr.responseJSON.error) || msg; } catch (e) {}
-      toast(msg, "err");
+      toast("We couldn't renew your payment right now. Please try again shortly.", "err");
     });
     return;
   }
@@ -3154,6 +3149,534 @@ function openAuthorPreview() {
 $(function () {
   bindPassphraseToggles();
 
+  // Paid NESS Burn Developer API. Secrets deliberately remain in page memory only;
+  // never place license recovery secrets or bearer keys in local/session storage.
+  let burnApiIntent = null;
+  let burnApiLicenseIsActive = false;
+  let burnApiManagementBusy = false;
+  const burnApiWebhooksEnabled = $("#burn-api-card").attr("data-webhooks-enabled") === "1";
+  const burnApiLicenseId = () => String($("#burn-api-license-id").val() || "").trim();
+  const burnApiLicenseSecret = () => String($("#burn-api-license-secret").val() || "").trim();
+  const burnApiUpdateManagementControls = () => {
+    const ready = !!burnApiLicenseId() && !!burnApiLicenseSecret();
+    $("#burn-api-license-id, #burn-api-license-secret").prop("disabled", burnApiManagementBusy);
+    $("#btn-burn-api-status, #btn-burn-api-revoke").prop("disabled", !ready || burnApiManagementBusy);
+    // Key rotation is only offered after the server has confirmed an active license.
+    // Typing a different license resets this trust state and requires a fresh check.
+    $("#btn-burn-api-rotate").prop("disabled", !ready || !burnApiLicenseIsActive || burnApiManagementBusy);
+    $("#btn-burn-api-load-analytics, #btn-burn-api-webhook-refresh").prop("disabled", !ready || burnApiManagementBusy);
+    $("#btn-burn-api-webhook-create").prop("disabled", !ready || !burnApiWebhooksEnabled || burnApiManagementBusy);
+  };
+  const burnApiResetSecretVisibility = (selector, buttonSelector) => {
+    $(selector).attr("type", "password");
+    $(buttonSelector).attr("aria-pressed", "false").text("Show");
+  };
+  const burnApiClearOneTimeCredentials = () => {
+    $("#burn-api-secret-output, #burn-api-key-output").val("");
+    burnApiResetSecretVisibility("#burn-api-secret-output", "#btn-toggle-burn-api-secret-output");
+    burnApiResetSecretVisibility("#burn-api-license-secret", "#btn-toggle-burn-api-license-secret");
+    $("#burn-api-recovery-result, #burn-api-issued-result, #burn-api-key-credential").prop("hidden", true);
+    $("#burn-api-expiry").text("");
+  };
+  const burnApiStatusSummary = (data) => {
+    const usage = data.usage || {};
+    const lines = [
+      "License: " + String(data.license_id || "—"),
+      "Status: " + String(data.status || "unknown").toUpperCase(),
+      "Plan: " + String(data.plan || "month").toUpperCase(),
+      "Expires: " + String(data.expires_at || "—"),
+      "Requests: " + Number(usage.requests || 0).toLocaleString() + " / " + Number(usage.requests_limit || 0).toLocaleString(),
+      "Drops: " + Number(usage.drops_created || 0).toLocaleString() + " / " + Number(usage.drops_limit || 0).toLocaleString(),
+      "Encrypted bytes: " + formatBytes(usage.bytes_uploaded || 0) + " / " + formatBytes(usage.bytes_limit || 0)
+    ];
+    return lines.join("\n");
+  };
+  const burnApiSetStatus = (message, isError) => {
+    $("#burn-api-status-output").text(String(message || "")).prop("hidden", !message)
+      .toggleClass("is-error", !!isError);
+  };
+  const burnApiFriendlyError = (code) => ({
+    api_not_configured: "The developer API key pepper is missing or invalid. Sales remain closed until the operator provisions it.",
+    api_disabled: "Developer API sales are disabled by the operator. Set BURN_API_ENABLED=1 only after the required secrets are provisioned.",
+    api_pricing_not_configured: "Set BURN_API_MONTH_PRICE_NCH to a positive NCH amount in the private server .env.",
+    api_upload_limits_invalid: "The configured per-drop cap, Burn Month plan and HTTP upload limit do not agree.",
+    invalid_license_credentials: "The license ID or recovery secret is invalid.",
+    payment_intent_expired_or_used: "This payment intent expired or was already used. Create a new intent.",
+    transaction_already_used: "This NCH transaction has already been claimed by another purchase.",
+    explorer_unavailable: "The NCH explorer is temporarily unavailable. Your intent remains available until expiry.",
+    rate_limited: "Too many requests. Please retry after the rate-limit window.",
+    subscription_inactive: "The API subscription is not active. Complete payment or renew it.",
+    monthly_quota_exceeded: "A subscription quota has been reached.",
+    key_limit_reached: "The API key limit has been reached. Revoke an unused key first.",
+    treasury_address_missing: "No NCH treasury address is configured. Validate and enable the Account xPub, or configure NCH_PAYMENT_ADDRESS.",
+    treasury_xpub_missing: "NCH xPub mode is enabled but the Account xPub is missing from .env.",
+    treasury_xpub_wallet_id_missing: "The NCH xPub wallet identifier is missing from .env.",
+    treasury_xpub_invalid: "The Account xPub could not derive a receiving address. Run the xPub validator and check bip_utils.",
+    chain_source_unavailable: "The PrivateNess node and public Explorer could not verify the chain. Check the configured endpoints.",
+    chain_identity_conflict: "The configured PrivateNess genesis conflicts with the payment database chain identity.",
+    payment_schema_missing: "The payment database schema is incomplete. Restart the application so migrations can run.",
+    payment_database_busy: "The payment database is temporarily busy. Retry in a moment.",
+    payment_storage_error: "The payment intent could not be stored. Check database permissions and available storage."
+  }[code] || ("Request failed: " + String(code || "unknown_error")));
+  async function burnApiPost(path, payload) {
+    const response = await fetch(path, {
+      method: "POST", credentials: "same-origin", cache: "no-store",
+      headers: { "Content-Type": "application/json", "Accept": "application/json" },
+      body: JSON.stringify(payload || {})
+    });
+    let data;
+    try { data = await response.json(); } catch (_) { data = {}; }
+    if (!response.ok || !data || data.success === false) {
+      const errorCode = data && (data.code || data.error);
+      const errorMessage = data && typeof data.message === "string" && data.message.trim()
+        ? data.message.trim() : burnApiFriendlyError(data && data.error);
+      const error = new Error(errorMessage);
+      error.code = errorCode;
+      error.status = response.status;
+      throw error;
+    }
+    return data;
+  }
+  function burnApiCredentials() {
+    const license_id = burnApiLicenseId();
+    const license_secret = burnApiLicenseSecret();
+    if (!license_id || !license_secret) throw new Error("Enter both the license ID and its recovery secret.");
+    return { license_id, license_secret };
+  }
+  function burnApiBindRevealToggle(buttonSelector, inputSelector) {
+    $(buttonSelector).on("click", function () {
+      const input = document.querySelector(inputSelector);
+      if (!input) return;
+      const reveal = input.type === "password";
+      input.type = reveal ? "text" : "password";
+      $(this).attr("aria-pressed", reveal ? "true" : "false").text(reveal ? "Hide" : "Show");
+    });
+  }
+  burnApiBindRevealToggle("#btn-toggle-burn-api-license-secret", "#burn-api-license-secret");
+  burnApiBindRevealToggle("#btn-toggle-burn-api-secret-output", "#burn-api-secret-output");
+  $("#burn-api-license-id, #burn-api-license-secret").on("input change", function () {
+    burnApiLicenseIsActive = false;
+    burnApiUpdateManagementControls();
+  });
+  burnApiUpdateManagementControls();
+  function burnApiShowIssued(data) {
+    if (data.license_id) $("#burn-api-license-id").val(data.license_id);
+    burnApiLicenseIsActive = data.status === "active";
+    if (data.license_secret) {
+      // Keep the management field masked. The one-time secret is shown only in
+      // the dedicated recovery panel with an explicit copy action.
+      $("#burn-api-license-secret").val(data.license_secret).attr("type", "password");
+      $("#burn-api-secret-output").val(data.license_secret).attr("type", "password");
+      $("#btn-toggle-burn-api-license-secret, #btn-toggle-burn-api-secret-output").attr("aria-pressed", "false").text("Show");
+      $("#burn-api-recovery-result").prop("hidden", false);
+    }
+    if (data.api_key) $("#burn-api-key-output").val(data.api_key);
+    else if (data.keys_preserved) $("#burn-api-key-output").val("");
+    $("#burn-api-key-credential").prop("hidden", !data.api_key);
+    $("#burn-api-issued-heading").text(data.keys_preserved && !data.api_key ? "Subscription renewed" : "Your API key is ready");
+    $("#burn-api-issued-message").text(data.keys_preserved && !data.api_key
+      ? "Your existing API keys remain valid. No new key was issued or exposed during this renewal."
+      : "The bearer key is displayed once. Store it in a server-side secret manager; never embed it in browser code or a mobile application.");
+    $("#burn-api-expiry").text(data.expires_at ? ("API Month expires: " + data.expires_at) : "");
+    $("#burn-api-issued-result").prop("hidden", !(data.api_key || data.keys_preserved));
+    if (data.api_key || data.license_secret || data.keys_preserved) {
+      document.getElementById(data.license_secret ? "burn-api-recovery-result" : "burn-api-issued-result")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+    burnApiUpdateManagementControls();
+  }
+  async function burnApiCopy(selector, label) {
+    const value = String($(selector).val() || $(selector).text() || "").trim();
+    if (!value) { toast("Nothing to copy", "warn"); return; }
+    try {
+      if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error("clipboard_unavailable");
+      await navigator.clipboard.writeText(value);
+      toast(label + " copied", "ok");
+    } catch (_) { toast("Clipboard is unavailable. Select and copy the value manually.", "warn"); }
+  }
+  $("#btn-burn-api-intent").on("click", async function () {
+    const button = $(this);
+    if (button.prop("disabled")) return;
+    const license_id = burnApiLicenseId();
+    const license_secret = burnApiLicenseSecret();
+    if (!!license_id !== !!license_secret) {
+      burnApiSetStatus("For a renewal, provide both license credentials. Leave both empty to create a new license.", true);
+      return;
+    }
+    button.prop("disabled", true);
+    burnApiIntent = null;
+    burnApiLicenseIsActive = false;
+    burnApiClearOneTimeCredentials();
+    $("#burn-api-purchase-panel").prop("hidden", true);
+    $("#burn-api-recovery-ack").prop("hidden", true);
+    $("#burn-api-secret-saved").prop("checked", false);
+    burnApiUpdateManagementControls();
+    burnApiSetStatus("Creating a unique NCH payment intent…", false);
+    try {
+      const data = await burnApiPost("/api/burn/api/intent", license_id ? { license_id, license_secret } : {});
+      burnApiIntent = { intent_id: data.intent_id, license_id: data.license_id };
+      $("#burn-api-license-id").val(data.license_id || "");
+      if (data.license_secret) {
+        // Show a newly issued recovery secret before payment, so the owner can save it.
+        $("#burn-api-license-secret").val(data.license_secret).attr("type", "password");
+        $("#burn-api-secret-output").val(data.license_secret).attr("type", "password");
+        $("#btn-toggle-burn-api-license-secret, #btn-toggle-burn-api-secret-output").attr("aria-pressed", "false").text("Show");
+        $("#burn-api-key-output").val("");
+        $("#burn-api-key-credential, #burn-api-issued-result").prop("hidden", true);
+        $("#burn-api-recovery-result").prop("hidden", false);
+        $("#burn-api-recovery-ack").prop("hidden", false);
+        $("#burn-api-secret-saved").prop("checked", false);
+      } else {
+        $("#burn-api-recovery-ack").prop("hidden", true);
+        $("#burn-api-secret-saved").prop("checked", true);
+      }
+      $("#burn-api-address").text(data.pay_address || "—");
+      $("#burn-api-amount").text(Number(data.amount_nch || 0).toLocaleString() + " NCH");
+      $("#burn-api-payment-expiry").text("Intent expires: " + String(data.expires_at || "") + ". Send at least the displayed amount to this unique address. The intent cannot be extended.");
+      $("#burn-api-purchase-panel").prop("hidden", false);
+      burnApiUpdateManagementControls();
+      $("#burn-api-tx-hash").val("");
+      document.getElementById(data.license_secret ? "burn-api-recovery-result" : "burn-api-purchase-panel")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      burnApiSetStatus(data.license_secret
+        ? "New license created. Save its recovery secret offline before paying; it cannot be displayed again by a later session."
+        : "Renewal intent created. Complete the NCH payment, then submit its transaction hash.", false);
+    } catch (error) {
+      burnApiSetStatus(error.message, true);
+      toast(error.message, "err");
+    } finally { button.prop("disabled", false); }
+  });
+  $("#btn-burn-api-copy-address").on("click", function () { burnApiCopy("#burn-api-address", "Payment address"); });
+  $("#btn-burn-api-verify").on("click", async function () {
+    const button = $(this);
+    if (!$("#burn-api-recovery-ack").prop("hidden") && !$("#burn-api-secret-saved").prop("checked")) {
+      burnApiSetStatus("Save the new license recovery secret securely and confirm before verifying payment.", true);
+      return;
+    }
+    const tx_hash = String($("#burn-api-tx-hash").val() || "").trim();
+    if (!burnApiIntent || !tx_hash) { burnApiSetStatus("Create a payment intent and provide the NCH transaction hash.", true); return; }
+    let credentials;
+    try { credentials = burnApiCredentials(); } catch (error) { burnApiSetStatus(error.message, true); return; }
+    button.prop("disabled", true);
+    burnApiSetStatus("Verifying the NCH transaction on-chain…", false);
+    try {
+      const data = await burnApiPost("/api/burn/api/verify", {
+        ...credentials, intent_id: burnApiIntent.intent_id, tx_hash
+      });
+      burnApiShowIssued(data);
+      // A successful on-chain verification activates or renews the license.
+      // The compact payment response does not include a status field, so derive
+      // the UI capability from its authoritative expiry timestamp.
+      const verifiedExpiry = data.expires_at ? Date.parse(data.expires_at) : NaN;
+      burnApiLicenseIsActive = Number.isFinite(verifiedExpiry) && verifiedExpiry > Date.now();
+      burnApiUpdateManagementControls();
+      burnApiIntent = null;
+      $("#burn-api-recovery-ack").prop("hidden", true);
+      burnApiSetStatus(data.already_verified
+        ? "This payment was already verified. Existing API keys were left unchanged. If the original one-time key response was lost, explicitly rotate keys to issue a replacement."
+        : data.keys_preserved
+          ? "Subscription renewed. Your existing active API keys remain valid; no additional key slot was consumed."
+          : "Payment verified. The new API key is shown once. Save it in a secret manager; the server cannot recover its plaintext.", false);
+      toast(data.already_verified ? "Payment already verified" : data.keys_preserved ? "NESS Burn API Month renewed" : "NESS Burn API Month activated", "ok");
+    } catch (error) {
+      burnApiSetStatus(error.message, true);
+      toast(error.message, "err");
+    } finally { button.prop("disabled", false); }
+  });
+  $("#btn-burn-api-status").on("click", async function () {
+    if (burnApiManagementBusy) return;
+    let credentials;
+    try { credentials = burnApiCredentials(); } catch (error) { burnApiSetStatus(error.message, true); return; }
+    burnApiManagementBusy = true;
+    burnApiUpdateManagementControls();
+    try {
+      const data = await burnApiPost("/api/burn/api/status", credentials);
+      const expiryMs = data.expires_at ? Date.parse(data.expires_at) : NaN;
+      burnApiLicenseIsActive = data.status === "active" && Number.isFinite(expiryMs) && expiryMs > Date.now();
+      burnApiSetStatus(burnApiStatusSummary(data), false);
+      $("#burn-api-expiry").text(data.expires_at ? ("API Month expires: " + data.expires_at) : "");
+      if (!burnApiLicenseIsActive) {
+        burnApiSetStatus(burnApiStatusSummary(data) + "\n\nKey rotation is unavailable until the license is active and unexpired.", false);
+      }
+    } catch (error) {
+      burnApiLicenseIsActive = false;
+      burnApiSetStatus(error.message, true);
+      toast(error.message, "err");
+    } finally {
+      burnApiManagementBusy = false;
+      burnApiUpdateManagementControls();
+    }
+  });
+  $("#btn-burn-api-rotate").on("click", async function () {
+    if (burnApiManagementBusy) return;
+    let credentials;
+    try { credentials = burnApiCredentials(); } catch (error) { burnApiSetStatus(error.message, true); return; }
+    burnApiManagementBusy = true;
+    burnApiUpdateManagementControls();
+    let proceed = false;
+    try {
+      proceed = typeof nessConfirm === "function"
+        ? await nessConfirm({ title: "Rotate all API keys?", message: "Every existing NESS Burn API key for this license will stop working immediately. A new key will be issued.", confirmLabel: "Rotate keys", danger: true })
+        : window.confirm("Rotate all NESS Burn API keys? Existing keys will stop working immediately.");
+    } catch (_) { proceed = false; }
+    if (!proceed) {
+      burnApiManagementBusy = false;
+      burnApiUpdateManagementControls();
+      return;
+    }
+    // A lost response may mean the server has already invalidated the old key.
+    // Remove any previously displayed bearer credential before attempting rotation.
+    $("#burn-api-key-output, #burn-api-secret-output").val("");
+    $("#burn-api-key-credential, #burn-api-issued-result, #burn-api-recovery-result").prop("hidden", true);
+    burnApiUpdateManagementControls();
+    try {
+      const data = await burnApiPost("/api/burn/api/keys", { ...credentials, action: "rotate" });
+      burnApiShowIssued(data);
+      // The rotate endpoint issues a key only after its own transactional
+      // active-subscription check; its compact response omits the license row.
+      burnApiLicenseIsActive = true;
+      burnApiSetStatus("All previous API keys were revoked. Save the newly issued key now.", false);
+      toast("API keys rotated", "ok");
+    } catch (error) {
+      burnApiLicenseIsActive = false;
+      burnApiSetStatus(error.message, true);
+      toast(error.message, "err");
+    } finally {
+      burnApiManagementBusy = false;
+      burnApiUpdateManagementControls();
+    }
+  });
+  $("#btn-burn-api-revoke").on("click", async function () {
+    if (burnApiManagementBusy) return;
+    let credentials;
+    try { credentials = burnApiCredentials(); } catch (error) { burnApiSetStatus(error.message, true); return; }
+    burnApiManagementBusy = true;
+    burnApiUpdateManagementControls();
+    let proceed = false;
+    try {
+      proceed = typeof nessConfirm === "function"
+        ? await nessConfirm({ title: "Revoke the API license?", message: "This permanently disables the license and revokes every key. Existing drops remain governed by their own Burn lifecycle.", confirmLabel: "Revoke license", danger: true })
+        : window.confirm("Permanently revoke this NESS Burn API license and all its keys?");
+    } catch (_) { proceed = false; }
+    if (!proceed) {
+      burnApiManagementBusy = false;
+      burnApiUpdateManagementControls();
+      return;
+    }
+    $("#burn-api-key-output, #burn-api-secret-output").val("");
+    $("#burn-api-key-credential, #burn-api-issued-result, #burn-api-recovery-result").prop("hidden", true);
+    burnApiUpdateManagementControls();
+    try {
+      const data = await burnApiPost("/api/burn/api/keys", { ...credentials, action: "revoke_license" });
+      burnApiIntent = null;
+      burnApiLicenseIsActive = false;
+      $("#burn-api-purchase-panel, #burn-api-recovery-ack").prop("hidden", true);
+      burnApiClearOneTimeCredentials();
+      $("#burn-api-license-id, #burn-api-license-secret").val("");
+      $("#burn-api-license-secret").attr("type", "password");
+      $("#burn-api-tx-hash").val("");
+      $("#burn-api-secret-saved").prop("checked", false);
+      burnApiSetStatus(data.revoked ? "API license revoked. All API keys are now invalid. Sensitive credentials were cleared from this page." : "The API license was already revoked. Sensitive credentials were cleared from this page.", false);
+      toast("API license revoked", "ok");
+    } catch (error) {
+      burnApiSetStatus(error.message, true);
+      toast(error.message, "err");
+    } finally {
+      burnApiManagementBusy = false;
+      burnApiUpdateManagementControls();
+    }
+  });
+  $("#btn-copy-burn-api-key").on("click", function () { burnApiCopy("#burn-api-key-output", "API key"); });
+  $("#btn-copy-burn-api-secret").on("click", function () { burnApiCopy("#burn-api-secret-output", "Recovery secret"); });
+
+  function burnApiManagementStart() {
+    if (burnApiManagementBusy) return false;
+    try { burnApiCredentials(); } catch (error) { burnApiSetStatus(error.message, true); return false; }
+    burnApiManagementBusy = true;
+    burnApiUpdateManagementControls();
+    return true;
+  }
+  function burnApiManagementEnd() {
+    burnApiManagementBusy = false;
+    burnApiUpdateManagementControls();
+  }
+  function burnApiRenderKeyAnalytics(data) {
+    const root = $("#burn-api-key-analytics").empty();
+    const keys = Array.isArray(data.keys) ? data.keys : [];
+    if (!keys.length) {
+      root.append($('<p class="burn-api-empty-state">').text("No API keys have been issued for this license yet."));
+      root.prop("hidden", false);
+      return;
+    }
+    root.append($('<p class="burn-api-period-note">').text("Billing period starts: " + String(data.period_start || "—")));
+    keys.forEach(function (key) {
+      const usage = key.usage || {};
+      const card = $('<article class="burn-api-key-stat">');
+      const head = $('<div class="burn-api-key-stat-head">');
+      head.append($('<strong>').text(String(key.label || "Integration")));
+      head.append($('<span class="burn-api-key-state">').text(key.revoked_at ? "REVOKED" : "ACTIVE"));
+      card.append(head);
+      card.append($('<code class="burn-api-key-id">').text(String(key.key_id || "")));
+      const metrics = $('<div class="burn-api-key-metrics">');
+      metrics.append($('<div>').append($('<strong>').text(Number(usage.requests || 0).toLocaleString())).append($('<span>').text("Requests")));
+      metrics.append($('<div>').append($('<strong>').text(Number(usage.drops_created || 0).toLocaleString())).append($('<span>').text("Drops")));
+      metrics.append($('<div>').append($('<strong>').text(formatBytes(Number(usage.bytes_uploaded || 0)))).append($('<span>').text("Encrypted transfer")));
+      card.append(metrics);
+      card.append($('<p class="burn-api-key-last-used">').text("Last used: " + String(key.last_used_at || "Never")));
+      const daily = Array.isArray(key.daily) ? key.daily : [];
+      if (daily.length) {
+        const max = Math.max(1, ...daily.map(x => Number(x.requests || 0)));
+        const chart = $('<div class="burn-api-mini-chart" role="img" aria-label="Daily requests for this key">');
+        daily.forEach(function (day) {
+          const bar = $('<span>');
+          const count = Number(day.requests || 0);
+          bar.css("--bar-height", Math.max(3, Math.round((count / max) * 100)) + "%");
+          bar.attr("title", String(day.day) + ": " + count + " requests");
+          chart.append(bar);
+        });
+        card.append(chart);
+      }
+      const operations = Array.isArray(key.operations) ? key.operations : [];
+      if (operations.length) {
+        const opText = operations.map(x => String(x.operation) + " · " + Number(x.requests || 0)).join("   |   ");
+        card.append($('<p class="burn-api-key-operations">').text(opText));
+      }
+      card.append($('<div class="burn-api-key-scopes">').text("Scopes: " + (Array.isArray(key.scopes) ? key.scopes.join(", ") : "—")));
+      root.append(card);
+    });
+    root.prop("hidden", false);
+  }
+  $("#btn-burn-api-load-analytics").on("click", async function () {
+    if (!burnApiManagementStart()) return;
+    try {
+      const data = await burnApiPost("/api/burn/api/keys", { ...burnApiCredentials(), action: "list" });
+      burnApiRenderKeyAnalytics(data);
+      burnApiSetStatus("Per-key analytics refreshed.", false);
+    } catch (error) { burnApiSetStatus(error.message, true); }
+    finally { burnApiManagementEnd(); }
+  });
+
+  function burnApiWebhookStatus(message, isError) {
+    $("#burn-api-webhook-status").text(String(message || "")).prop("hidden", !message).toggleClass("is-error", !!isError);
+  }
+  function burnApiRenderWebhooks(data) {
+    const root = $("#burn-api-webhook-list").empty();
+    const items = Array.isArray(data.webhooks) ? data.webhooks : [];
+    if (!items.length) root.append($('<p class="burn-api-empty-state">').text("No webhook endpoints configured."));
+    items.forEach(function (item) {
+      const card = $('<article class="burn-api-webhook-item">');
+      const top = $('<div class="burn-api-webhook-item-head">');
+      top.append($('<strong>').text(String(item.url || "")));
+      top.append($('<span>').text(item.enabled ? "ENABLED" : "DISABLED"));
+      card.append(top);
+      card.append($('<code>').text(String(item.endpoint_id || "")));
+      card.append($('<p>').text("Events: " + (Array.isArray(item.events) ? item.events.join(", ") : "—")));
+      card.append($('<p>').text("Deliveries · pending " + Number(item.pending || 0) + " · delivered " + Number(item.delivered || 0) + " · failed " + Number(item.failed || 0)));
+      const actions = $('<div class="burn-api-webhook-item-actions">');
+      if (item.enabled) {
+        if (burnApiWebhooksEnabled) actions.append($('<button type="button" class="btn btn-ghost btn-sm js-burn-api-webhook-test">').text("Send test"));
+        actions.append($('<button type="button" class="btn btn-danger-ghost btn-sm js-burn-api-webhook-disable">').text("Disable"));
+      }
+      actions.find("button").attr("data-endpoint-id", String(item.endpoint_id || ""));
+      card.append(actions);
+      root.append(card);
+    });
+    root.prop("hidden", false);
+  }
+  async function burnApiLoadWebhooks() {
+    if (!burnApiManagementStart()) return;
+    try {
+      const data = await burnApiPost("/api/burn/api/webhooks", { ...burnApiCredentials(), action: "list" });
+      burnApiRenderWebhooks(data);
+      burnApiWebhookStatus("Webhook endpoints refreshed.", false);
+    } catch (error) { burnApiWebhookStatus(error.message, true); }
+    finally { burnApiManagementEnd(); }
+  }
+  $("#btn-burn-api-webhook-refresh").on("click", burnApiLoadWebhooks);
+  $("#btn-burn-api-webhook-create").on("click", async function () {
+    if (!burnApiManagementStart()) return;
+    const url = String($("#burn-api-webhook-url").val() || "").trim();
+    const events = $("#burn-api-webhook-events input:checked").map(function () { return String(this.value); }).get();
+    if (!/^https:\/\//i.test(url) || !events.length) {
+      burnApiWebhookStatus("Enter an HTTPS URL and select at least one event.", true);
+      burnApiManagementEnd();
+      return;
+    }
+    $("#burn-api-webhook-secret-output").val("");
+    $("#burn-api-webhook-secret-panel").prop("hidden", true);
+    try {
+      const data = await burnApiPost("/api/burn/api/webhooks", { ...burnApiCredentials(), action: "create", url, events });
+      $("#burn-api-webhook-secret-output").val(data.signing_secret || "");
+      $("#burn-api-webhook-secret-panel").prop("hidden", !data.signing_secret);
+      $("#burn-api-webhook-url").val("");
+      burnApiWebhookStatus("Endpoint created. Copy and store the signing secret now; it will not be shown again.", false);
+      const list = await burnApiPost("/api/burn/api/webhooks", { ...burnApiCredentials(), action: "list" });
+      burnApiRenderWebhooks(list);
+    } catch (error) { burnApiWebhookStatus(error.message, true); }
+    finally { burnApiManagementEnd(); }
+  });
+  $("#burn-api-webhook-list").on("click", ".js-burn-api-webhook-test, .js-burn-api-webhook-disable", async function () {
+    if (!burnApiManagementStart()) return;
+    const endpoint_id = String($(this).attr("data-endpoint-id") || "");
+    const action = $(this).hasClass("js-burn-api-webhook-test") ? "test" : "disable";
+    if (!endpoint_id) { burnApiWebhookStatus("Invalid endpoint identifier.", true); burnApiManagementEnd(); return; }
+    if (action === "disable") {
+      let confirmed = false;
+      try { confirmed = typeof nessConfirm === "function" ? await nessConfirm({ title: "Disable webhook?", message: "Pending deliveries will be cancelled and no new events will be queued for this endpoint.", confirmLabel: "Disable", danger: true }) : window.confirm("Disable this webhook endpoint?"); } catch (_) {}
+      if (!confirmed) { burnApiManagementEnd(); return; }
+    }
+    try {
+      const data = await burnApiPost("/api/burn/api/webhooks", { ...burnApiCredentials(), action, endpoint_id });
+      burnApiWebhookStatus(action === "test" ? "A signed test delivery was queued." : "Webhook endpoint disabled.", false);
+      const list = await burnApiPost("/api/burn/api/webhooks", { ...burnApiCredentials(), action: "list" });
+      burnApiRenderWebhooks(list);
+    } catch (error) { burnApiWebhookStatus(error.message, true); }
+    finally { burnApiManagementEnd(); }
+  });
+  $("#btn-copy-burn-api-webhook-secret").on("click", function () { burnApiCopy("#burn-api-webhook-secret-output", "Webhook signing secret"); });
+
+  $("#btn-burn-api-sandbox-session").on("click", async function () {
+    const button = $(this);
+    if (button.prop("disabled")) return;
+    button.prop("disabled", true);
+    $("#burn-api-sandbox-key-output").val("");
+    $("#burn-api-sandbox-key-panel").prop("hidden", true);
+    try {
+      const data = await burnApiPost("/api/v1/burn/sandbox/session", {});
+      $("#burn-api-sandbox-key-output").val(data.api_key || "");
+      $("#burn-api-sandbox-expiry").text("Expires: " + String(data.expires_at || "") + ". Synthetic metadata only; never send this key to production endpoints.");
+      $("#burn-api-sandbox-key-panel").prop("hidden", !data.api_key);
+      $("#burn-api-sandbox-status").text("Sandbox credential created. Copy it now; it cannot be recovered later.").prop("hidden", false).removeClass("is-error");
+    } catch (error) {
+      $("#burn-api-sandbox-status").text(error.message).prop("hidden", false).addClass("is-error");
+    } finally { button.prop("disabled", false); }
+  });
+  $("#btn-copy-burn-api-sandbox-key").on("click", function () { burnApiCopy("#burn-api-sandbox-key-output", "Sandbox API key"); });
+  $("#btn-revoke-burn-api-sandbox-key").on("click", async function () {
+    const button = $(this);
+    const token = String($("#burn-api-sandbox-key-output").val() || "").trim();
+    if (!token || button.prop("disabled")) return;
+    let confirmed = false;
+    try {
+      confirmed = typeof nessConfirm === "function"
+        ? await nessConfirm({ title: "Revoke sandbox key?", message: "This key will stop working immediately and all its synthetic sandbox drops will be invalidated. This does not affect paid API licenses or production Burn drops.", confirmLabel: "Revoke sandbox key", danger: true })
+        : window.confirm("Revoke this sandbox key and invalidate its synthetic drops?");
+    } catch (_) { confirmed = false; }
+    if (!confirmed) return;
+    button.prop("disabled", true);
+    try {
+      const response = await fetch("/api/v1/burn/sandbox/session", {
+        method: "DELETE", credentials: "same-origin", cache: "no-store",
+        headers: { "Authorization": "Bearer " + token, "Accept": "application/json" }
+      });
+      let data;
+      try { data = await response.json(); } catch (_) { data = {}; }
+      if (!response.ok || !data || data.success === false) throw new Error(burnApiFriendlyError(data && data.error));
+      $("#burn-api-sandbox-key-output").val("");
+      $("#burn-api-sandbox-key-panel").prop("hidden", true);
+      $("#burn-api-sandbox-status").text("Sandbox key revoked. Its synthetic drops are no longer available.").prop("hidden", false).removeClass("is-error");
+    } catch (error) {
+      $("#burn-api-sandbox-status").text(error.message).prop("hidden", false).addClass("is-error");
+    } finally { button.prop("disabled", false); }
+  });
 
   // Restore published drop or in-progress draft after reload
   const pathTokBoot = (location.pathname || "").match(/\/burn\/d\/([A-Za-z0-9_\-]+)/);

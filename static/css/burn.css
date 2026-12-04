@@ -626,3 +626,331 @@
   }
   .burn-mine-actions { justify-content: flex-start; }
 }
+
+
+/* NESS Burn Developer API — responsive developer workspace */
+.burn-api-card {
+  margin-top: 1.15rem;
+  padding: clamp(1rem, 3.1vw, 1.8rem);
+  overflow: hidden;
+  border-color: var(--line-hi);
+  background: radial-gradient(ellipse at 92% 0%, var(--accent-dim), transparent 38%), var(--surface);
+}
+.burn-api-card [hidden] { display: none !important; }
+.burn-api-eyebrow { display:flex; align-items:center; gap:.55rem; margin-bottom:1.2rem; color:var(--muted); font:600 .65rem/1.2 "JetBrains Mono",monospace; letter-spacing:.13em; }
+.burn-api-eyebrow-mark { display:grid; place-items:center; width:1.8rem; height:1.8rem; border:1px solid var(--line-hi); border-radius:8px; color:var(--accent); font-size:.72rem; letter-spacing:-.08em; }
+.burn-api-eyebrow-line { width:2rem; height:1px; background:var(--line-hi); }
+.burn-api-hero { display:grid; grid-template-columns:minmax(0,1fr) minmax(185px,245px); align-items:center; gap:1.25rem; }
+.burn-api-title-block h2 { margin:0; color:var(--text-hi); font-size:clamp(1.45rem,4vw,2.05rem); line-height:1.12; letter-spacing:-.045em; font-weight:750; }
+.burn-api-title-block h2 span { color:var(--accent); }
+.burn-api-title-block > p { margin:.65rem 0 0; max-width:58ch; color:var(--muted); font-size:.88rem; line-height:1.65; }
+.burn-api-hero-tags { display:flex; flex-wrap:wrap; gap:.4rem; margin-top:.9rem; }
+.burn-api-hero-tags span { padding:.33rem .55rem; border:1px solid var(--line); border-radius:999px; color:var(--text); background:var(--plan-bg); font-size:.67rem; }
+.burn-api-price-card { display:flex; flex-direction:column; align-items:flex-start; gap:.15rem; min-width:0; padding:1rem 1.05rem; border:1px solid var(--line-hi); border-radius:14px; background:linear-gradient(145deg,var(--accent-dim),var(--plan-bg)); }
+.burn-api-price-label,.burn-api-small-label { color:var(--muted); font:600 .62rem/1.4 "JetBrains Mono",monospace; letter-spacing:.1em; }
+.burn-api-price { display:flex; align-items:baseline; gap:.4rem; color:var(--text-hi); }
+.burn-api-price strong { font-size:clamp(1.7rem,5vw,2.3rem); letter-spacing:-.055em; line-height:1.2; font-weight:750; }
+.burn-api-price span { color:var(--accent); font-size:.85rem; font-weight:700; }
+.burn-api-price-term { color:var(--muted); font-size:.72rem; }
+.burn-api-sale-state { display:inline-flex; align-items:center; gap:.4rem; margin-top:.75rem; color:var(--muted); font-size:.68rem; font-weight:650; }
+.burn-api-sale-state i,.burn-api-availability-indicator { width:.48rem; height:.48rem; flex:0 0 auto; border-radius:50%; background:var(--warn); box-shadow:0 0 0 3px rgba(255,179,0,.14); }
+.burn-api-sale-state.is-open i,.burn-api-availability.is-ready .burn-api-availability-indicator { background:#16b86b; box-shadow:0 0 0 3px rgba(22,184,107,.14); }
+.burn-api-metrics { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:.5rem; margin:1.35rem 0 1.1rem; }
+.burn-api-metric { display:flex; min-width:0; flex-direction:column; gap:.18rem; padding:.7rem .72rem; border:1px solid var(--line); border-radius:10px; background:var(--plan-bg); }
+.burn-api-metric strong { color:var(--text-hi); font-size:1rem; font-weight:750; letter-spacing:-.025em; overflow-wrap:anywhere; }
+.burn-api-metric span { color:var(--muted); font-size:.65rem; line-height:1.35; }
+.burn-api-principles { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.85rem; padding:1.05rem 0; border-top:1px solid var(--line); border-bottom:1px solid var(--line); }
+.burn-api-principles > div { display:flex; align-items:flex-start; gap:.65rem; min-width:0; }
+.burn-api-principle-icon { display:grid; place-items:center; width:1.65rem; height:1.65rem; flex:0 0 auto; border:1px solid var(--line-hi); border-radius:7px; color:var(--accent); font:600 .62rem "JetBrains Mono",monospace; }
+.burn-api-principles strong { display:block; color:var(--text-hi); font-size:.76rem; }
+.burn-api-principles p { margin:.2rem 0 0; color:var(--muted); font-size:.68rem; line-height:1.5; }
+.burn-api-availability { display:flex; align-items:flex-start; gap:.75rem; margin:1rem 0; padding:.85rem .95rem; border:1px solid var(--line-hi); border-radius:11px; background:rgba(255,179,0,.05); }
+.burn-api-availability.is-ready { border-color:var(--line-hi); background:rgba(22,184,107,.05); }
+.burn-api-availability-indicator { margin-top:.38rem; }
+.burn-api-availability-copy { min-width:0; }
+.burn-api-availability-copy > strong { color:var(--text-hi); font-size:.79rem; }
+.burn-api-availability-copy > p { margin:.2rem 0 0; color:var(--muted); font-size:.71rem; line-height:1.5; }
+.burn-api-blocker-list { display:grid; gap:.25rem; margin:.55rem 0; padding-left:1rem; color:var(--text); font-size:.72rem; }
+.burn-api-blocker-list code,.burn-api-env-hint code { color:var(--accent); font:500 .68rem "JetBrains Mono",monospace; overflow-wrap:anywhere; }
+.burn-api-env-hint { padding-top:.45rem; border-top:1px dashed var(--line); }
+.burn-api-workspace { display:grid; grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr); gap:.75rem; margin-top:1rem; }
+.burn-api-panel { min-width:0; padding:1rem; border:1px solid var(--line); border-radius:12px; background:var(--plan-bg); }
+.burn-api-panel-heading > span,.burn-api-result-head > span { color:var(--accent); font:600 .62rem/1.4 "JetBrains Mono",monospace; letter-spacing:.1em; }
+.burn-api-panel-heading h3,.burn-api-result-head h3 { margin:.3rem 0 0; color:var(--text-hi); font-size:1rem; font-weight:700; }
+.burn-api-panel-heading p,.burn-api-result-head p { margin:.28rem 0 .8rem; color:var(--muted); font-size:.71rem; line-height:1.5; }
+.burn-api-fields { display:grid; gap:.65rem; margin:.8rem 0; }
+.burn-api-field { display:grid; gap:.32rem; min-width:0; }
+.burn-api-field label,.burn-api-secret-field label { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:.2rem .5rem; color:var(--text); font-size:.72rem; font-weight:650; }
+.burn-api-field label small,.burn-api-secret-field label span { color:var(--muted); font-size:.65rem; font-weight:450; }
+.burn-api-fields input,.burn-api-field input,.burn-api-result input { width:100%; min-width:0; min-height:42px; box-sizing:border-box; padding:.67rem .75rem; border:1px solid var(--line); border-radius:8px; background:var(--bg-elevated); color:var(--text-hi); font:500 .78rem "Inter",sans-serif; }
+.burn-api-field input:focus,.burn-api-fields input:focus,.burn-api-result input:focus { outline:2px solid var(--line-hi); outline-offset:1px; border-color:var(--line-hi); }
+.burn-api-field input::placeholder,.burn-api-fields input::placeholder { color:var(--muted); opacity:.8; }
+.burn-api-primary { display:flex; width:100%; align-items:center; justify-content:center; gap:.6rem; min-height:46px; margin-top:.65rem; border-color:transparent; background:var(--accent); color:#031006; font-weight:750; }
+.burn-api-primary:hover:not(:disabled) { filter:brightness(1.06); transform:translateY(-1px); }
+.burn-api-primary:disabled { cursor:not-allowed; opacity:.45; filter:saturate(.55); }
+.burn-api-doc-link { display:flex; align-items:center; justify-content:center; gap:.5rem; margin-top:.7rem; padding:.65rem; border:1px solid var(--line); border-radius:8px; color:var(--text); font-size:.74rem; font-weight:650; text-decoration:none; }
+.burn-api-doc-link:hover { border-color:var(--line-hi); background:var(--accent-dim); }
+.burn-api-doc-link span:first-child { color:var(--accent); font-family:"JetBrains Mono",monospace; }
+.burn-api-manage-primary { width:100%; min-height:42px; margin-top:.25rem; }
+.burn-api-manage-primary:disabled,.burn-api-danger-actions button:disabled { cursor:not-allowed; opacity:.38; }
+.burn-api-danger-details { margin-top:.75rem; padding-top:.7rem; border-top:1px solid var(--line); }
+.burn-api-danger-details summary { display:flex; align-items:center; justify-content:space-between; gap:.5rem; color:var(--text); font-size:.72rem; font-weight:650; cursor:pointer; list-style:none; }
+.burn-api-danger-details summary::-webkit-details-marker { display:none; }
+.burn-api-danger-details summary::after { content:"+"; color:var(--muted); font-size:1rem; }
+.burn-api-danger-details[open] summary::after { content:"−"; }
+.burn-api-danger-details summary span { color:var(--muted); font-size:.62rem; font-weight:450; }
+.burn-api-danger-details > p { margin:.55rem 0; color:var(--muted); font-size:.68rem; line-height:1.45; }
+.burn-api-danger-actions { display:grid; grid-template-columns:1fr; gap:.45rem; }
+.burn-api-danger-actions .btn { width:100%; }
+.burn-api-danger-ghost { border-color:var(--danger); color:var(--danger); }
+.burn-api-payment,.burn-api-recovery-result,.burn-api-issued-result { margin-top:1rem; padding:1rem; border:1px solid var(--line-hi); border-radius:12px; background:var(--plan-bg); }
+.burn-api-payment-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(125px,.35fr); gap:.75rem; align-items:stretch; margin:.8rem 0; }
+.burn-api-payment-grid > div { min-width:0; padding:.75rem; border:1px solid var(--line); border-radius:9px; background:var(--bg-elevated); }
+.burn-api-payment .pay-addr-row { display:flex; align-items:center; gap:.5rem; margin-top:.35rem; }
+.burn-api-payment .pay-addr { min-width:0; overflow-wrap:anywhere; color:var(--text-hi); font:500 .72rem/1.5 "JetBrains Mono",monospace; }
+.burn-api-payment-total strong { display:block; margin-top:.45rem; color:var(--accent); font-size:1.15rem; }
+.burn-api-payment-actions { display:grid; gap:.5rem; margin-top:.7rem; }
+.burn-api-payment-actions .audio-fineprint { max-width:none; }
+.burn-api-recovery-ack { display:flex; align-items:flex-start; gap:.6rem; margin:.8rem 0; padding:.8rem; border:1px solid var(--line-hi); border-radius:9px; color:var(--text); font-size:.72rem; line-height:1.5; }
+.burn-api-recovery-ack input { margin-top:.2rem; accent-color:var(--accent); flex:0 0 auto; }
+.burn-api-recovery-result,.burn-api-issued-result { display:grid; gap:.8rem; border-color:var(--line-hi); }
+.burn-api-result-head p { max-width:65ch; }
+.burn-api-secret-field { display:grid; gap:.35rem; min-width:0; }
+.burn-api-copy-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.5rem; align-items:center; }
+.burn-api-copy-row input { font-family:"JetBrains Mono",monospace; font-size:.68rem; }
+.burn-api-copy-row .btn { white-space:nowrap; }
+.burn-api-sensitive-input { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.4rem; align-items:center; }
+.burn-api-sensitive-input input { min-width:0; }
+.burn-api-sensitive-input .btn,.burn-api-sensitive-copy-row .btn { min-width:4.2rem; }
+.burn-api-reveal-toggle { border:1px solid var(--line); background:var(--bg-elevated); color:var(--text); }
+.burn-api-reveal-toggle[aria-pressed="true"] { border-color:var(--line-hi); color:var(--accent); }
+.burn-api-secret-guidance { margin:0; color:var(--muted); font-size:.65rem; line-height:1.5; }
+.burn-api-sensitive-copy-row { grid-template-columns:minmax(0,1fr) auto auto; }
+.burn-api-issued-result .fineprint { color:var(--muted); font-size:.7rem; }
+.burn-api-status { white-space:pre-wrap; overflow-wrap:anywhere; max-height:18rem; overflow:auto; margin-top:.85rem; padding:.8rem; border-radius:9px; background:var(--plan-bg); border:1px solid var(--line); font-size:.72rem; color:var(--muted); }
+.burn-api-status.is-error { color:var(--danger); border-color:var(--danger); }
+.burn-api-card .btn-danger-ghost { border-color:var(--danger); color:var(--danger); background:transparent; }
+.burn-api-card .btn-danger-ghost:hover:not(:disabled) { background:rgba(255,59,92,.08); }
+@media (max-width:760px) {
+  .burn-api-hero { grid-template-columns:minmax(0,1fr) minmax(150px,190px); gap:.8rem; }
+  .burn-api-metrics { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .burn-api-principles { grid-template-columns:1fr; gap:.7rem; }
+  .burn-api-principles p { max-width:60ch; }
+}
+@media (max-width:560px) {
+  .burn-api-hero { grid-template-columns:1fr; }
+  .burn-api-price-card { display:grid; grid-template-columns:1fr auto; align-items:center; column-gap:.5rem; }
+  .burn-api-price-label,.burn-api-price,.burn-api-price-term { grid-column:1; }
+  .burn-api-sale-state { grid-column:2; grid-row:1 / span 3; align-self:center; }
+  .burn-api-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .burn-api-workspace { grid-template-columns:1fr; }
+  .burn-api-payment-grid { grid-template-columns:1fr; }
+  .burn-api-copy-row { grid-template-columns:1fr; }
+  .burn-api-sensitive-copy-row { grid-template-columns:1fr 1fr; }
+  .burn-api-sensitive-copy-row input { grid-column:1 / -1; }
+  .burn-api-copy-row .btn { width:100%; }
+  .burn-api-eyebrow { font-size:.58rem; }
+}
+
+/* M5.3.1.9 Developer platform: analytics, signed webhooks and isolated sandbox. */
+.burn-api-card [hidden] { display:none !important; }
+.burn-api-platform-workspace { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:.75rem; margin-top:.75rem; }
+.burn-api-platform-workspace > .burn-api-panel { min-width:0; }
+.burn-api-sandbox { margin-top:.75rem; }
+.burn-api-key-analytics,.burn-api-webhook-list { display:grid; gap:.65rem; margin-top:.8rem; }
+.burn-api-period-note,.burn-api-inline-status,.burn-api-empty-state { color:var(--muted); font-size:.7rem; line-height:1.5; }
+.burn-api-key-stat,.burn-api-webhook-item { min-width:0; padding:.8rem; border:1px solid var(--line); border-radius:10px; background:var(--bg-elevated); }
+.burn-api-key-stat-head,.burn-api-webhook-item-head { display:flex; align-items:center; justify-content:space-between; gap:.5rem; }
+.burn-api-key-stat-head strong,.burn-api-webhook-item-head strong { min-width:0; color:var(--text-hi); font-size:.76rem; overflow-wrap:anywhere; }
+.burn-api-key-state,.burn-api-webhook-item-head > span { flex:0 0 auto; color:var(--accent); font:600 .58rem/1.4 "JetBrains Mono",monospace; letter-spacing:.07em; }
+.burn-api-key-id,.burn-api-webhook-item > code { display:block; margin-top:.35rem; color:var(--muted); font:500 .62rem/1.5 "JetBrains Mono",monospace; overflow-wrap:anywhere; }
+.burn-api-key-metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.45rem; margin-top:.65rem; }
+.burn-api-key-metrics > div { min-width:0; padding:.5rem; border-radius:7px; background:var(--plan-bg); }
+.burn-api-key-metrics strong { display:block; color:var(--text-hi); font-size:.78rem; overflow-wrap:anywhere; }
+.burn-api-key-metrics span { display:block; margin-top:.15rem; color:var(--muted); font-size:.58rem; }
+.burn-api-key-last-used,.burn-api-key-operations,.burn-api-key-scopes,.burn-api-webhook-item > p { margin:.45rem 0 0; color:var(--muted); font-size:.64rem; line-height:1.5; overflow-wrap:anywhere; }
+.burn-api-mini-chart { display:flex; align-items:end; gap:3px; height:38px; margin-top:.55rem; padding:.25rem .1rem 0; border-bottom:1px solid var(--line); }
+.burn-api-mini-chart span { flex:1 1 0; min-width:2px; height:var(--bar-height,3%); border-radius:3px 3px 0 0; background:var(--accent); opacity:.78; }
+.burn-api-webhook-events { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.45rem .7rem; margin:.75rem 0; padding:.7rem; border:1px solid var(--line); border-radius:9px; }
+.burn-api-webhook-events legend { padding:0 .3rem; color:var(--text); font-size:.68rem; font-weight:650; }
+.burn-api-webhook-events label { display:flex; align-items:flex-start; gap:.4rem; color:var(--muted); font-size:.65rem; line-height:1.4; }
+.burn-api-webhook-events input { margin:.12rem 0 0; accent-color:var(--accent); flex:0 0 auto; }
+.burn-api-webhook-actions,.burn-api-webhook-item-actions,.burn-api-sandbox-toolbar { display:flex; flex-wrap:wrap; gap:.45rem; align-items:center; }
+.burn-api-webhook-actions .btn { flex:1 1 130px; }
+.burn-api-webhook-secret { display:grid; gap:.45rem; margin-top:.75rem; padding:.8rem; border:1px solid var(--line-hi); border-radius:9px; background:var(--plan-bg); }
+.burn-api-webhook-secret > strong { color:var(--text-hi); font-size:.72rem; }
+.burn-api-webhook-secret p { margin:0; color:var(--muted); font-size:.64rem; line-height:1.5; }
+.burn-api-webhook-secret input { width:100%; min-width:0; box-sizing:border-box; }
+.burn-api-webhook-item-actions { margin-top:.6rem; }
+.burn-api-webhook-item-actions .btn { flex:1 1 100px; }
+.burn-api-sandbox-toolbar { justify-content:space-between; }
+.burn-api-sandbox-state { color:var(--muted); font-size:.62rem; }
+.burn-api-feature-state { padding:.55rem .65rem; border-left:3px solid var(--muted); border-radius:4px; background:var(--bg-elevated); }
+.burn-api-feature-state.is-enabled { border-left-color:var(--accent); }
+.burn-api-sandbox-example { margin:.75rem 0 0; padding:.8rem; overflow:auto; border:1px solid var(--line); border-radius:9px; background:var(--bg-elevated); color:var(--muted); font:500 .65rem/1.65 "JetBrains Mono",monospace; white-space:pre; }
+.burn-api-inline-status.is-error { color:var(--danger); }
+@media (max-width:760px) {
+  .burn-api-platform-workspace { grid-template-columns:1fr; }
+}
+@media (max-width:420px) {
+  .burn-api-key-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .burn-api-webhook-events { grid-template-columns:1fr; }
+  .burn-api-sandbox-toolbar { align-items:stretch; flex-direction:column; }
+}
+
+/* M5.3.1.11 — developer platform disclosure hierarchy and low-noise workspace. */
+.burn-api-card {
+  border-color: var(--line);
+  background: radial-gradient(ellipse at 92% 0%, var(--accent-dim), transparent 38%), var(--surface);
+}
+.burn-api-eyebrow { margin-bottom: .85rem; letter-spacing: .1em; }
+.burn-api-eyebrow-mark { width: 1.6rem; height: 1.6rem; border-radius: 6px; }
+.burn-api-eyebrow-line { width: 1.2rem; opacity: .7; }
+.burn-api-hero { gap: 1rem; }
+.burn-api-title-block > p { max-width: 54ch; line-height: 1.55; }
+.burn-api-hero-tags { gap: .3rem .8rem; margin-top: .7rem; }
+.burn-api-hero-tags span { padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--muted); font-size: .68rem; }
+.burn-api-hero-tags span + span::before { content: "·"; margin-right: .8rem; color: var(--accent); }
+.burn-api-price-card { padding: .85rem .95rem; border-color: var(--line); border-radius: 12px; background: var(--plan-bg); }
+.burn-api-price strong { font-size: clamp(1.55rem, 4.5vw, 2rem); }
+.burn-api-sale-state { margin-top: .5rem; }
+
+.burn-api-availability {
+  align-items: flex-start;
+  gap: .65rem;
+  margin: .9rem 0 .7rem;
+  padding: .7rem .8rem;
+  border: 0;
+  border-left: 2px solid var(--warn);
+  border-radius: 0 8px 8px 0;
+  background: var(--plan-bg);
+}
+.burn-api-availability.is-ready { border-left-color: #16b86b; background: var(--plan-bg); }
+.burn-api-availability-indicator { width: .42rem; height: .42rem; margin-top: .33rem; box-shadow: none; }
+.burn-api-sale-state i { box-shadow: none; }
+.burn-api-availability-copy > strong { font-size: .76rem; }
+.burn-api-availability-copy > p { margin-top: .12rem; font-size: .68rem; }
+.burn-api-requirements { margin-top: .45rem; }
+.burn-api-requirements > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  color: var(--text);
+  font-size: .68rem;
+  font-weight: 650;
+  cursor: pointer;
+  list-style: none;
+}
+.burn-api-requirements > summary::-webkit-details-marker { display: none; }
+.burn-api-requirements > summary::after { content: "＋"; color: var(--muted); font-size: .75rem; }
+.burn-api-requirements[open] > summary::after { content: "−"; }
+.burn-api-blocker-list { margin: .45rem 0; font-size: .69rem; }
+.burn-api-env-hint { margin: .45rem 0 0; padding-top: .55rem; font-size: .67rem !important; }
+
+.burn-api-disclosure {
+  display: block;
+  min-width: 0;
+  margin-top: .62rem;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--plan-bg);
+}
+.burn-api-disclosure.burn-api-panel { padding: 0; }
+.burn-api-disclosure-summary {
+  display: flex;
+  min-height: 3.35rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: .8rem;
+  padding: .75rem .9rem;
+  color: var(--text-hi);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  transition: background-color .16s ease;
+}
+.burn-api-disclosure-summary::-webkit-details-marker { display: none; }
+.burn-api-disclosure-summary::marker { content: ""; }
+.burn-api-disclosure-summary::after {
+  content: "";
+  width: .46rem;
+  height: .46rem;
+  flex: 0 0 auto;
+  margin-right: .15rem;
+  border-right: 1.5px solid var(--muted);
+  border-bottom: 1.5px solid var(--muted);
+  transform: rotate(45deg) translateY(-2px);
+  transition: transform .16s ease;
+}
+.burn-api-disclosure[open] > .burn-api-disclosure-summary { background: var(--bg-elevated); }
+.burn-api-disclosure[open] > .burn-api-disclosure-summary::after { transform: rotate(225deg) translate(-1px, -1px); }
+.burn-api-disclosure-summary:hover { background: var(--bg-elevated); }
+.burn-api-disclosure-summary:focus-visible,
+.burn-api-requirements > summary:focus-visible,
+.burn-api-danger-details > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+  border-radius: 8px;
+}
+.burn-api-disclosure-summary > span { display: grid; min-width: 0; gap: .12rem; }
+.burn-api-disclosure-summary h3 {
+  margin: 0;
+  color: var(--text-hi);
+  font-size: .8rem;
+  line-height: 1.35;
+  font-weight: 700;
+  letter-spacing: -.01em;
+}
+.burn-api-disclosure-summary small { color: var(--muted); font-size: .64rem; line-height: 1.4; }
+.burn-api-disclosure-body { min-width: 0; padding: .15rem .9rem .9rem; }
+.burn-api-disclosure-intro { margin: .1rem 0 .7rem; color: var(--muted); font-size: .69rem; line-height: 1.55; }
+.burn-api-plan-details .burn-api-disclosure-body { padding-top: .1rem; }
+.burn-api-plan-details .burn-api-metrics { margin: .65rem 0 .85rem; }
+.burn-api-plan-details .burn-api-principles { padding: .8rem 0 .1rem; border-top: 1px solid var(--line); border-bottom: 0; }
+.burn-api-principles { gap: .7rem; }
+.burn-api-principle-icon { width: 1.35rem; height: 1.35rem; border: 0; border-radius: 4px; background: var(--bg-elevated); font-size: .58rem; }
+.burn-api-principles strong { font-size: .72rem; }
+.burn-api-principles p { font-size: .66rem; }
+
+.burn-api-workspace { display: block; margin-top: .75rem; }
+.burn-api-purchase { padding: .95rem; border-color: var(--line-hi); background: var(--plan-bg); }
+.burn-api-purchase .burn-api-panel-heading > span { color: var(--muted); }
+.burn-api-panel-heading h3 { font-size: .98rem; }
+.burn-api-fields { grid-template-columns: repeat(2, minmax(0,1fr)); gap: .7rem; margin: .7rem 0; }
+.burn-api-primary { min-height: 44px; }
+.burn-api-doc-link { min-height: 40px; padding: .55rem .65rem; }
+.burn-api-management,.burn-api-analytics,.burn-api-webhooks,.burn-api-sandbox { margin-top: .62rem; }
+.burn-api-management .burn-api-disclosure-body,
+.burn-api-analytics .burn-api-disclosure-body,
+.burn-api-webhooks .burn-api-disclosure-body,
+.burn-api-sandbox .burn-api-disclosure-body { padding-top: .15rem; }
+.burn-api-danger-details { margin-top: .8rem; }
+.burn-api-danger-details > summary { min-height: 2.2rem; }
+.burn-api-feature-state { margin: .15rem 0 .65rem !important; padding: .45rem .55rem; font-size: .66rem !important; }
+.burn-api-webhook-events { margin: .65rem 0; padding: .65rem; }
+.burn-api-sandbox-example { margin-top: .65rem; }
+.burn-api-payment,.burn-api-recovery-result,.burn-api-issued-result { border-radius: 11px; }
+.burn-api-card .burn-api-status { margin-bottom: 0; }
+
+@media (max-width: 760px) {
+  .burn-api-hero { grid-template-columns: minmax(0,1fr) minmax(150px,190px); }
+  .burn-api-fields { grid-template-columns: 1fr; }
+  .burn-api-principles { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .burn-api-hero { grid-template-columns: 1fr; }
+  .burn-api-price-card { display: grid; grid-template-columns: 1fr auto; align-items: center; column-gap: .5rem; }
+  .burn-api-price-label,.burn-api-price,.burn-api-price-term { grid-column: 1; }
+  .burn-api-sale-state { grid-column: 2; grid-row: 1 / span 3; align-self: center; }
+  .burn-api-disclosure-summary { min-height: 3.15rem; padding: .7rem .75rem; }
+  .burn-api-disclosure-body { padding-right: .75rem; padding-left: .75rem; }
+  .burn-api-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .burn-api-copy-row { grid-template-columns: minmax(0,1fr); }
+  .burn-api-copy-row .btn { width: 100%; }
+  .burn-api-webhook-events { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .burn-api-disclosure-summary,
+  .burn-api-disclosure-summary::after { transition: none; }
+}

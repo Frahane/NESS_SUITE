@@ -21,6 +21,7 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.IOException;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -46,8 +47,19 @@ final class NativeSuiteNotificationRegistrar {
     private static final int READ_TIMEOUT_MS = 4500;
     private static final long PROMPT_SNOOZE_MS = 7L * 24L * 60L * 60L * 1000L;
     private static final long CONFIG_RECHECK_MS = 10L * 60L * 1000L;
+    private static final String ACK_QUEUE_KEY = "ack_queue_v1";
     static final int REQUEST_POST_NOTIFICATIONS = 7205;
     private static final ExecutorService PREFLIGHT = Executors.newSingleThreadExecutor();
+    private static final ExecutorService ACK_EXECUTOR = Executors.newSingleThreadExecutor();
+    private static final Object ACK_LOCK = new Object();
+
+    private static final class HttpStatusException extends IOException {
+        final int statusCode;
+        HttpStatusException(int statusCode) {
+            super("native_suite_http_" + statusCode);
+            this.statusCode = statusCode;
+        }
+    }
 
     private NativeSuiteNotificationRegistrar() {}
 
@@ -91,6 +103,12 @@ final class NativeSuiteNotificationRegistrar {
 
         JSONArray previous = storedServices(prefs);
         boolean unchanged = sameServices(previous, services);
+        List<String> removedServices = new ArrayList<>();
+        for (int i = 0; i < previous.length(); i++) {
+            String previousService = previous.optString(i, "");
+            if (!services.contains(previousService)) removedServices.add(previousService);
+        }
+        discardPendingAcknowledgements(activity, removedServices);
         boolean registrationActive = prefs.getBoolean("server_registration_active", false) ||
             "registered".equals(prefs.getString("state", ""));
         boolean revocationPending = prefs.getBoolean("revocation_pending", false);
@@ -159,6 +177,7 @@ final class NativeSuiteNotificationRegistrar {
         SharedPreferences.Editor editor = prefs.edit()
             .putBoolean("consented", false)
             .putString("services_json", "[]")
+            .putString(ACK_QUEUE_KEY, "[]")
             .putString("state", active ? "revocation_pending" : "disabled");
         if (deviceId.matches("^nd_[A-Za-z0-9_-]{27}$")) editor.putString("device_id_for_revoke", deviceId);
         editor.putBoolean("revocation_pending", active);
@@ -312,6 +331,7 @@ final class NativeSuiteNotificationRegistrar {
 
     static void onActivityResume(Context context) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        scheduleAcknowledgementFlush(context);
         // Revocation is independent from current consent. A user who disabled alerts
         // must still get retry/recovery for the previous server-side registration.
         if (prefs.getBoolean("revocation_pending", false)) {
@@ -412,10 +432,150 @@ final class NativeSuiteNotificationRegistrar {
                 .putBoolean("revocation_pending", false)
                 .putString("services_json", new JSONArray(services).toString())
                 .putLong("registered_at", System.currentTimeMillis()).apply();
+            scheduleAcknowledgementFlush(context);
             return true;
         } catch (Exception ignored) {
             prefs.edit().putString("state", "error").apply();
             return false;
+        }
+    }
+
+    /** Record an app-level callback only; this is not proof of OS presentation. */
+    static void acknowledge(Context context, String service, String eventId, long expiresAt, String ackType) {
+        long now = System.currentTimeMillis() / 1000L;
+        if (context == null || !Arrays.asList(SERVICES).contains(service) ||
+            eventId == null || !eventId.matches("^[A-Za-z0-9_-]{16,96}$") ||
+            expiresAt <= now || expiresAt > now + SuiteNotificationContract.MAX_TTL_SECONDS ||
+            !("received".equals(ackType) || "opened".equals(ackType))) return;
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        if (!prefs.getBoolean("consented", false) || !isServiceSelected(prefs, service)) return;
+        try {
+            synchronized (ACK_LOCK) {
+                JSONArray queue = readAcknowledgementQueue(prefs);
+                boolean updated = false;
+                for (int i = 0; i < queue.length(); i++) {
+                    JSONObject item = queue.optJSONObject(i);
+                    if (item != null && eventId.equals(item.optString("event_id"))) {
+                        if ("opened".equals(ackType)) item.put("ack_type", "opened");
+                        item.put("service", service);
+                        item.put("expires_at", expiresAt);
+                        updated = true;
+                        break;
+                    }
+                }
+                if (!updated) queue.put(new JSONObject().put("event_id", eventId).put("service", service)
+                    .put("expires_at", expiresAt).put("ack_type", ackType).put("queued_at", System.currentTimeMillis()));
+                while (queue.length() > 64) {
+                    JSONArray bounded = new JSONArray();
+                    for (int i = 1; i < queue.length(); i++) bounded.put(queue.opt(i));
+                    queue = bounded;
+                }
+                if (!prefs.edit().putString(ACK_QUEUE_KEY, queue.toString()).commit()) return;
+            }
+        } catch (org.json.JSONException ignored) {
+            return;
+        }
+        scheduleAcknowledgementFlush(context);
+    }
+
+    private static boolean isServiceSelected(SharedPreferences prefs, String service) {
+        JSONArray selected = storedServices(prefs);
+        for (int i = 0; i < selected.length(); i++) if (service.equals(selected.optString(i))) return true;
+        return false;
+    }
+
+    private static JSONArray readAcknowledgementQueue(SharedPreferences prefs) {
+        try { return new JSONArray(prefs.getString(ACK_QUEUE_KEY, "[]")); }
+        catch (Exception ignored) { return new JSONArray(); }
+    }
+
+    private static void discardPendingAcknowledgements(Context context, List<String> removedServices) {
+        if (removedServices == null || removedServices.isEmpty()) return;
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        synchronized (ACK_LOCK) {
+            JSONArray queue = readAcknowledgementQueue(prefs);
+            JSONArray remaining = new JSONArray();
+            for (int i = 0; i < queue.length(); i++) {
+                JSONObject item = queue.optJSONObject(i);
+                if (item == null || !removedServices.contains(item.optString("service"))) remaining.put(item);
+            }
+            prefs.edit().putString(ACK_QUEUE_KEY, remaining.toString()).commit();
+        }
+    }
+
+    private static void scheduleAcknowledgementFlush(Context context) {
+        if (context == null) return;
+        Context appContext = context.getApplicationContext();
+        ACK_EXECUTOR.execute(() -> flushAcknowledgements(appContext));
+    }
+
+    private static void flushAcknowledgements(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        if (!prefs.getBoolean("consented", false) || !prefs.getBoolean("server_registration_active", false) ||
+            prefs.getBoolean("revocation_pending", false)) return;
+        SharedPreferences pair = context.getSharedPreferences(PAIR_PREFS, Context.MODE_PRIVATE);
+        String walletId = pair.getString("wallet_id", "");
+        String deviceId = pair.getString("device_id", "");
+        if (!walletId.matches("^nv_[A-Za-z0-9_-]{27}$") || !deviceId.matches("^nd_[A-Za-z0-9_-]{27}$")) return;
+        JSONArray currentServices = storedServices(prefs);
+        List<String> selected = new ArrayList<>();
+        for (int i = 0; i < currentServices.length(); i++) selected.add(currentServices.optString(i, ""));
+        JSONArray snapshot;
+        synchronized (ACK_LOCK) { snapshot = readAcknowledgementQueue(prefs); }
+
+        for (int index = 0; index < snapshot.length(); index++) {
+            JSONObject item = snapshot.optJSONObject(index);
+            if (item == null) { removeAcknowledgement(context, "", ""); continue; }
+            String eventId = item.optString("event_id", "");
+            String service = item.optString("service", "");
+            String ackType = item.optString("ack_type", "");
+            long expiresAt = item.optLong("expires_at", 0L);
+            if (!eventId.matches("^[A-Za-z0-9_-]{16,96}$") || !selected.contains(service) ||
+                expiresAt <= System.currentTimeMillis() / 1000L ||
+                !("received".equals(ackType) || "opened".equals(ackType))) {
+                removeAcknowledgement(context, eventId, ackType);
+                continue;
+            }
+            try {
+                String nonce = randomBase64Url(24);
+                long timestamp = System.currentTimeMillis() / 1000L;
+                JSONObject proof = NativeDeviceIdentity.signSuitePushAcknowledgement(
+                    context, walletId, deviceId, eventId, "fcm", ackType, nonce, timestamp);
+                JSONObject response = post(context, "/api/notifications/native/acknowledge",
+                    new JSONObject().put("device_id", deviceId).put("event_id", eventId)
+                        .put("provider", "fcm").put("ack_type", ackType).put("nonce", nonce)
+                        .put("device_timestamp", timestamp).put("device_signature", proof.getString("device_signature")));
+                if (!response.optBoolean("acknowledged", false)) break;
+                removeAcknowledgement(context, eventId, ackType);
+            } catch (HttpStatusException error) {
+                if (error.statusCode >= 400 && error.statusCode < 500 && error.statusCode != 429) {
+                    removeAcknowledgement(context, eventId, ackType);
+                    continue; // A permanent event/identity rejection must not poison the queue.
+                }
+                break; // Transient status: retain this and later entries for retry.
+            } catch (Exception ignored) {
+                break; // Network/transport failure: retain this and later entries for retry.
+            }
+        }
+    }
+
+    private static void removeAcknowledgement(Context context, String eventId, String ackType) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        synchronized (ACK_LOCK) {
+            JSONArray queue = readAcknowledgementQueue(prefs);
+            JSONArray remaining = new JSONArray();
+            for (int i = 0; i < queue.length(); i++) {
+                JSONObject item = queue.optJSONObject(i);
+                if (item == null) continue;
+                String queuedEvent = item.optString("event_id", "");
+                String queuedType = item.optString("ack_type", "");
+                // Compact corrupt/legacy entries as well as the selected request.
+                if (!queuedEvent.matches("^[A-Za-z0-9_-]{16,96}$") ||
+                    !("received".equals(queuedType) || "opened".equals(queuedType)) ||
+                    (eventId != null && eventId.equals(queuedEvent) && ackType.equals(queuedType))) continue;
+                remaining.put(item);
+            }
+            prefs.edit().putString(ACK_QUEUE_KEY, remaining.toString()).commit();
         }
     }
 
@@ -465,7 +625,8 @@ final class NativeSuiteNotificationRegistrar {
         try {
             try (OutputStream output = connection.getOutputStream()) { output.write(bytes); }
             int status = connection.getResponseCode();
-            InputStream source = status >= 200 && status < 300 ? connection.getInputStream() : connection.getErrorStream();
+            if (status < 200 || status >= 300) throw new HttpStatusException(status);
+            InputStream source = connection.getInputStream();
             if (source == null) throw new IllegalStateException("native_suite_empty_response");
             ByteArrayOutputStream buffer = new ByteArrayOutputStream();
             try (InputStream input = source) {

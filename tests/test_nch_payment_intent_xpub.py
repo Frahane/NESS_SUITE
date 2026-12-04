@@ -1,4 +1,6 @@
 import sqlite3
+
+import pytest
 from datetime import datetime, timedelta, timezone
 
 import config
@@ -32,8 +34,10 @@ def _times():
 
 
 def test_xpub_intent_and_allocator_share_same_atomic_transaction(monkeypatch):
+    monkeypatch.setattr(config, "NCH_PAYMENT_CHAIN_IDENTITY_MODE", "strict-genesis")
     db = _db()
     created, expires = _times()
+    monkeypatch.setattr(config, "NCH_CHAIN_GENESIS_HASH", "a" * 64)
     monkeypatch.setattr(config, "NCH_XPUB_ENABLED", True)
     monkeypatch.setattr(config, "NCH_ACCOUNT_XPUB", "configured-public-xpub")
     monkeypatch.setattr(config, "NCH_XPUB_WALLET_ID", "wallet-a")
@@ -66,6 +70,8 @@ def test_xpub_intent_and_allocator_share_same_atomic_transaction(monkeypatch):
     assert row["derivation_branch"] == 0
     assert row["derivation_index"] == 0
     assert row["address_source"] == "xpub"
+    assert row["chain_genesis_hash"] == "a" * 64
+    assert result["chain_genesis_hash"] == "a" * 64
     assert not db.in_transaction
     assert len(calls) == 1
 
@@ -73,6 +79,7 @@ def test_xpub_intent_and_allocator_share_same_atomic_transaction(monkeypatch):
 def test_xpub_enabled_without_account_key_fails_closed_no_legacy_fallback(monkeypatch):
     db = _db()
     created, expires = _times()
+    monkeypatch.setattr(config, "NCH_CHAIN_GENESIS_HASH", "a" * 64)
     monkeypatch.setattr(config, "NCH_XPUB_ENABLED", True)
     monkeypatch.setattr(config, "NCH_ACCOUNT_XPUB", "")
     monkeypatch.setattr(config, "NCH_PAYMENT_ADDRESS", "legacy-static-address")
@@ -92,6 +99,7 @@ def test_xpub_enabled_without_account_key_fails_closed_no_legacy_fallback(monkey
 def test_legacy_mode_is_explicitly_marked_and_keeps_existing_address(monkeypatch):
     db = _db()
     created, expires = _times()
+    monkeypatch.setattr(config, "NCH_CHAIN_GENESIS_HASH", "a" * 64)
     monkeypatch.setattr(config, "NCH_XPUB_ENABLED", False)
     monkeypatch.setattr(config, "NCH_PAYMENT_ADDRESS", "legacy-static-address")
     result = create_payment_intent(
@@ -108,6 +116,7 @@ def test_legacy_mode_is_explicitly_marked_and_keeps_existing_address(monkeypatch
 def test_duplicate_xpub_path_is_rejected_by_database_unique_index(monkeypatch):
     db = _db()
     created, expires = _times()
+    monkeypatch.setattr(config, "NCH_CHAIN_GENESIS_HASH", "a" * 64)
     monkeypatch.setattr(config, "NCH_XPUB_ENABLED", True)
     monkeypatch.setattr(config, "NCH_ACCOUNT_XPUB", "configured-public-xpub")
     monkeypatch.setattr(config, "NCH_XPUB_WALLET_ID", "wallet-a")
@@ -134,6 +143,7 @@ def test_duplicate_xpub_path_is_rejected_by_database_unique_index(monkeypatch):
 def test_invalid_account_xpub_fails_closed_without_legacy_fallback(monkeypatch):
     db = _db()
     created, expires = _times()
+    monkeypatch.setattr(config, "NCH_CHAIN_GENESIS_HASH", "a" * 64)
     monkeypatch.setattr(config, "NCH_XPUB_ENABLED", True)
     monkeypatch.setattr(config, "NCH_ACCOUNT_XPUB", "not-a-valid-extended-public-key")
     monkeypatch.setattr(config, "NCH_XPUB_WALLET_ID", "wallet-a")
@@ -174,6 +184,7 @@ def test_concurrent_intents_are_serialized_by_immediate_transaction(monkeypatch,
     setup.commit()
     setup.close()
 
+    monkeypatch.setattr(config, "NCH_CHAIN_GENESIS_HASH", "a" * 64)
     monkeypatch.setattr(config, "NCH_XPUB_ENABLED", True)
     monkeypatch.setattr(config, "NCH_ACCOUNT_XPUB", "configured-public-xpub")
     monkeypatch.setattr(config, "NCH_XPUB_WALLET_ID", "wallet-concurrent")
@@ -258,6 +269,7 @@ def test_unconfigured_application_defaults_to_fail_closed_xpub_mode():
 def test_explicit_legacy_mode_without_legacy_address_fails_closed(monkeypatch):
     db = _db()
     created, expires = _times()
+    monkeypatch.setattr(config, "NCH_CHAIN_GENESIS_HASH", "a" * 64)
     monkeypatch.setattr(config, "NCH_XPUB_ENABLED", False)
     monkeypatch.setattr(config, "NCH_PAYMENT_ADDRESS", "")
     try:
@@ -271,3 +283,197 @@ def test_explicit_legacy_mode_without_legacy_address_fails_closed(monkeypatch):
         raise AssertionError("legacy mode must require an explicitly configured destination")
     assert db.execute("SELECT COUNT(*) FROM payment_intents").fetchone()[0] == 0
     assert not db.in_transaction
+
+
+def test_fractional_and_boolean_amounts_are_rejected_without_truncation(monkeypatch):
+    db = _db()
+    created, expires = _times()
+    monkeypatch.setattr(config, "NCH_CHAIN_GENESIS_HASH", "a" * 64)
+    monkeypatch.setattr(config, "NCH_XPUB_ENABLED", False)
+    monkeypatch.setattr(config, "NCH_PAYMENT_ADDRESS", "legacy-static-address")
+    for bad in (80.9, 80.0, True, False, "80.9", "-1", ""):
+        try:
+            create_payment_intent(
+                db, intent_id="intent-bad-" + str(type(bad).__name__) + str(bad),
+                product="mail", plan="flash", amount_nch=bad,
+                created_at=created, expires_at=expires,
+            )
+        except PaymentIntentError as exc:
+            assert "positive integer" in str(exc)
+        else:
+            raise AssertionError(f"invalid amount accepted: {bad!r}")
+    assert db.execute("SELECT COUNT(*) FROM payment_intents").fetchone()[0] == 0
+
+
+def test_missing_dotenv_genesis_is_discovered_and_persisted_before_intent(monkeypatch):
+    monkeypatch.setattr(config, "NCH_PAYMENT_CHAIN_IDENTITY_MODE", "strict-genesis")
+    from scripts import inspect_nch_chain
+
+    db = _db()
+    created, expires = _times()
+    monkeypatch.setattr(config, "NCH_CHAIN_GENESIS_HASH", "")
+    monkeypatch.setattr(config, "NCH_XPUB_ENABLED", False)
+    monkeypatch.setattr(config, "NCH_PAYMENT_ADDRESS", "legacy-static-address")
+    calls = []
+    monkeypatch.setattr(inspect_nch_chain, "inspect_configured_chain", lambda: calls.append(True) or {
+        "genesis_hash": "b" * 64,
+        "coin_name": "privateness",
+        "ticker": "NESS",
+        "coin_hours_ticker": "NCH",
+        "source_mode": "public-explorer",
+        "source_url": "https://explorer.example",
+    })
+
+    first = create_payment_intent(
+        db, intent_id="intent-auto-pin-1", product="mail", plan="flash", amount_nch=80,
+        created_at=created, expires_at=expires,
+    )
+    second = create_payment_intent(
+        db, intent_id="intent-auto-pin-2", product="burn", plan="basic", amount_nch=100,
+        created_at=created, expires_at=expires,
+    )
+    assert first["chain_genesis_hash"] == second["chain_genesis_hash"] == "b" * 64
+    assert db.execute("SELECT COUNT(*) FROM payment_intents").fetchone()[0] == 2
+    assert db.execute("SELECT genesis_hash FROM nch_chain_identity WHERE singleton_id=1").fetchone()[0] == "b" * 64
+    assert len(calls) == 1, "chain identity should be discovered once and reused from the durable pin"
+    assert not db.in_transaction
+
+
+def test_explorer_failure_does_not_create_or_allocate_a_payment_intent(monkeypatch):
+    monkeypatch.setattr(config, "NCH_PAYMENT_CHAIN_IDENTITY_MODE", "strict-genesis")
+    from scripts import inspect_nch_chain
+
+    db = _db()
+    created, expires = _times()
+    monkeypatch.setattr(config, "NCH_CHAIN_GENESIS_HASH", "")
+    monkeypatch.setattr(config, "NCH_XPUB_ENABLED", False)
+    monkeypatch.setattr(config, "NCH_PAYMENT_ADDRESS", "legacy-static-address")
+    monkeypatch.setattr(inspect_nch_chain, "inspect_configured_chain", lambda: (_ for _ in ()).throw(RuntimeError("offline")))
+    with pytest.raises(PaymentIntentError, match="public Explorer"):
+        create_payment_intent(
+            db, intent_id="intent-offline", product="mail", plan="flash", amount_nch=80,
+            created_at=created, expires_at=expires,
+        )
+    assert db.execute("SELECT COUNT(*) FROM payment_intents").fetchone()[0] == 0
+    assert db.execute("SELECT COUNT(*) FROM nch_chain_identity").fetchone()[0] == 0
+    assert not db.in_transaction
+
+
+def test_concurrent_first_intents_discover_and_persist_one_immutable_genesis(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "NCH_PAYMENT_CHAIN_IDENTITY_MODE", "strict-genesis")
+    import threading
+    import time
+    from scripts import inspect_nch_chain
+
+    path = tmp_path / "first-chain-discovery.sqlite3"
+    setup = sqlite3.connect(path)
+    setup.execute("""CREATE TABLE payment_intents (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, intent_id TEXT UNIQUE NOT NULL,
+        plan TEXT NOT NULL, amount_nch REAL NOT NULL, pay_address TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending', tx_hash TEXT, mailbox_id INTEGER,
+        created_at TEXT NOT NULL, expires_at TEXT NOT NULL, verified_at TEXT,
+        product TEXT NOT NULL DEFAULT 'mail')""")
+    setup.commit()
+    setup.close()
+    monkeypatch.setattr(config, "NCH_CHAIN_GENESIS_HASH", "")
+    monkeypatch.setattr(config, "NCH_XPUB_ENABLED", False)
+    monkeypatch.setattr(config, "NCH_PAYMENT_ADDRESS", "legacy-static-address")
+    discoveries = []
+    discovery_lock = threading.Lock()
+
+    def inspect():
+        with discovery_lock:
+            discoveries.append(True)
+        time.sleep(0.02)
+        return {
+            "genesis_hash": "c" * 64, "coin_name": "privateness", "ticker": "NESS",
+            "coin_hours_ticker": "NCH", "source_mode": "public-explorer",
+            "source_url": "https://explorer.example",
+        }
+
+    monkeypatch.setattr(inspect_nch_chain, "inspect_configured_chain", inspect)
+    created, expires = _times()
+    results, errors = [], []
+
+    def worker(index):
+        conn = sqlite3.connect(path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=10000")
+        try:
+            results.append(create_payment_intent(
+                conn, intent_id=f"parallel-first-{index}", product="mail", plan="flash",
+                amount_nch=80, created_at=created, expires_at=expires,
+            ))
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            conn.close()
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    assert not errors, errors
+    assert len(results) == 2
+    assert all(item["chain_genesis_hash"] == "c" * 64 for item in results)
+    check = sqlite3.connect(path)
+    assert check.execute("SELECT COUNT(*) FROM nch_chain_identity").fetchone()[0] == 1
+    assert check.execute("SELECT COUNT(*) FROM payment_intents").fetchone()[0] == 2
+    check.close()
+    assert len(discoveries) >= 1
+
+
+def test_legacy_mode_without_payment_address_fails_before_chain_lookup(monkeypatch):
+    db = _db()
+    created, expires = _times()
+    monkeypatch.setattr(config, "NCH_XPUB_ENABLED", False)
+    monkeypatch.setattr(config, "NCH_PAYMENT_ADDRESS", "")
+    calls = []
+    monkeypatch.setattr(payment_intents, "resolve_chain_genesis_hash", lambda conn: calls.append("network"))
+    with pytest.raises(PaymentIntentError) as caught:
+        create_payment_intent(
+            db, intent_id="intent-no-treasury", product="burn_api", plan="month",
+            amount_nch=5000, created_at=created, expires_at=expires,
+        )
+    assert caught.value.code == "treasury_address_missing"
+    assert caught.value.public_message == "We couldn't prepare your payment right now. Please try again shortly."
+    assert calls == []
+    assert db.execute("SELECT COUNT(*) FROM payment_intents").fetchone()[0] == 0
+    assert not db.in_transaction
+
+
+def test_xpub_missing_is_diagnosed_before_chain_lookup(monkeypatch):
+    db = _db()
+    created, expires = _times()
+    monkeypatch.setattr(config, "NCH_XPUB_ENABLED", True)
+    monkeypatch.setattr(config, "NCH_ACCOUNT_XPUB", "")
+    calls = []
+    monkeypatch.setattr(payment_intents, "resolve_chain_genesis_hash", lambda conn: calls.append("network"))
+    with pytest.raises(PaymentIntentError) as caught:
+        create_payment_intent(
+            db, intent_id="intent-no-xpub", product="burn_api", plan="month",
+            amount_nch=5000, created_at=created, expires_at=expires,
+        )
+    assert caught.value.code == "treasury_xpub_missing"
+    assert calls == []
+
+
+def test_source_bound_intent_creation_never_requires_or_discovers_genesis(monkeypatch):
+    from scripts import inspect_nch_chain
+    db = _db()
+    created, expires = _times()
+    monkeypatch.setattr(config, "NCH_PAYMENT_CHAIN_IDENTITY_MODE", "source-bound")
+    monkeypatch.setattr(config, "NCH_CHAIN_GENESIS_HASH", "wrong-or-old-genesis")
+    monkeypatch.setattr(config, "NCH_XPUB_ENABLED", False)
+    monkeypatch.setattr(config, "NCH_PAYMENT_ADDRESS", "legacy-static-address")
+    monkeypatch.setattr(inspect_nch_chain, "inspect_configured_chain", lambda: (_ for _ in ()).throw(AssertionError("source-bound mode must not inspect genesis")))
+    result = create_payment_intent(
+        db, intent_id="source-bound-no-genesis", product="burn_api", plan="month",
+        amount_nch=5000, created_at=created, expires_at=expires,
+    )
+    assert result["chain_genesis_hash"] == ""
+    row = db.execute("SELECT chain_genesis_hash FROM payment_intents WHERE intent_id=?", ("source-bound-no-genesis",)).fetchone()
+    assert row[0] == ""
+    assert db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nch_chain_identity'").fetchone() is None

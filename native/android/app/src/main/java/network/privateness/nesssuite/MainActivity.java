@@ -11,6 +11,7 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.Gravity;
@@ -94,6 +95,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        applyIncomingCallWindowPolicy(getIntent());
         trustedOrigin = Uri.parse(BuildConfig.NESS_SERVER_ORIGIN);
         configureSystemBars();
         createContainer();
@@ -124,7 +126,39 @@ public final class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        applyIncomingCallWindowPolicy(intent);
         if (webView != null) openInitialRoute(intent);
+    }
+
+    private void applyIncomingCallWindowPolicy(Intent intent) {
+        String action = intent == null ? null : intent.getStringExtra("native_action");
+        String callId = intent == null ? null : intent.getStringExtra("call_id");
+        String eventId = intent == null ? null : intent.getStringExtra("event_id");
+        long expiresAt = intent == null ? 0L : intent.getLongExtra("expires_at", 0L);
+        boolean validIncoming = "open".equals(action) &&
+            CALL_ID_PATTERN.matcher(callId == null ? "" : callId).matches() &&
+            EVENT_ID_PATTERN.matcher(eventId == null ? "" : eventId).matches() &&
+            expiresAt > System.currentTimeMillis() / 1000L &&
+            expiresAt <= System.currentTimeMillis() / 1000L + 90L &&
+            NativeCallAlertService.consumeFullScreenWakeIntent(this, intent);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(validIncoming);
+            setTurnScreenOn(validIncoming);
+        } else {
+            Window window = getWindow();
+            if (validIncoming) {
+                window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED |
+                    android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
+            } else {
+                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED |
+                    android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
+            }
+        }
+        if (validIncoming) {
+            getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+            getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
     }
 
     private void openInitialRoute(Intent intent) {
@@ -133,6 +167,14 @@ public final class MainActivity extends Activity {
         if (suiteRoute != null) {
             // Route is an exact local allowlist. Never accept arbitrary notification URLs.
             if (java.util.Arrays.asList("/", "/burn", "/invoice", "/ssh-access", "/storage", "/wormhole").contains(suiteRoute)) {
+                String service = intent.getStringExtra("suite_notification_service");
+                String suiteEventId = intent.getStringExtra("suite_notification_event_id");
+                long suiteExpiresAt = intent.getLongExtra("suite_notification_expires_at", 0L);
+                SuiteNotificationContract.Entry serviceEntry = SuiteNotificationContract.serviceEntry(service);
+                if (serviceEntry != null && suiteRoute.equals(serviceEntry.route) &&
+                    suiteEventId != null && SuiteNotificationContract.EVENT_ID.matcher(suiteEventId).matches()) {
+                    NativeSuiteNotificationRegistrar.acknowledge(this, service, suiteEventId, suiteExpiresAt, "opened");
+                }
                 webView.loadUrl(BuildConfig.NESS_SERVER_ORIGIN + suiteRoute);
                 return;
             }
@@ -428,6 +470,14 @@ public final class MainActivity extends Activity {
                     if (payload.length() != 0) return failureEnvelope(requestId, "invalid_native_payload");
                     result = getCallAlertDiagnostics();
                     break;
+                case "openBackgroundCallSettings":
+                    if (payload.length() != 0) return failureEnvelope(requestId, "invalid_native_payload");
+                    result = openBackgroundCallSettings();
+                    break;
+                case "openCallNotificationSettings":
+                    if (payload.length() != 0) return failureEnvelope(requestId, "invalid_native_payload");
+                    result = openCallNotificationSettings();
+                    break;
                 case "registerCallAlertTransport":
                     if (payload.length() != 0) return failureEnvelope(requestId, "invalid_native_payload");
                     result = registerCallAlertTransport();
@@ -667,14 +717,54 @@ public final class MainActivity extends Activity {
         result.put("platform", "android");
         result.put("notificationPermission", NativeCallAlertService.notificationsEnabled(this));
         result.put("notificationChannelImportance", NativeCallAlertService.channelImportance(this));
+        result.put("notificationChannelSoundEnabled", NativeCallAlertService.channelSoundEnabled(this));
+        result.put("notificationChannelVibrationEnabled", NativeCallAlertService.channelVibrationEnabled(this));
         result.put("fullScreenIntentAllowed", NativeCallAlertService.canUseFullScreenIntent(this));
         result.put("firebaseConfigured", NativePushRegistrar.isFirebaseConfigured(this));
         result.put("pushRegistrationState", NativePushRegistrar.registrationState(this));
         result.put("ringtonePlayerActive", NativeCallAlertService.isPlayerActive());
-        android.media.AudioManager audioManager = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
-        result.put("ringMode", audioManager == null ? "unknown" : audioManager.getRingerMode());
         result.put("paired", getSharedPreferences(PAIR_PREFS, MODE_PRIVATE).contains("device_id"));
+        PowerManager power = (PowerManager) getSystemService(POWER_SERVICE);
+        result.put("batteryOptimizationExempt", Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            power != null && power.isIgnoringBatteryOptimizations(getPackageName()));
+        result.put("powerSaveMode", power != null && power.isPowerSaveMode());
+        result.put("deviceIdleMode", Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && power != null && power.isDeviceIdleMode());
+        android.media.AudioManager audioManager = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+        result.put("ringerMode", audioManager == null ? -1 : audioManager.getRingerMode());
         return result;
+    }
+
+    private JSONObject openBackgroundCallSettings() throws JSONException {
+        try {
+            Intent intent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+            JSONObject result = new JSONObject();
+            result.put("success", true);
+            result.put("settingsOpened", true);
+            return result;
+        } catch (RuntimeException unavailable) {
+            return operationFailure("battery_settings_unavailable");
+        }
+    }
+
+    private JSONObject openCallNotificationSettings() throws JSONException {
+        try {
+            Intent intent;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                intent = new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())
+                    .putExtra(Settings.EXTRA_CHANNEL_ID, NativeCallAlertService.CHANNEL_ID);
+            } else {
+                intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + getPackageName()));
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+            return new JSONObject().put("success", true).put("settingsOpened", true);
+        } catch (RuntimeException unavailable) {
+            return operationFailure("call_notification_settings_unavailable");
+        }
     }
 
     private JSONObject runtimeInfo() throws JSONException {
@@ -706,7 +796,7 @@ public final class MainActivity extends Activity {
         result.put("nativeShell", true);
         result.put("platform", "android");
         result.put("appId", getPackageName());
-        result.put("appVersion", packageInfo.versionName == null ? "0.2.0" : packageInfo.versionName);
+        result.put("appVersion", packageInfo.versionName == null ? "0.2.1" : packageInfo.versionName);
         result.put("capabilities", capabilities);
         return result;
     }

@@ -110,12 +110,12 @@
           btn.classList.remove("busy");
         }
         if (!res.j || !res.j.success) {
-          toast((res.j && res.j.error) || "Could not create payment intent", "err");
+          toast("We couldn't prepare your payment right now. Please try again shortly.", "err");
           if (modal) modal.style.display = "none";
           return;
         }
         if (typeof res.j.pay_address !== "string" || !res.j.pay_address.trim()) {
-          toast("The payment service did not return a bound receiving address", "err");
+          toast("We couldn't prepare your payment right now. Please try again shortly.", "err");
           if (modal) modal.style.display = "none";
           return;
         }
@@ -145,7 +145,7 @@
           btn.disabled = false;
           btn.classList.remove("busy");
         }
-        toast("Network error creating intent", "err");
+        toast("We couldn't prepare your payment right now. Please try again shortly.", "err");
         if (modal) modal.style.display = "none";
       });
   }

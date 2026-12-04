@@ -60,7 +60,7 @@ class UiAuditFixes(unittest.TestCase):
         self.assertIn(".ness-suite-dialog", css)
         self.assertNotIn("createElement('style')", runtime)
         self.assertNotIn("function injectStyles()", runtime)
-        self.assertIn("/static/css/ness-suite-runtime.css?v=2", (ROOT / "templates/voip.html").read_text(encoding="utf-8"))
+        self.assertIn("/static/css/ness-suite-runtime.css?v=3", (ROOT / "templates/voip.html").read_text(encoding="utf-8"))
 
     def test_notification_actions_are_mutually_exclusive_and_update_only_when_dirty(self):
         runtime = (ROOT / "static/js/ness-suite-runtime.js").read_text(encoding="utf-8")
@@ -107,6 +107,12 @@ class UiAuditFixes(unittest.TestCase):
         self.assertIn('async function cancelPendingCall()', js)
         self.assertIn('/api/voip/calls/${encodeURIComponent(call.id)}/cancel', js)
         self.assertIn('$("call-cancel-pending").addEventListener("click", cancelPendingCall)', js)
+        self.assertIn('timeoutMs: 6500', js)
+        self.assertIn('callCancelInFlight.delete(String(call.id));', js)
+        self.assertIn('statusPollInFlightCallId === callId', js)
+        self.assertIn('newerCancelIsActive', js)
+        self.assertIn('button.removeAttribute("aria-busy")', js)
+        self.assertIn('cancelButton.disabled = false;', js)
 
     def test_template_ids_are_unique_and_wormhole_access_labels_both_update(self):
         for template in (ROOT / "templates").glob("*.html"):
@@ -125,12 +131,12 @@ class UiAuditFixes(unittest.TestCase):
         for template in (ROOT / "templates").glob("*.html"):
             text = template.read_text(encoding="utf-8")
             self.assertIn("/static/css/suite-nav.css?v=8", text, template.name)
-            self.assertIn("/static/css/ness-suite-runtime.css?v=2", text, template.name)
+            self.assertIn("/static/css/ness-suite-runtime.css?v=3", text, template.name)
             self.assertIn("/static/js/suite-nav.js?v=9", text, template.name)
-            self.assertIn("/static/js/ness-suite-runtime.js?v=12", text, template.name)
+            self.assertIn("/static/js/ness-suite-runtime.js?v=22", text, template.name)
         voip = (ROOT / "templates/voip.html").read_text(encoding="utf-8")
-        self.assertIn("/static/css/voip.css?v=27", voip)
-        self.assertIn("/static/js/voip.js?v=44", voip)
+        self.assertIn("/static/css/voip.css?v=32", voip)
+        self.assertIn("/static/js/voip.js?v=61", voip)
         for name in ("wormhole.html", "wormhole_dpo.html", "wormhole_offline.html"):
             html = (ROOT / "templates" / name).read_text(encoding="utf-8")
             self.assertIn("/static/js/wormhole-pay.js?v=2", html, name)

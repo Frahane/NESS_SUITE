@@ -81,6 +81,8 @@
       case "requestCallAlertPermissions":
       case "registerCallAlertTransport":
       case "getCallAlertDiagnostics":
+      case "openBackgroundCallSettings":
+      case "openCallNotificationSettings":
       case "getCallMediaDiagnostics":
         return hasExactKeys(payload, []);
       case "prepareCallMediaSession":
@@ -229,6 +231,8 @@
     startIncomingCallAlert: (payload) => invoke("startIncomingCallAlert", payload),
     stopIncomingCallAlert: (payload) => invoke("stopIncomingCallAlert", payload),
     getCallAlertDiagnostics: () => invoke("getCallAlertDiagnostics", {}),
+    openBackgroundCallSettings: () => invoke("openBackgroundCallSettings", {}),
+    openCallNotificationSettings: () => invoke("openCallNotificationSettings", {}),
     prepareCallMediaSession: (payload) => invoke("prepareCallMediaSession", payload),
     startCallMediaSession: (payload) => invoke("startCallMediaSession", payload),
     renewCallMediaSession: (payload) => invoke("renewCallMediaSession", payload),

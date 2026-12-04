@@ -49,6 +49,7 @@ html:not([data-theme="light"]) { color-scheme: dark; }
 [data-ness-install-control][hidden], .suite-drawer .ness-suite-tools button[hidden] { display: none !important; }
 
 /* Device Control Center — independent of product CSS tokens and DOM ancestry. */
+body.ness-suite-panel-open { overflow: hidden; }
 .ness-suite-panel {
   --nss-bg: #0d1720;
   --nss-panel: #12212b;
@@ -66,35 +67,58 @@ html:not([data-theme="light"]) { color-scheme: dark; }
   z-index: 100000;
   inset: 0;
   display: none;
-  align-items: center;
-  justify-content: center;
-  padding: max(14px, env(safe-area-inset-top)) 14px max(14px, env(safe-area-inset-bottom));
-  overflow-y: auto;
+  place-items: center;
+  padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+  overflow: hidden;
   background: rgba(2,8,12,.72);
   -webkit-backdrop-filter: blur(10px);
   backdrop-filter: blur(10px);
 }
-.ness-suite-panel.open { display: flex; animation: ness-suite-fade-in .16s ease both; }
+.ness-suite-panel.open { display: grid; animation: ness-suite-fade-in .16s ease both; }
 .ness-suite-dialog {
   position: relative;
+  display: flex;
+  flex-direction: column;
   width: min(560px, 100%);
-  max-height: min(88dvh, 820px);
-  overflow: auto;
-  overscroll-behavior: contain;
+  max-height: calc(100vh - max(16px, env(safe-area-inset-top)) - max(16px, env(safe-area-inset-bottom)));
+  min-height: 0;
+  overflow: hidden;
   background: var(--nss-panel);
   color: var(--nss-text);
   border: 1px solid var(--nss-line);
   border-radius: 20px;
-  padding: 23px;
   box-shadow: 0 28px 90px rgba(0,0,0,.42);
   font: 400 14px/1.55 Inter, system-ui, sans-serif;
 }
-.ness-suite-dialog-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; margin: 0 0 10px; }
+@supports (height: 100dvh) {
+  .ness-suite-dialog { max-height: calc(100dvh - max(16px, env(safe-area-inset-top)) - max(16px, env(safe-area-inset-bottom))); }
+}
+.ness-suite-dialog-head {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 17px 20px;
+  border-bottom: 1px solid var(--nss-line);
+  background: var(--nss-panel);
+}
+.ness-suite-dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 16px 20px max(20px, env(safe-area-inset-bottom));
+}
 .ness-suite-dialog-kicker { margin: 0 0 5px !important; color: var(--nss-accent) !important; font: 800 .62rem/1.2 Inter,system-ui,sans-serif !important; letter-spacing: .16em; text-transform: uppercase; }
 .ness-suite-dialog h2 { margin: 0; color: var(--nss-heading); font: 750 1.25rem/1.2 Inter,system-ui,sans-serif; letter-spacing: -.035em; }
 .ness-suite-dialog h3 { margin: 0; color: var(--nss-heading); font: 750 .92rem/1.3 Inter,system-ui,sans-serif; }
 .ness-suite-dialog p { margin: 10px 0 0; color: var(--nss-muted); font: 400 .78rem/1.6 Inter,system-ui,sans-serif; }
-.ness-suite-dialog-close { flex: 0 0 38px; width: 38px; height: 38px; display: grid; place-items: center; border: 1px solid var(--nss-line); border-radius: 11px; background: transparent; color: var(--nss-heading); font-size: 1.35rem; line-height: 1; cursor: pointer; }
+.ness-suite-dialog-close { position: relative; flex: 0 0 44px; width: 44px; height: 44px; display: grid; place-items: center; border: 1px solid var(--nss-line); border-radius: 11px; background: transparent; color: var(--nss-heading); font-size: 1.35rem; line-height: 1; cursor: pointer; }
 .ness-suite-dialog-close:hover { border-color: var(--nss-line-strong); background: var(--nss-soft-hover); }
 .ness-suite-checks { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; margin-top: 17px; }
 .ness-suite-check { display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 10px 12px; border: 1px solid var(--nss-line); border-radius: 12px; background: var(--nss-soft); color: var(--nss-heading); font: 650 .76rem/1.3 Inter,system-ui,sans-serif; cursor: pointer; transition: border-color .16s ease, background .16s ease; }
@@ -161,7 +185,9 @@ html[data-theme="light"] .poisoner-guide-modal .poisoner-actions a, html[data-th
 
 @keyframes ness-suite-fade-in { from { opacity: 0; } to { opacity: 1; } }
 @media (max-width: 520px) {
-  .ness-suite-dialog { padding: 19px 16px; border-radius: 17px; }
+  .ness-suite-dialog { width: 100%; border-radius: 15px; }
+  .ness-suite-dialog-head { padding: 12px 14px; }
+  .ness-suite-dialog-body { padding: 12px 14px max(16px, env(safe-area-inset-bottom)); }
   .ness-suite-checks { grid-template-columns: 1fr; }
   .ness-suite-actions { display: grid; grid-template-columns: 1fr; }
   .ness-suite-actions button { width: 100%; }

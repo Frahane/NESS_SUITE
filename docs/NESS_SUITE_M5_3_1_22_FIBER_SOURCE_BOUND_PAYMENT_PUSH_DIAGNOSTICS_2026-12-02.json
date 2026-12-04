@@ -1,0 +1,157 @@
+{
+  "baseline": "M5.3.1.21_EXTERNAL_PROJECT_PRIVATE_SECRETS",
+  "changed_files": [
+    {
+      "path": ".env.example",
+      "sha256": "91d4fc7829ce79a20f66a5a534b4736a73f1684f2fce93068aa0461e26508624",
+      "size": 14677
+    },
+    {
+      "path": "README.md",
+      "sha256": "c139edf47725b00be3b29d03ffdd29cae8a911ab9bd74352b053edffb1e27392",
+      "size": 40246
+    },
+    {
+      "path": "app.py",
+      "sha256": "7e585d6062b45ad56d2f5b7c58eb60ca26d18ac4d291a4ff2847c2f96386144e",
+      "size": 131446
+    },
+    {
+      "path": "config.py",
+      "sha256": "9d6b4171663106d6d12d5976c8c80ba0fdcc59f26e81429c080771851abf4078",
+      "size": 24612
+    },
+    {
+      "path": "docs/FIBER_PAYMENT_ASSETS.md",
+      "sha256": "1f1adc8ba6928261a3ca2a90e2dcff2a0905fc56c42e728467e274b319d8f46a",
+      "size": 1833
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_22_FIBER_SOURCE_BOUND_PAYMENT_PUSH_DIAGNOSTICS_2026-12-02.md",
+      "sha256": "189cec6603a17485698f461a92b835130bfa5cadcf2d536a915515311c63d0e7",
+      "size": 9650
+    },
+    {
+      "path": "docs/PAYMENTS.md",
+      "sha256": "2e693a7cd01b7877617c88f5f5ab64d1d1aceb077e21a37c5648d53cb8ecd69c",
+      "size": 22126
+    },
+    {
+      "path": "fiber_payment_assets.py",
+      "sha256": "61ab3aa5f2d7277e18cd2089c843a96d01aaf350aee7620dc8941f73d34dadbe",
+      "size": 3101
+    },
+    {
+      "path": "payment_intents.py",
+      "sha256": "821a31aad6dc5208b722f663a386d62d97368cea509aeaf177c2057997667cb4",
+      "size": 18272
+    },
+    {
+      "path": "scripts/backup_database.py",
+      "sha256": "0feee41e587e5d78269a831a06d1731f08677d9481d627d4f58d693bfcc4764c",
+      "size": 26964
+    },
+    {
+      "path": "scripts/diagnose_payments.py",
+      "sha256": "49766222608de68108ec83382e72677d38dfd27fba2b1e7b7d9ea3af416dddc7",
+      "size": 7698
+    },
+    {
+      "path": "scripts/diagnose_webpush.py",
+      "sha256": "304d0734977eae69feb24e3897303e73c4d83a0372467ef97e9f48b6551be447",
+      "size": 5365
+    },
+    {
+      "path": "scripts/production_preflight.py",
+      "sha256": "3c93c70b4abdf56767a9048f00cb948907dbaa5874e41be219124eefd71b5891",
+      "size": 30009
+    },
+    {
+      "path": "scripts/setup_webpush.py",
+      "sha256": "4f5b37642af46b0b66221afe2387ca8faa24d6a881e7855ec835d7aeefcf2dc5",
+      "size": 16043
+    },
+    {
+      "path": "static/js/ness-suite-runtime.js",
+      "sha256": "af087983be31a058fbd6d307d2d90c0fc1a49501f1958fcec7ca5b0db4a51d39",
+      "size": 46562
+    },
+    {
+      "path": "static/js/voip.js",
+      "sha256": "e2211a4fd6b4c83b6a81e2033481ee3ac380432b5ff864ee6efa7b052a0133ef",
+      "size": 279114
+    },
+    {
+      "path": "tests/test_backup_database.py",
+      "sha256": "365ade07008f6f33439db2af6ba250cc9bd374ad227f02282df54ff801cc25a0",
+      "size": 12912
+    },
+    {
+      "path": "tests/test_nch_node_api.py",
+      "sha256": "cf4259be17b7bdca3f92dfb290abaef6878ef0263c58020bb2b70e9ef9bb88c0",
+      "size": 11685
+    },
+    {
+      "path": "tests/test_nch_payment_intent_xpub.py",
+      "sha256": "9aab8e0963b819f8941949bf20f6984b7797776033fea4d99851fd6df61b2885",
+      "size": 20746
+    },
+    {
+      "path": "tests/test_nch_payment_verification.py",
+      "sha256": "76f38d335805b63e2605be225a6aabcdf621dd01cec857b7a50bd7dcb3020e7a",
+      "size": 16391
+    },
+    {
+      "path": "tests/test_payment_source_bound_policy.py",
+      "sha256": "7645aac8dd2f1703998ba8050d458d4d5da88d0e9ab585df87c42d16bd79351f",
+      "size": 699
+    },
+    {
+      "path": "tests/test_production_runtime.py",
+      "sha256": "25b452cdc6f54aa4ef2fc7ad3cda1b89d05c30abbe0b3895dc6ab2bcfc395480",
+      "size": 20540
+    },
+    {
+      "path": "tests/test_webpush_runtime.py",
+      "sha256": "50944761e1a8ab95bb10104ab32ab58e57e7264c431968551d8c0d08903720be",
+      "size": 10146
+    },
+    {
+      "path": "tests/test_webpush_setup.py",
+      "sha256": "1092e2cd81afa7f431c618408fe46c8821839b9059b831e63e91401ef4a2454b",
+      "size": 12281
+    }
+  ],
+  "product": "NESS SUITE",
+  "release": "M5.3.1.22",
+  "release_date": "2026-12-02",
+  "release_name": "Fiber Source-Bound Payment & Push Diagnostics",
+  "security_packaging": {
+    "local_database_included": false,
+    "operator_dotenv_included": false,
+    "private_env_file_included": false,
+    "project_location_moved": false,
+    "test_cache_included": false,
+    "vapid_private_key_included": false
+  },
+  "validation": {
+    "diagnose_payments_cli": "PASS",
+    "diagnose_webpush_cli": "PASS",
+    "javascript_syntax": "PASS",
+    "live_blockchain_payment": "NOT_PERFORMED",
+    "node": {
+      "failed": 0,
+      "passed": 98
+    },
+    "python": {
+      "excluded_module": "tests/test_burn_download_quota.py",
+      "exclusion_reason": "werkzeug.test unavailable in audit environment",
+      "passed": 555,
+      "skipped": 9,
+      "subtests_passed": 79
+    },
+    "python_compileall": "PASS",
+    "real_browser_push_delivery": "NOT_PERFORMED",
+    "setup_webpush_absolute_path_bootstrap": "PASS"
+  }
+}

@@ -730,18 +730,22 @@ function openPayModal(tier) {
   $("#pay-amount").html("…");
   $("#tx-hash").val("");
   $("#btn-copy-pay").removeClass("copied");
-  if ($("#pay-qr-wrap").length) $("#pay-qr-wrap").empty();
+  // Keep the frame and hint nodes: emptying the parent destroys #pay-qr-frame,
+  // leaving the QR toggle with a detached target and producing a blank QR.
+  $("#pay-qr-frame").empty();
+  $("#pay-qr-wrap").removeClass("open");
+  $("#btn-qr-toggle").text("Show QR code");
   // Design system: .overlay.open { display:flex }. Must set class so closePay can hide it.
   $("#pay-modal").addClass("open").css("display", "flex");
   $.post("/api/payment/intent", { product: "mail", plan: tier.id || selectedPlanId || pendingUpgradePlan })
     .done(function (data) {
       if (!data || !data.success) {
-        toast((data && data.error) || "Could not create payment intent", "err");
+        toast("We couldn't prepare your payment right now. Please try again shortly.", "err");
         closePay();
         return;
       }
       if (typeof data.pay_address !== "string" || !data.pay_address.trim()) {
-        toast("The payment service did not return a bound receiving address", "err");
+        toast("We couldn't prepare your payment right now. Please try again shortly.", "err");
         closePay();
         return;
       }
@@ -762,10 +766,14 @@ function openPayModal(tier) {
       );
       $("#pay-address").text(data.pay_address);
       $("#pay-amount").html(Number(data.amount_nch).toLocaleString() + ' <span>NCH</span>');
-      if (typeof renderPayQr === "function") renderPayQr(data.pay_address);
+      renderPayQr(data.pay_address);
     })
-    .fail(function () {
-      toast("Could not create payment intent", "err");
+    .fail(function (xhr) {
+      // Never surface backend exception text or infrastructure diagnostics to customers.
+      var msg = xhr && xhr.status === 429
+        ? "Please wait a moment before trying again."
+        : "We couldn't prepare your payment right now. Please try again shortly.";
+      toast(msg, "err");
       closePay();
     });
 }
@@ -824,45 +832,62 @@ function fallbackCopy(text) {
   $tmp.remove();
 }
 
+let paymentQrRenderedAddress = "";
+let paymentQrRenderPromise = null;
+
+function renderPayQr(address) {
+  const $frame = $("#pay-qr-frame");
+  const addr = String(address || "").trim();
+  if (!$frame.length || !addr || /generating|preparing|—/i.test(addr)) return Promise.resolve(false);
+  if (!window.QRCode || typeof window.QRCode.toCanvas !== "function") {
+    $frame.text("QR generation is unavailable in this page. Copy the payment address instead.");
+    paymentQrRenderedAddress = "";
+    return Promise.resolve(false);
+  }
+  if (paymentQrRenderedAddress === addr && $frame.find("canvas.payment-qr-ready").length) {
+    return Promise.resolve(true);
+  }
+  if (paymentQrRenderedAddress === addr && paymentQrRenderPromise) return paymentQrRenderPromise;
+
+  paymentQrRenderedAddress = addr;
+  $frame.empty().attr("aria-busy", "true");
+  const canvas = document.createElement("canvas");
+  canvas.setAttribute("role", "img");
+  canvas.setAttribute("aria-label", "Local NESS payment address QR code");
+  $frame.append(canvas);
+  paymentQrRenderPromise = window.QRCode.toCanvas(canvas, addr, {
+    width: 280,
+    margin: 4,
+    color: { dark: "#0A0A0A", light: "#FFFFFF" },
+    errorCorrectionLevel: "H"
+  }).then(function () {
+    canvas.classList.add("payment-qr-ready");
+    $frame.attr("aria-busy", "false");
+    return true;
+  }).catch(function () {
+    $frame.empty().attr("aria-busy", "false")
+      .text("This address could not be encoded. Copy the payment address instead.");
+    paymentQrRenderedAddress = "";
+    return false;
+  }).finally(function () { paymentQrRenderPromise = null; });
+  return paymentQrRenderPromise;
+}
+
 function togglePayQr() {
   const $wrap = $("#pay-qr-wrap");
   if ($wrap.hasClass("open")) {
     $wrap.removeClass("open");
-    $("#pay-qr-frame").empty();
     $("#btn-qr-toggle").text("Show QR code");
+    return;
+  }
+  const addr = String($("#pay-address").text() || "").trim();
+  if (!addr || /generating|preparing|—/i.test(addr)) {
+    toast("Your payment session could not be continued. Please start again.", "err");
     return;
   }
   $wrap.addClass("open");
   $("#btn-qr-toggle").text("Hide QR code");
-  const $frame = $("#pay-qr-frame").empty();
-  const addr = String($("#pay-address").text() || "").trim();
-  if (!addr || /generating|preparing|—/i.test(addr)) {
-    toast("No payment address is bound to the current intent", "err");
-    $wrap.removeClass("open");
-    return;
-  }
-  if (typeof QRCode === "undefined") {
-    // CDN fallback: external QR image
-    const url = "https://api.qrserver.com/v1/create-qr-code/?size=140x140&margin=8&data=" +
-      encodeURIComponent(addr);
-    $frame.append($("<img>", { src: url, alt: "Payment address QR", width: 140, height: 140 }));
-    return;
-  }
-  // High-contrast QR on white tile for reliable scanning
-  QRCode.toCanvas(addr, {
-    width: 140,
-    margin: 2,
-    color: { dark: "#0A0A0A", light: "#FFFFFF" },
-    errorCorrectionLevel: "M",
-  }, function (err, canvas) {
-    if (err || !canvas) {
-      const url = "https://api.qrserver.com/v1/create-qr-code/?size=140x140&margin=8&data=" +
-        encodeURIComponent(addr);
-      $frame.append($("<img>", { src: url, alt: "Payment address QR", width: 140, height: 140 }));
-      return;
-    }
-    $frame.append(canvas);
-  });
+  renderPayQr(addr);
 }
 
 function confirmPay() {
@@ -906,9 +931,7 @@ function confirmPay() {
       try { sessionStorage.removeItem("ness_pay_intent_mail"); } catch (e) {}
     }).fail(function (xhr) {
       setPayBtnBusy($btn, false, prevLabel);
-      let msg = "Renew failed";
-      try { msg = (xhr.responseJSON && xhr.responseJSON.error) || msg; } catch (e) {}
-      toast(msg, "err");
+      toast("We couldn't renew your payment right now. Please try again shortly.", "err");
     });
     return;
   }

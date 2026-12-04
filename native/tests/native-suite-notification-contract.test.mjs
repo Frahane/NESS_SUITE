@@ -18,6 +18,18 @@ test('FCM dispatch separates suite service alerts from Voice call messages', () 
   assert.ok(service.includes('handleSuiteServiceNotification(data);'));
   assert.ok(service.includes('if (!"incoming_call".equals(type)) return;'));
 });
+
+test('Firebase token rotation refreshes both independent server registrations', () => {
+  const refresh = service.match(/@Override\s+public void onNewToken\(String token\)\s*\{([\s\S]*?)\n    \}/);
+  assert.ok(refresh, 'FCM token refresh callback must remain present');
+  assert.ok(refresh[1].includes('NativePushRegistrar.schedule(getApplicationContext())'),
+    'NESS Voice FCM registration must refresh');
+  assert.ok(refresh[1].includes('NativeSuiteNotificationRegistrar.schedule(getApplicationContext())'),
+    'ordinary Native Suite FCM registration must refresh after token rotation');
+  const suiteRegistrar = fs.readFileSync(path.join(base, 'NativeSuiteNotificationRegistrar.java'), 'utf8');
+  assert.ok(suiteRegistrar.includes('if (!prefs.getBoolean("consented", false)) return;'),
+    'Suite token refresh must remain opt-in and must not enroll users automatically');
+});
 test('native alert content is authored locally, payload cannot override text', () => {
   assert.ok(presenter.includes('.setContentTitle(entry.title).setContentText(entry.body)'));
   assert.ok(!presenter.includes('data.get("title")'));
@@ -200,6 +212,82 @@ test('iOS ordinary APNs requests use stable collapse identifiers and safe transi
   const transport = fs.readFileSync(path.join(root, 'native_suite_push_delivery.py'), 'utf8');
   const server = fs.readFileSync(path.join(root, 'notifications.py'), 'utf8');
   assert.ok(transport.includes('"apns-collapse-id": event_id'));
-  assert.ok(server.includes('elif not _native_suite_topic_matches(provider, str(reg["app_id"] or ""))'));
+  assert.ok(server.includes('elif not _native_suite_topic_matches(provider, str(live["app_id"] or ""))'));
   assert.ok(server.includes('outcome = "retry"'));
+});
+
+test('native Suite receipts are signed, bounded and explicitly distinguish app receipt from opening', () => {
+  const root = path.resolve(import.meta.dirname, '../..');
+  const server = fs.readFileSync(path.join(root, 'notifications.py'), 'utf8');
+  const androidRegistrar = fs.readFileSync(path.join(base, 'NativeSuiteNotificationRegistrar.java'), 'utf8');
+  const androidIdentity = fs.readFileSync(path.join(base, 'NativeDeviceIdentity.java'), 'utf8');
+  const androidService = fs.readFileSync(path.join(base, 'IncomingCallMessagingService.java'), 'utf8');
+  const androidPresenter = fs.readFileSync(path.join(base, 'SuiteNotificationPresenter.java'), 'utf8');
+  const androidMain = fs.readFileSync(path.join(base, 'MainActivity.java'), 'utf8');
+  const ios = path.resolve(import.meta.dirname, '../ios/NESS_SUITE');
+  const iosRegistrar = fs.readFileSync(path.join(ios, 'NativeSuiteNotificationRegistrar.swift'), 'utf8');
+  const iosIdentity = fs.readFileSync(path.join(ios, 'NativeDeviceIdentity.swift'), 'utf8');
+  const iosDelegate = fs.readFileSync(path.join(ios, 'AppDelegate.swift'), 'utf8');
+
+  assert.ok(server.includes('/api/notifications/native/acknowledge'));
+  assert.ok(server.includes('NESS-SUITE-NATIVE-PUSH-ACK-v1'));
+  assert.ok(server.includes("ack_type not in {\"received\", \"opened\"}"));
+  assert.ok(server.includes('application_callback_only'));
+  assert.ok(server.includes('ness_native_suite_notification_receipts'));
+  assert.ok(server.includes("event[\"state\"] not in {\"sending\", \"provider_accepted\"}"));
+  assert.ok(androidIdentity.includes('NESS-SUITE-NATIVE-PUSH-ACK-v1'));
+  assert.ok(androidRegistrar.includes('/api/notifications/native/acknowledge'));
+  assert.ok(androidRegistrar.includes('ack_queue_v1'));
+  assert.ok(androidRegistrar.includes('expires_at'));
+  assert.ok(androidRegistrar.includes('error.statusCode != 429'));
+  assert.ok(androidService.includes('acknowledge(this, service, eventId, expiresAt, "received")'));
+  assert.ok(androidPresenter.includes('suite_notification_event_id'));
+  assert.ok(androidMain.includes('acknowledge(this, service, suiteEventId, suiteExpiresAt, "opened")'));
+  assert.ok(iosIdentity.includes('NESS-SUITE-NATIVE-PUSH-ACK-v1'));
+  assert.ok(iosRegistrar.includes('/api/notifications/native/acknowledge'));
+  assert.ok(iosRegistrar.includes('ness_suite_native_alerts_ack_queue_v1'));
+  assert.ok(iosRegistrar.includes('expiresAt > Int64(Date().timeIntervalSince1970)'));
+  assert.ok(iosRegistrar.includes('error.code != 429'));
+  assert.ok(iosDelegate.includes('ackType: "received"'));
+  assert.ok(iosDelegate.includes('ackType: "opened"'));
+  assert.ok(!server.includes("state='device_presented'"));
+});
+
+
+test('consent withdrawal permanently suppresses queued service events before a later re-enable', () => {
+  const root = path.resolve(import.meta.dirname, '../..');
+  const server = fs.readFileSync(path.join(root, 'notifications.py'), 'utf8');
+  assert.ok(server.includes('def _suppress_native_suite_services'));
+  assert.ok(server.includes("last_error='service consent withdrawn'"));
+  assert.ok(server.includes('def _native_suite_removed_services'));
+  assert.ok(server.includes('return set(_ALLOWED_SERVICES)'));
+  assert.ok(server.includes('suppressed_withdrawn_service_events'));
+});
+
+test('Native Suite receipt timestamps never synthesize received from opened', () => {
+  const root = path.resolve(import.meta.dirname, '../..');
+  const server = fs.readFileSync(path.join(root, 'notifications.py'), 'utf8');
+  assert.ok(server.includes('def _native_suite_receipt_timestamps'));
+  assert.ok(server.includes('received_at, opened_at = _native_suite_receipt_timestamps(ack_type, now)'));
+});
+
+test('expired business events are not extended into a one-second FCM/APNs request', () => {
+  const root = path.resolve(import.meta.dirname, '../..');
+  const server = fs.readFileSync(path.join(root, 'notifications.py'), 'utf8');
+  assert.ok(server.includes('def _native_suite_remaining_ttl'));
+  assert.ok(server.includes('if remaining_ttl <= 0:'));
+  assert.ok(server.includes('outcome, status = "expired", None'));
+});
+
+test('operational reconciliation is explicit, privacy-safe and never calls push providers', () => {
+  const root = path.resolve(import.meta.dirname, '../..');
+  const ops = fs.readFileSync(path.join(root, 'native_suite_operations.py'), 'utf8');
+  const cli = fs.readFileSync(path.join(root, 'scripts/native_suite_ops.py'), 'utf8');
+  assert.ok(ops.includes('def diagnose_connection'));
+  assert.ok(ops.includes('def reconcile_connection'));
+  assert.ok(ops.includes('token_decryption_failed'));
+  assert.ok(ops.includes('ambiguous_token_decryption_failures_mutated'));
+  assert.ok(cli.includes('--apply requires --backup'));
+  assert.ok(cli.includes('source.backup(target)'));
+  assert.ok(!ops.includes('native_suite_push_delivery.send'));
 });

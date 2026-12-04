@@ -32,7 +32,7 @@
       localStorage.setItem('ness_device_id', id);
       localStorage.setItem('ness-tempmail-device', id);
       return id;
-    } catch (err) { throw new Error('NESS SUITE cannot access persistent browser storage. Enable site storage and reload.'); }
+    } catch (err) { throw new Error('NESS SUITE cannot save information on this device right now. Check the device’s app storage settings and reopen NESS SUITE.'); }
   }
 
   function b64urlToBytes(value) {
@@ -44,12 +44,28 @@
     return out;
   }
 
+  function isInstalledWebApp() {
+    try {
+      return Boolean((window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+        (window.matchMedia && window.matchMedia('(display-mode: fullscreen)').matches) ||
+        window.navigator.standalone === true);
+    } catch (_) { return false; }
+  }
+  function notificationContextName() {
+    return isInstalledWebApp() ? 'this NESS SUITE installation' : 'this browser';
+  }
+  function notificationPermissionGuidance() {
+    return isInstalledWebApp()
+      ? 'Notifications for the NESS SUITE website are blocked. Allow this website in the browser’s site notification settings. Then send a test alert and check the sender shown by your device: browser-labelled alerts use the browser’s settings; alerts labelled NESS SUITE use that app’s device settings. These controls are not interchangeable.'
+      : 'Notifications are turned off for the NESS SUITE website. Allow them in this browser’s site settings, then return here.';
+  }
+
   function ensureServiceWorker() {
     if (!window.isSecureContext || !('serviceWorker' in navigator)) {
-      return Promise.reject(new Error('Push notifications require HTTPS and a browser with Service Worker support.'));
+      return Promise.reject(new Error('Background alerts need a secure NESS SUITE connection and a browser that supports device notifications. Open NESS SUITE from its secure address and try again.'));
     }
     if (!registrationPromise) {
-      registrationPromise = navigator.serviceWorker.register('/service-worker.js', { scope: '/', updateViaCache: 'none' })
+      registrationPromise = navigator.serviceWorker.register('/service-worker.js?v=20261204-voip-background-test-v1', { scope: '/', updateViaCache: 'none' })
         .then(function (registration) {
           return registration.update().catch(function () {}).then(function () { return registration; });
         })
@@ -76,25 +92,27 @@
         '<small>' + item.event + '</small><span class="ness-suite-check-description">' + item.description + '</span></span></label>';
     }).join('');
     panel.innerHTML = '<section class="ness-suite-dialog">' +
-      '<div class="ness-suite-dialog-head"><div><p class="ness-suite-dialog-kicker">DEVICE CONTROL CENTER</p><h2 id="ness-suite-settings-title">Notifications &amp; local data</h2></div><button type="button" class="ness-suite-dialog-close" id="ness-suite-close" aria-label="Close device settings">×</button></div>' +
-      '<p>Choose which NESS services may send general activity alerts to this device. Alert text is generic: it never contains message contents, payment amounts, document names, private keys or access tokens. NESS Voice call alerts are configured separately in NESS Voice.</p>' +
-      '<div class="ness-suite-notice" id="ness-suite-push-scope"><strong>Delivery scope</strong><span>Service alerts use Web Push in supported HTTPS browsers and installed PWAs. Delivery depends on browser support, OS permission and network availability.</span></div>' +
-      '<div class="ness-suite-notice" id="ness-suite-native-push-notice" hidden><strong id="ness-suite-native-push-title">Native service notifications</strong><span id="ness-suite-native-push-scope">Native service alerts use the platform push provider and remain independent from NESS Voice call alerts.</span></div>' +
+      '<div class="ness-suite-dialog-head"><div><p class="ness-suite-dialog-kicker">DEVICE SETTINGS</p><h2 id="ness-suite-settings-title">Notifications &amp; your data</h2></div><button type="button" class="ness-suite-dialog-close" id="ness-suite-close" aria-label="Close device settings">×</button></div>' +
+      '<div class="ness-suite-dialog-body">' +
+      '<p>Choose which NESS services may send activity updates to this device. These alerts never include message contents, payment amounts, document names or private information. NESS Voice call alerts are managed separately.</p>' +
+      '<div class="ness-suite-notice" id="ness-suite-push-scope"><strong>Alerts on this device</strong><span>NESS SUITE uses permission for this website to deliver browser-based alerts. Some devices also have a separate app-level notification switch; allow both when they are available.</span></div>' +
+      '<div class="ness-suite-notice" id="ness-suite-native-push-notice" hidden><strong id="ness-suite-native-push-title">Device alerts</strong><span id="ness-suite-native-push-scope">Your device handles these alerts. They are separate from NESS Voice call alerts.</span></div>' +
       '<div class="ness-suite-checks" id="ness-suite-checks">' + serviceHtml + '</div>' +
       '<div class="ness-suite-actions">' +
       '<button type="button" id="ness-suite-push-enable" disabled>Enable selected alerts</button>' +
       '<button type="button" class="secondary" id="ness-suite-push-update" hidden>Apply changes</button>' +
       '<button type="button" class="secondary" id="ness-suite-push-disable" hidden>Disable service alerts</button>' +
-      '<button type="button" class="secondary" id="ness-suite-push-test" hidden disabled>Send test alert</button>' +
+      '<button type="button" class="secondary" id="ness-suite-push-test" hidden disabled>Test delivery</button>' +
       '</div>' +
-      '<p id="ness-suite-push-status" class="ness-suite-status" role="status" aria-live="polite">Checking service-alert availability…</p>' +
-      '<p class="ness-suite-footnote" id="ness-suite-push-test-footnote">A test alert checks the Web Push route to this browser subscription. It does not prove that the operating system displayed a banner or played a sound.</p>' +
+      '<p id="ness-suite-push-status" class="ness-suite-status" role="status" aria-live="polite">Checking device alerts…</p>' +
+      '<p class="ness-suite-footnote" id="ness-suite-push-test-footnote">The test sends one alert to this installation. NESS SUITE can confirm when the alert reaches the device; check the sound and vibration yourself because the device cannot report whether they were heard or felt.</p>' +
       '<hr class="ness-suite-divider">' +
-      '<h3 class="ness-suite-section-title"><svg viewBox="0 0 24 24" aria-hidden="true" preserveAspectRatio="xMidYMid meet"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h8M8 17h4"/></svg>Protect local data</h3>' +
-      '<p id="ness-suite-storage-status">Checking browser storage persistence…</p>' +
-      '<p id="ness-suite-context-status" class="ness-suite-footnote">Checking this application storage context…</p>' +
-      '<div class="ness-suite-actions"><button type="button" class="secondary" id="ness-suite-storage-persist">Request persistent storage</button></div>' +
-      '<p class="ness-suite-footnote">Persistent storage reduces automatic browser eviction risk. It is not a backup and cannot restore data after site data is cleared or a different browser profile is used.</p>' +
+      '<h3 class="ness-suite-section-title"><svg viewBox="0 0 24 24" aria-hidden="true" preserveAspectRatio="xMidYMid meet"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h8M8 17h4"/></svg>Keep NESS SUITE information on this device</h3>' +
+      '<p id="ness-suite-storage-status" role="status" aria-live="polite">Checking whether this device can keep your saved information…</p>' +
+      '<p id="ness-suite-context-status" class="ness-suite-footnote">Your saved information belongs to this device and app profile. Keep a recovery copy before changing devices or clearing app data.</p>' +
+      '<div class="ness-suite-actions"><button type="button" class="secondary" id="ness-suite-storage-persist" aria-live="polite">Keep my information here</button></div>' +
+      '<p class="ness-suite-footnote">Ask your device not to automatically remove saved NESS SUITE information when storage space is low. This is not a backup; keep a separate recovery copy of anything important.</p>' +
+      '</div>' +
       '</section>';
     document.body.appendChild(panel);
     panel.addEventListener('click', function (event) { if (event.target === panel) closePanel(); });
@@ -129,14 +147,7 @@
   function refreshContextStatus() {
     var status = document.getElementById('ness-suite-context-status');
     if (!status) return;
-    try {
-      var id = deviceId();
-      var vault = null;
-      try { vault = JSON.parse(localStorage.getItem('ness_vault_meta_v1') || 'null'); } catch (_) {}
-      var mode = vault && vault.mode ? String(vault.mode) : 'not initialized in this storage context';
-      var installed = window.matchMedia && window.matchMedia('(display-mode: standalone)').matches;
-      status.textContent = 'Origin: ' + location.origin + ' · Display: ' + (installed ? 'installed app' : 'browser') + ' · Device ID: ' + id.slice(0, 6) + '…' + id.slice(-4) + ' · Local vault: ' + mode + '. The same origin/profile shares local storage; another browser profile or isolated web-app container does not.';
-    } catch (error) { status.textContent = error.message || 'Storage context diagnostics unavailable.'; }
+    status.textContent = 'Your saved information stays with this NESS SUITE installation. Keep a recovery copy before changing devices or clearing app data.';
   }
 
   window.NESS_SUITE_REPORT_STORAGE_ISSUE = function (service, message) {
@@ -229,14 +240,18 @@
     createPanel();
     var panel = document.getElementById('ness-suite-settings');
     panel.classList.add('open');
+    document.body.classList.add('ness-suite-panel-open');
+    var body = panel.querySelector('.ness-suite-dialog-body');
+    if (body) body.scrollTop = 0;
     var close = document.getElementById('ness-suite-close');
     if (close) close.focus();
-    refreshPushStatus().catch(function (error) { setStatus(error.message); });
+    refreshPushStatus().catch(function () { setStatus('Device alerts are temporarily unavailable. You can continue using NESS SUITE normally.'); });
   }
   var settingsReturnFocus = null;
   function closePanel() {
     var panel = document.getElementById('ness-suite-settings');
     if (panel) panel.classList.remove('open');
+    document.body.classList.remove('ness-suite-panel-open');
     if (settingsReturnFocus && typeof settingsReturnFocus.focus === 'function') { try { settingsReturnFocus.focus(); } catch (_) {} }
     settingsReturnFocus = null;
   }
@@ -345,34 +360,32 @@
         if (!nativeBridge || typeof nativeBridge.getNativeSuiteNotificationPreferences !== 'function' ||
             typeof nativeBridge.setNativeSuiteNotificationPreferences !== 'function') {
           setServiceControlsDisabled(true);
-          setStatus('This native app build does not expose the secure NESS SUITE notification-settings bridge. Update the native app before changing service consent.');
+          setStatus('Activity alerts are not available in this version of NESS SUITE. Update the app before changing these settings.');
           return;
         }
         var nativePlatform = String(nativeBridge.platform || '').toLowerCase();
         if (nativePlatform !== 'android' && nativePlatform !== 'ios') {
           setServiceControlsDisabled(true);
-          setStatus('The native service-notification platform is not recognized. Product consent remains unavailable.');
+          setStatus('NESS SUITE could not identify this device’s notification settings. Activity alerts cannot be changed right now.');
           return;
         }
         var isIOS = nativePlatform === 'ios';
-        var platformLabel = isIOS ? 'iOS' : 'Android';
-        var providerLabel = isIOS ? 'APNs' : 'FCM';
         var configFlag = isIOS ? 'native_ios_service_notifications' : 'native_android_service_notifications';
         var nativeConfig = await loadPushConfig(true);
         if (nativeConfig[configFlag] !== true) {
           setServiceControlsDisabled(true);
-          setStatus(platformLabel + ' native service-alert transport is not configured by the operator. No product consent can be enabled yet. NESS Voice call alerts remain separate.');
+          setStatus('Separate activity alerts are not available on this NESS SUITE installation yet. NESS Voice call alerts are managed independently.');
           return;
         }
         var nativePrefs = await nativeBridge.getNativeSuiteNotificationPreferences();
         if (!nativePrefs || nativePrefs.platform !== nativePlatform || nativePrefs.supported !== true) {
           setServiceControlsDisabled(true);
-          setStatus('Native service notifications are not supported by this ' + platformLabel + ' app build. NESS Voice call alerts remain separate.');
+          setStatus('This NESS SUITE installation cannot manage separate activity alerts yet. NESS Voice call alerts remain available independently.');
           return;
         }
         if (nativePrefs.paired !== true) {
           setServiceControlsDisabled(true);
-          setStatus('Pair this ' + platformLabel + ' installation with its NESS device identity before enabling product notifications. No product is preselected.');
+          setStatus('Finish linking this NESS SUITE installation to your device identity before enabling activity alerts. No service is selected automatically.');
           return;
         }
         pushState.nativeSuiteSupported = true;
@@ -380,28 +393,26 @@
         var nativeServices = Array.isArray(nativePrefs.services) ? nativePrefs.services : [];
         applyPushStatus(nativePrefs.consented === true && nativeServices.length > 0, null, nativeServices);
         var nativeTitle = document.getElementById('ness-suite-native-push-title');
-        if (nativeTitle) nativeTitle.textContent = platformLabel + ' native service notifications';
+        if (nativeTitle) nativeTitle.textContent = 'Activity alerts on this device';
         var nativeScope = document.getElementById('ness-suite-native-push-scope');
-        if (nativeScope) nativeScope.textContent = 'Native ' + platformLabel + ' ' + providerLabel + ' delivery. Product consent is managed independently from NESS Voice call alerts. ' +
-          (isIOS ? 'iOS uses ordinary alert notifications; PushKit remains reserved for genuine NESS Voice calls. Provider acceptance does not prove that iOS displayed the alert.' :
-            'Each selected product has its own Android notification channel. FCM acceptance does not prove that Android displayed the notification.');
+        if (nativeScope) nativeScope.textContent = 'Your device handles these activity alerts. They are separate from NESS Voice call alerts. Choose the services you want to hear about, then manage sound and display in this device’s NESS SUITE notification settings.';
         if (nativePrefs.permissionRequired === true) {
-          setStatus('Your selected product consent is saved, but ' + platformLabel + ' notification permission is not currently available. Enable NESS SUITE notifications in ' + (isIOS ? 'iOS Settings' : 'Android system settings') + ', then reopen Device settings.');
+          setStatus('Allow notifications for NESS SUITE in your device settings, then return here to finish setup.');
         } else if (nativePrefs.state === 'revocation_pending') {
-          setStatus('Your changes are saved locally. The previous server registration is being revoked before the new service selection is registered.');
+          setStatus('Your changes are being applied. NESS SUITE is updating the selected activity alerts.');
         } else if (nativePrefs.state === 'registered' && nativePrefs.consented === true) {
-          setStatus(platformLabel + ' native service alerts are registered for: ' + sortedServices(nativeServices).join(', ') + '. Manage notification permissions in ' + (isIOS ? 'iOS Settings' : 'Android notification settings') + '.');
+          setStatus('Activity alerts are active for: ' + sortedServices(nativeServices).join(', ') + '. Manage their sound and display in this device’s NESS SUITE notification settings.');
         } else if (nativePrefs.state === 'error') {
-          setStatus('Your product consent is saved, but native registration failed. Check network access and operator ' + providerLabel + ' configuration, then reopen Device settings to retry.');
+          setStatus('Your choices were saved, but NESS SUITE could not finish enabling activity alerts. Check your connection and try again. If this continues, contact support.');
         } else if (nativePrefs.consented === true) {
-          setStatus('Your product selection is saved. ' + platformLabel + ' native registration is pending; alerts are not active until the server confirms registration.');
+          setStatus('Your selection is saved. NESS SUITE is finishing setup; activity alerts are not active yet.');
         } else {
-          setStatus('Select one or more products, then enable native service alerts. No product is preselected.');
+          setStatus('Choose at least one NESS service, then enable its activity alerts. No service is selected automatically.');
         }
       } catch (error) {
         pushState.nativeSuiteSupported = false;
         setServiceControlsDisabled(true);
-        setStatus('Could not load native service-notification settings. NESS Voice call alerts remain separate.');
+        setStatus('NESS SUITE could not load activity-alert settings. NESS Voice call alerts remain available independently.');
       }
       refreshPushActionVisibility();
       return;
@@ -411,7 +422,7 @@
       pushState.configSupported = false;
       applyPushStatus(false, null, []);
       setServiceControlsDisabled(true);
-      setStatus('This browser context does not support Web Push. Use a supported HTTPS browser or installed PWA for TempMail, Burn, Pay, SSH, Storage and Wormhole activity alerts.');
+      setStatus('Background alerts need a secure NESS SUITE connection. Open the app from its secure address and try again.');
       return;
     }
     try {
@@ -421,10 +432,10 @@
       if (!subscription) {
         applyPushStatus(false, null, []);
         setStatus(!pushState.configSupported
-          ? 'The NESS operator has not configured the Web Push delivery service. No browser permission will be requested.'
+          ? 'Device alerts are temporarily unavailable. You can continue using NESS SUITE normally.'
           : (('Notification' in window && Notification.permission === 'denied')
-            ? 'Notifications are blocked in browser site settings. Allow them for this site, then reopen Device settings.'
-            : 'Service alerts are off. Select one or more services, then enable alerts. The permission prompt appears only after that action.'));
+            ? notificationPermissionGuidance()
+            : 'Device alerts are off for ' + notificationContextName() + '. Select one or more services, then enable alerts. Permission is requested only after that action.'));
         refreshPushActionVisibility();
         return;
       }
@@ -439,30 +450,30 @@
       applyPushStatus(active, subscription.endpoint, current);
       if (!pushState.configSupported || !data.transport_configured) {
         setStatus(active
-          ? 'This device has saved service preferences, but the operator delivery transport is unavailable. Preferences are preserved; new alerts cannot currently be dispatched.'
-          : 'Web Push is not configured by the NESS operator. The permission prompt will not be requested.');
+          ? 'Your alert preferences are saved. Device alerts will resume when delivery becomes available.'
+          : 'Background alerts are not available right now. No notification permission has been requested. Please try again later.');
         refreshPushActionVisibility();
         return;
       }
       setStatus(active
         ? (('Notification' in window && Notification.permission === 'denied')
-          ? 'Service preferences are saved, but this browser has blocked notification display. Re-enable notifications in site settings before testing.'
-          : 'Service alerts are active for: ' + sortedServices(current).join(', ') + '. Use “Send test alert” to verify this browser route.')
+          ? notificationPermissionGuidance()
+          : 'Service alerts are active for: ' + sortedServices(current).join(', ') + '. Use Test delivery to verify the route to ' + notificationContextName() + '.')
         : (('Notification' in window && Notification.permission === 'denied')
-          ? 'Notifications are blocked in browser site settings. Allow them for this site, then reopen Device settings.'
-          : 'A browser subscription exists, but no NESS service alerts are enabled for it. Select services and enable alerts.'));
+          ? notificationPermissionGuidance()
+          : 'Notifications are available for ' + notificationContextName() + ', but no NESS services have been selected. Choose the alerts you want to receive.'));
     } catch (error) {
       pushState.configSupported = false;
       applyPushStatus(false, null, []);
       setServiceControlsDisabled(true);
-      setStatus(error.message || 'Notification status is unavailable.');
+      setStatus('Device alert settings are temporarily unavailable. Please try again later.');
     }
   }
   async function currentPushSubscription() {
-    if (pushState.nativeShell) throw new Error('Browser Push subscriptions are not used by the native service-notification channel.');
+    if (pushState.nativeShell) throw new Error('Use the notification settings for this NESS SUITE app to manage its alerts.');
     var registration = await ensureServiceWorker();
     var subscription = await registration.pushManager.getSubscription();
-    if (!subscription) throw new Error('This browser has no Push subscription. Enable service alerts first.');
+    if (!subscription) throw new Error('Notifications are not enabled for ' + notificationContextName() + '. Turn them on before testing.');
     return subscription;
   }
   async function postPushPreferences(subscription, services) {
@@ -471,46 +482,43 @@
       body: JSON.stringify({ subscription: subscription.toJSON(), services: services }), cache: 'no-store'
     });
     var result = await response.json();
-    if (!response.ok || !result.success) throw new Error(result.error || 'Could not save notification preferences.');
+    if (!response.ok || !result.success) throw new Error('Could not save device alert settings.');
     return result;
   }
   async function saveNativeSuitePreferences(services) {
     if (pushState.busy) return;
     var bridge = window.NessSuiteNativeBridge;
     if (!isNativeSuiteMode() || !bridge || typeof bridge.setNativeSuiteNotificationPreferences !== 'function') {
-      setStatus('Native service-notification settings are unavailable in this app build.');
+      setStatus('Activity alerts are not available in this version of NESS SUITE. Update the app before changing these settings.');
       return;
     }
     setPushBusy(true);
     try {
-      var platform = String(bridge.platform || '').toLowerCase();
-      var platformLabel = platform === 'ios' ? 'iOS' : 'Android';
-      var providerLabel = platform === 'ios' ? 'APNs' : 'FCM';
       var result = await bridge.setNativeSuiteNotificationPreferences({ services: sortedServices(services) });
       if (!result || result.saved !== true) {
         var reason = result && result.reason;
-        if (reason === 'device_not_paired') throw new Error('Pair this ' + platformLabel + ' installation before enabling product notifications.');
-        if (reason === 'native_transport_unavailable') throw new Error('The ' + platformLabel + ' ' + providerLabel + ' transport is not configured by the operator.');
-        throw new Error(platformLabel + ' could not save the native product-notification selection.');
+        if (reason === 'device_not_paired') throw new Error('Complete this device’s NESS SUITE setup before enabling service alerts.');
+        if (reason === 'native_transport_unavailable') throw new Error('Service alerts are not available for this installation yet. Contact support if this continues.');
+        throw new Error('NESS SUITE could not save these alert preferences. Please try again.');
       }
       var acceptedServices = Array.isArray(result.services) ? result.services : sortedServices(services);
       pushState.nativeSuiteRegistered = result.registered === true;
       applyPushStatus(result.consented === true && acceptedServices.length > 0, null, acceptedServices);
       if (result.permissionRequired === true) {
-        setStatus('Your selection is saved, but ' + platformLabel + ' notification permission must be enabled in system settings before delivery can start.');
+        setStatus('Your choices are saved. Allow notifications for NESS SUITE in device settings before alerts can arrive.');
       } else if (result.state === 'revocation_pending') {
-        setStatus('Your selection is saved. The previous server registration is being revoked before the updated preferences are registered.');
+        setStatus('Your choices are saved. NESS SUITE is updating the alert settings for this device.');
       } else if (result.state === 'registered') {
         setStatus(acceptedServices.length
-          ? platformLabel + ' native service alerts are active for: ' + sortedServices(acceptedServices).join(', ') + '.'
-          : 'NESS SUITE native service alerts are disabled and the server registration has been revoked.');
+          ? 'Activity alerts are active for: ' + sortedServices(acceptedServices).join(', ') + '.'
+          : 'NESS SUITE activity alerts are off on this device. NESS Voice call alerts are not affected.');
       } else if (result.consented === true) {
-        setStatus('Your selection is saved. Native registration is pending server confirmation; alerts are not active yet.');
+        setStatus('Your choices are saved. NESS SUITE is still confirming these alert settings. Alerts are not active yet.');
       } else {
-        setStatus('NESS SUITE native service alerts are disabled. NESS Voice call alerts remain independent.');
+        setStatus('NESS SUITE service alerts are off on this device. NESS Voice call alerts are not affected.');
       }
     } catch (error) {
-      setStatus(error.message || 'Could not update native service-notification preferences.');
+      setStatus('Device alert settings could not be updated. Please try again later.');
       await refreshPushStatus();
     } finally {
       setPushBusy(false);
@@ -521,15 +529,15 @@
     if (pushState.busy) return;
     if (pushState.nativeShell) {
       var nativeServices = selectedServices();
-      if (!nativeServices.length) { setStatus('Select at least one product before enabling native alerts.'); return; }
+      if (!nativeServices.length) { setStatus('Select at least one service before enabling alerts.'); return; }
       return saveNativeSuitePreferences(nativeServices);
     }
-    if (!pushState.browserSupported) { setStatus('This browser does not support Web Push.'); return; }
+    if (!pushState.browserSupported) { setStatus('This browser cannot receive background alerts for this installation.'); return; }
     // The server/config preflight runs when the panel opens. Do not perform a
     // fetch before requestPermission(), because that would lose the transient
     // user activation required by several browser permission implementations.
     if (!pushState.configSupported || !pushState.config || Date.now() - pushState.configAt > 120000) {
-      setStatus('Service-alert configuration is not ready or has expired. Close and reopen Device settings, then try again.');
+      setStatus('NESS SUITE could not confirm its alert settings. Close Device settings, reopen it, and try again.');
       refreshPushStatus();
       return;
     }
@@ -540,15 +548,15 @@
       var permission = Notification.permission;
       if (permission === 'default') permission = await Notification.requestPermission();
       if (permission !== 'granted') throw new Error(permission === 'denied'
-        ? 'Notifications are blocked. Allow them in Android or browser site settings, then reopen Device settings.'
-        : 'Notification permission was not granted.');
+        ? notificationPermissionGuidance()
+        : 'Allow notifications to continue.');
       var registration = await ensureServiceWorker();
       var subscription = await registration.pushManager.getSubscription();
       if (!subscription) subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlToBytes(pushState.config.public_key) });
       var result = await postPushPreferences(subscription, services);
       applyPushStatus(result.registered === true && services.length > 0, subscription.endpoint, result.services || services);
-      setStatus('Service alerts enabled for: ' + sortedServices(services).join(', ') + '. Use “Send test alert” to verify delivery to this browser subscription.');
-    } catch (error) { setStatus(error.message || 'Could not enable notifications.'); }
+      setStatus('Service alerts enabled for: ' + sortedServices(services).join(', ') + '. Use Test delivery to verify the route to ' + notificationContextName() + '.');
+    } catch (error) { setStatus(error && error.message ? error.message : 'Device alerts could not be enabled. Review this installation’s notification permissions and try again.'); }
     finally { setPushBusy(false); refreshPushActionVisibility(); }
   }
   async function updatePushPreferences() {
@@ -556,7 +564,7 @@
     var services = selectedServices();
     if (pushState.nativeShell) {
       if (!services.length) {
-        setStatus('Select at least one product, or use “Disable service alerts” to turn them all off.');
+        setStatus('Select at least one service, or choose “Disable service alerts” to turn them all off.');
         refreshPushActionVisibility();
         return;
       }
@@ -573,26 +581,100 @@
       var result = await postPushPreferences(subscription, services);
       applyPushStatus(result.registered === true && services.length > 0, subscription.endpoint, result.services || services);
       setStatus('Notification preferences updated for: ' + sortedServices(services).join(', ') + '.');
-    } catch (error) { setStatus(error.message || 'Could not update notification preferences.'); }
+    } catch (error) { setStatus('Device alert preferences could not be updated. Please try again later.'); }
     finally { setPushBusy(false); refreshPushActionVisibility(); }
+  }
+  function waitForNotificationTest(ms) {
+    return new Promise(function (resolve) { window.setTimeout(resolve, ms); });
+  }
+  async function notificationTestRequest(path, payload, timeoutMs) {
+    var controller = typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = controller ? window.setTimeout(function () { controller.abort(); }, timeoutMs || 10000) : null;
+    var response;
+    try {
+      response = await fetch(path, {
+        method: 'POST', headers: authHeaders(), credentials: 'same-origin',
+        body: JSON.stringify(payload || {}), cache: 'no-store',
+        ...(controller ? { signal: controller.signal } : {})
+      });
+    } catch (error) {
+      if (error && error.name === 'AbortError') {
+        throw new Error('The notification service did not respond in time. The test may not have been submitted; check the connection before retrying.');
+      }
+      throw new Error('NESS SUITE could not reach the notification service. Check this device’s connection and retry.');
+    } finally {
+      if (timer !== null) window.clearTimeout(timer);
+    }
+    var data;
+    try { data = await response.json(); }
+    catch (_) {
+      throw new Error('NESS SUITE could not read the alert-service response. Please try again; if the problem continues, contact support.');
+    }
+    if (!response.ok || !data || data.success !== true) {
+      var message = data && typeof data.error === 'string' ? data.error : '';
+      if (!message && response.status === 429) message = 'The test service is temporarily rate-limited. Wait before trying again.';
+      if (!message && response.status >= 500) message = 'The notification service is temporarily unavailable. No successful delivery has been confirmed.';
+      if (!message) message = 'The alert test could not be completed. Please try again.';
+      throw new Error(message);
+    }
+    return data;
+  }
+  function describeNotificationProviderFailure(status) {
+    if (status === 404 || status === 410) return 'The notification link for this installation has expired. Turn notifications off and on again to reconnect it.';
+    if (status === 401 || status === 403) return 'NESS SUITE could not authorize the alert service. This is not a problem with your device settings; contact support.';
+    if (status === 429) return 'Too many tests were requested in a short time. Wait briefly, then try again.';
+    if (typeof status === 'number' && status >= 500) return 'The notification service is temporarily unavailable. Try again shortly.';
+    return 'NESS SUITE could not send the alert. Check the server notification service or contact the operator.';
   }
   async function sendTestPush() {
     if (pushState.busy) return;
     if (pushState.nativeShell) {
-      setStatus('A native-device test receipt is not implemented yet. FCM provider acceptance is not treated as proof of on-device presentation.');
+      setStatus('This NESS SUITE app uses its own device alert settings. Check its notification preferences to verify sound and vibration.');
       return;
     }
     setPushBusy(true);
     try {
       var subscription = await currentPushSubscription();
-      var response = await fetch('/api/notifications/test', {
-        method: 'POST', headers: authHeaders(), credentials: 'same-origin',
-        body: JSON.stringify({ endpoint: subscription.endpoint }), cache: 'no-store'
-      });
-      var data = await response.json();
-      if (!response.ok || !data.success) throw new Error(data.error || 'Could not queue a test notification.');
-      setStatus('Test alert queued. Check this device notification tray. Queue acceptance does not prove that Android displayed a banner or played a sound.');
-    } catch (error) { setStatus(error.message || 'Could not send test notification.'); }
+      var queued = await notificationTestRequest('/api/notifications/test', { endpoint: subscription.endpoint }, 12000);
+      if (!queued.event_id) throw new Error('NESS SUITE could not confirm the test. Please try again later.');
+      setStatus('Test sent. Waiting for this device to show the alert…');
+      var latest = null;
+      for (var attempt = 0; attempt < 10; attempt += 1) {
+        await waitForNotificationTest(900);
+        try {
+          latest = await notificationTestRequest('/api/notifications/test/status', { event_id: queued.event_id }, 8000);
+        } catch (statusError) {
+          // The initial request was accepted. A temporary status-read failure
+          // must not misreport that the test itself failed or enqueue a second.
+          if (attempt === 9) {
+            setStatus('The test was sent, but its result is not available yet. Check this device’s notifications before trying again.');
+            return;
+          }
+          continue;
+        }
+        if (latest.client_receipt === 'notification_posted') {
+          setStatus('NESS SUITE showed the test alert on this device. Check that the chosen sound and vibration worked; your device cannot tell us whether they were heard or felt.');
+          return;
+        }
+        if (latest.client_receipt === 'notification_failed') {
+          setStatus('The test reached this device, but it could not show the alert. Allow notifications for NESS SUITE in device settings, then try again.');
+          return;
+        }
+        if (latest.state === 'dead' || latest.state === 'expired') {
+          setStatus(latest.state === 'expired'
+            ? 'The test expired before NESS SUITE could deliver it. The service may be temporarily unavailable; try again shortly.'
+            : describeNotificationProviderFailure(latest.http_status));
+          return;
+        }
+      }
+      if (latest && latest.provider_accepted) {
+        setStatus('NESS SUITE sent the test, but this device has not confirmed showing it. Check notifications and your connection before trying again.');
+      } else {
+        setStatus('NESS SUITE is still checking the test. No alert has been confirmed yet. Check your connection and try again shortly.');
+      }
+    } catch (error) {
+      setStatus(error && error.message ? error.message : 'The test could not be completed. Check the notification service and retry.');
+    }
     finally { setPushBusy(false); refreshPushActionVisibility(); }
   }
   async function disablePush() {
@@ -604,7 +686,7 @@
       var subscription = await registration.pushManager.getSubscription();
       if (!subscription) {
         applyPushStatus(false, null, []);
-        setStatus('Service alerts are already off on this browser.');
+        setStatus('Service alerts are already off for this device.');
         return;
       }
       var response = await fetch('/api/notifications/unsubscribe', {
@@ -616,30 +698,82 @@
       // Preserve the shared browser transport: NESS Voice may still depend on it.
       // Only the NESS SUITE business-event association is revoked here.
       applyPushStatus(false, subscription.endpoint, []);
-      setStatus('NESS SUITE service alerts are disabled on this browser. NESS Voice call-alert settings remain independent.');
-    } catch (error) { setStatus(error.message || 'Could not disable notifications.'); }
+      setStatus('NESS SUITE activity alerts are off for ' + notificationContextName() + '. NESS Voice call alerts are not affected.');
+    } catch (error) { setStatus(error && error.message ? error.message : 'Device alerts could not be disabled right now. Please try again.'); }
     finally { setPushBusy(false); refreshPushActionVisibility(); }
   }
 
+  function setStorageProtectionButton(state) {
+    var button = document.getElementById('ness-suite-storage-persist');
+    if (!button) return;
+    button.dataset.state = state;
+    button.removeAttribute('aria-busy');
+    if (state === 'checking') {
+      button.textContent = 'Checking…';
+      button.disabled = true;
+      button.setAttribute('aria-busy', 'true');
+    } else if (state === 'enabled') {
+      button.textContent = 'Enabled';
+      button.disabled = true;
+    } else if (state === 'requesting') {
+      button.textContent = 'Saving preference…';
+      button.disabled = true;
+      button.setAttribute('aria-busy', 'true');
+    } else if (state === 'unsupported') {
+      button.textContent = 'Not offered here';
+      button.disabled = true;
+    } else if (state === 'denied') {
+      button.textContent = 'Try again';
+      button.disabled = false;
+    } else {
+      button.textContent = 'Keep my NESS SUITE data';
+      button.disabled = false;
+    }
+  }
   async function refreshStorageStatus() {
     var status = document.getElementById('ness-suite-storage-status');
-    if (!status) return;
-    if (!navigator.storage || typeof navigator.storage.persisted !== 'function') { status.textContent = 'This browser does not expose persistent-storage controls.'; return; }
+    var button = document.getElementById('ness-suite-storage-persist');
+    if (!status || !button) return;
+    if (!navigator.storage || typeof navigator.storage.persisted !== 'function' || typeof navigator.storage.persist !== 'function') {
+      status.textContent = 'This option is not offered by your device. NESS SUITE remains available; keep a recovery copy of important information.';
+      setStorageProtectionButton('unsupported');
+      return;
+    }
+    setStorageProtectionButton('checking');
     try {
       var persisted = await navigator.storage.persisted();
-      status.textContent = persisted ? 'Persistent storage is already granted for this site.' : 'Browser-managed storage may be eligible for persistence.';
-    } catch (_) { status.textContent = 'Storage persistence status is unavailable.'; }
+      if (persisted) {
+        status.textContent = 'Your device is set to keep saved NESS SUITE information when storage space is low.';
+        setStorageProtectionButton('enabled');
+      } else {
+        status.textContent = 'Your device may remove saved NESS SUITE information when it needs space. You can ask it to keep this information.';
+        setStorageProtectionButton('available');
+      }
+    } catch (_) {
+      status.textContent = 'Your device could not check this setting. You can still ask it to keep your saved information.';
+      setStorageProtectionButton('available');
+    }
   }
   async function protectStorage() {
     var status = document.getElementById('ness-suite-storage-status');
     var button = document.getElementById('ness-suite-storage-persist');
-    button.disabled = true;
+    if (!status || !button || ['checking', 'requesting', 'enabled'].includes(button.dataset.state)) return;
+    setStorageProtectionButton('requesting');
+    status.textContent = 'Asking your device to keep NESS SUITE information when storage space is low…';
     try {
-      if (!navigator.storage || typeof navigator.storage.persist !== 'function') throw new Error('This browser does not support persistent storage requests.');
+      if (!navigator.storage || typeof navigator.storage.persist !== 'function') throw new Error('This device does not offer this protection option.');
       var granted = await navigator.storage.persist();
-      status.textContent = granted ? 'Persistent storage granted. This reduces eviction risk, but it is not a backup.' : 'The browser declined persistent storage. Export or back up important data using each service’s supported method.';
-    } catch (error) { status.textContent = error.message || 'Persistent storage request failed.'; }
-    finally { button.disabled = false; }
+      if (granted) {
+        status.textContent = 'Your device agreed to keep saved NESS SUITE information when storage space is low. This does not replace a recovery copy.';
+        setStorageProtectionButton('enabled');
+      } else {
+        status.textContent = 'Your device did not enable this setting. NESS SUITE remains available; keep a separate recovery copy of important information.';
+        setStorageProtectionButton('denied');
+      }
+    } catch (error) {
+      status.textContent = 'Your device could not save this setting right now. You can try again or keep a separate recovery copy.';
+      setStorageProtectionButton('denied');
+    }
   }
 
   function wireButtons() {

@@ -15,11 +15,14 @@ import json
 import re
 import secrets
 import sqlite3
+import config
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from config import BASE_DIR, DB_PATH
 from notifications import device_id_from_owner_key
+from payment_intents import (resolve_chain_genesis_hash, PaymentIntentError,
+                              payment_intent_failure_response)
 
 # ── Limits (no service fee in MVP — merchant receives full amount) ───────────
 INVOICE_MAX_ACTIVE_PER_DEVICE = 10
@@ -59,43 +62,48 @@ def register(app, deps: dict):
 
 
 def _init_invoice_schema(get_db=None):
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS invoices (
-            id              INTEGER PRIMARY KEY AUTOINCREMENT,
-            public_token    TEXT    UNIQUE NOT NULL,
-            manage_token    TEXT    UNIQUE NOT NULL,
-            title           TEXT    NOT NULL,
-            description     TEXT    NOT NULL DEFAULT '',
-            amount_nch      INTEGER NOT NULL,
-            pay_to_address  TEXT    NOT NULL,
-            status          TEXT    NOT NULL DEFAULT 'unpaid',
-            tx_hash         TEXT    UNIQUE,
-            amount_received INTEGER,
-            created_at      TEXT    NOT NULL,
-            expires_at      TEXT    NOT NULL,
-            paid_at         TEXT,
-            creator_key     TEXT
-        )
-        """
-    )
-    conn.execute(
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_invoice_public ON invoices(public_token)"
-    )
-    conn.execute(
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_invoice_manage ON invoices(manage_token)"
-    )
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_invoice_status ON invoices(status, expires_at)"
-    )
-    cols = {r[1] for r in conn.execute("PRAGMA table_info(invoices)").fetchall()}
-    if "purpose" not in cols:
-        conn.execute(
-            "ALTER TABLE invoices ADD COLUMN purpose TEXT NOT NULL DEFAULT 'invoice'"
-        )
-    conn.commit()
-    conn.close()
+    conn = sqlite3.connect(DB_PATH, timeout=15)
+    try:
+        conn.execute("PRAGMA busy_timeout=15000")
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='invoices'"
+        ).fetchone()
+        if not exists:
+            conn.execute("""CREATE TABLE invoices (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                public_token TEXT UNIQUE NOT NULL,
+                manage_token TEXT UNIQUE NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                amount_nch INTEGER NOT NULL,
+                pay_to_address TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'unpaid',
+                tx_hash TEXT UNIQUE,
+                amount_received INTEGER,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                paid_at TEXT,
+                creator_key TEXT,
+                purpose TEXT NOT NULL DEFAULT 'invoice',
+                chain_genesis_hash TEXT
+            )""")
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(invoices)").fetchall()}
+        if "purpose" not in cols:
+            conn.execute("ALTER TABLE invoices ADD COLUMN purpose TEXT NOT NULL DEFAULT 'invoice'")
+        if "chain_genesis_hash" not in cols:
+            conn.execute("ALTER TABLE invoices ADD COLUMN chain_genesis_hash TEXT")
+        indexes = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'idx_invoice_%'"
+        ).fetchall()}
+        if "idx_invoice_public" not in indexes:
+            conn.execute("CREATE UNIQUE INDEX idx_invoice_public ON invoices(public_token)")
+        if "idx_invoice_manage" not in indexes:
+            conn.execute("CREATE UNIQUE INDEX idx_invoice_manage ON invoices(manage_token)")
+        if "idx_invoice_status" not in indexes:
+            conn.execute("CREATE INDEX idx_invoice_status ON invoices(status, expires_at)")
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def _new_token() -> str:
@@ -321,7 +329,7 @@ def _mount_routes(app, deps: dict):
             return jsonify({"success": False, "error": "Too many invoices — slow down."}), 429
         _rate_global = deps.get("_rate_global")
         if _rate_global and not _rate_global("inv_create", limit=200, window=60):
-            return jsonify({"success": False, "error": "Service busy, try again later"}), 503
+            return jsonify({"success": False, "error": "Global request rate limit reached. Please retry shortly."}), 429
         if HAS_FLASK:
             from flask import request as fr
             if fr.content_length and fr.content_length > 64 * 1024:
@@ -360,9 +368,14 @@ def _mount_routes(app, deps: dict):
         purpose = (str(pick("purpose", DEFAULT_PURPOSE)) or DEFAULT_PURPOSE).strip().lower()
         if purpose not in PURPOSE_CHOICES:
             purpose = DEFAULT_PURPOSE
-        try:
-            amount = int(pick("amount_nch", 0))
-        except (TypeError, ValueError):
+        raw_amount = pick("amount_nch", 0)
+        if isinstance(raw_amount, bool):
+            amount = 0
+        elif isinstance(raw_amount, int):
+            amount = raw_amount
+        elif isinstance(raw_amount, str) and re.fullmatch(r"[0-9]+", raw_amount.strip()):
+            amount = int(raw_amount.strip())
+        else:
             amount = 0
         ttl_hours = _parse_ttl_hours(pick("ttl_hours", INVOICE_DEFAULT_TTL_HOURS))
 
@@ -396,6 +409,11 @@ def _mount_routes(app, deps: dict):
         creator_key = _owner_key("inv")
         owner_keys = _invoice_owner_keys()
         db = get_db()
+        try:
+            chain_genesis_hash = resolve_chain_genesis_hash(db)
+        except PaymentIntentError as exc:
+            payload, status = payment_intent_failure_response("invoice_checkout", exc)
+            return jsonify(payload), status
         try:
             active_n = len(_fetch_mine_rows(db, statuses=("unpaid",)))
         except Exception:
@@ -443,8 +461,8 @@ def _mount_routes(app, deps: dict):
         db.execute(
             """INSERT INTO invoices
                (public_token, manage_token, title, description, amount_nch,
-                pay_to_address, status, created_at, expires_at, creator_key, purpose)
-               VALUES (?, ?, ?, ?, ?, ?, 'unpaid', ?, ?, ?, ?)""",
+                pay_to_address, status, created_at, expires_at, creator_key, purpose, chain_genesis_hash)
+               VALUES (?, ?, ?, ?, ?, ?, 'unpaid', ?, ?, ?, ?, ?)""",
             (
                 public_token,
                 manage_token,
@@ -456,6 +474,7 @@ def _mount_routes(app, deps: dict):
                 expires.isoformat(),
                 creator_key,
                 purpose,
+                chain_genesis_hash,
             ),
         )
         db.commit()
@@ -541,7 +560,7 @@ def _mount_routes(app, deps: dict):
     def api_invoice_verify(token):
         _rate_global = deps.get("_rate_global")
         if _rate_global and not _rate_global("inv_verify", limit=120, window=60):
-            return jsonify({"success": False, "error": "Service busy, try again later"}), 503
+            return jsonify({"success": False, "error": "Global request rate limit reached. Please retry shortly."}), 429
         if not _rate_ok(_rate_key("inv_verify"), limit=12, window=60):
             return jsonify({"success": False, "error": "Too many verification attempts"}), 429
 
@@ -600,6 +619,7 @@ def _mount_routes(app, deps: dict):
                 min_hours=int(row["amount_nch"]),
                 expected_address=row["pay_to_address"],
                 not_before=row["created_at"],
+                expected_chain_genesis_hash=row["chain_genesis_hash"],
             )
         except ExplorerUnavailable as exc:
             return jsonify(explorer_payload(exc)), 503

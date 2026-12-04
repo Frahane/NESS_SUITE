@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "release": "M5.3.1.12",
+  "title": "NESS BURN Transactional & Runtime Assurance",
+  "baseline": "M5.3.1.11 — NESS BURN Developer Platform UX & Progressive Disclosure",
+  "release_date": "2026-12-01",
+  "delivery_status": "SOURCE_DELIVERED_PRODUCTION_BLOCKED",
+  "qualification": {
+    "python": {
+      "command": "python -m pytest -q --ignore=tests/test_burn_download_quota.py",
+      "passed": 451,
+      "skipped": 9,
+      "subtests_passed": 79
+    },
+    "focused_payment_transaction_tests": {
+      "command": "python -m pytest -q tests/test_burn_api_transactional_assurance.py",
+      "passed": 8
+    },
+    "backup_restore_regression_tests": {
+      "command": "python -m pytest -q tests/test_backup_database.py",
+      "passed": 12
+    },
+    "focused_combined_tests": {
+      "command": "python -m pytest -q tests/test_burn_api_transactional_assurance.py tests/test_backup_database.py",
+      "passed": 20
+    },
+    "node": {
+      "command": "node --test tests/*.js",
+      "passed": 5,
+      "failed": 0
+    },
+    "python_compile": "PASS",
+    "javascript_syntax": "PASS",
+    "openapi_runtime_json_parity": "PASS"
+  },
+  "limitations": [
+    "Flask and Werkzeug are unavailable in the audit runtime; seven HTTP route tests remain skipped.",
+    "Two Chromium-dependent browser tests remain skipped; no rendered browser screenshot or visual audit is claimed.",
+    "tests/test_burn_download_quota.py was excluded because werkzeug.test is unavailable.",
+    "No live NCH settlement, production explorer verification, public HTTPS webhook delivery, WSGI deployment, offsite backup or production restore drill was performed.",
+    "SQLite rate limiting and webhook outbox remain single-host components; horizontal multi-host deployment requires shared distributed primitives and separate qualification."
+  ],
+  "production_gates": {
+    "api_sales_enabled": false,
+    "webhooks_enabled": false,
+    "sandbox_enabled": false,
+    "required_environment": {
+      "BURN_API_ENABLED": "0",
+      "BURN_API_WEBHOOKS_ENABLED": "0",
+      "BURN_API_SANDBOX_ENABLED": "0"
+    }
+  },
+  "changed_files": [
+    {
+      "path": "README.md",
+      "role": "Release history and entry point",
+      "sha256": "6884a59a733eb1291e90e835c4969fc7a7712ad933f380f8441c3c8ac542b202"
+    },
+    {
+      "path": "burn_public_api.py",
+      "role": "Locked payment activation and strict NCH amount validation",
+      "sha256": "cc6901cd692adb7bafc6a2b4edd38d440cae86ef5c847c386db721626c6b17b8"
+    },
+    {
+      "path": "docs/NESS_BURN_DEVELOPER_PLATFORM_M5_3_1_9.md",
+      "role": "Developer platform operational guidance",
+      "sha256": "15d8599a811bcd9fe12a1914d5902bf837da090d5efc9b721864376d714dfe83"
+    },
+    {
+      "path": "docs/NESS_BURN_PUBLIC_API_OPENAPI_3_1.json",
+      "role": "OpenAPI 3.1 verification contract",
+      "sha256": "d1ea6d704dd67262c93c60f55d706c2322056dcc561800be3d23d7844602afd1"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_12_BURN_API_TRANSACTIONAL_ASSURANCE_2026-12-01.md",
+      "role": "Release qualification report",
+      "sha256": "c6c78fdbe8c1d07da191c1faeccdca77c6d882c501f150e35bf4821adbd04d23"
+    },
+    {
+      "path": "scripts/backup_database.py",
+      "role": "Encrypted backup and restore integrity verifier",
+      "sha256": "b74f5cf77a73a3c5b124f939b3559b2a9e2b84a3213c907941b7b822d32f57ba"
+    },
+    {
+      "path": "tests/test_backup_database.py",
+      "role": "Backup/restore ledger regression tests",
+      "sha256": "b98038b103101e5b043c30aa191000a6a2037de4aec97f0993e7edb991383ca5"
+    },
+    {
+      "path": "tests/test_burn_api_transactional_assurance.py",
+      "role": "Payment transaction concurrency and rollback tests",
+      "sha256": "3e27bcbc750a1f6dc5efc05f3996623284dccf42f63a2ae0093429820ae07231"
+    }
+  ]
+}

@@ -17,18 +17,19 @@
     }
 
     let invitation;
-    let application;
-    try {
-      invitation = new URL(raw);
-      application = new URL(String(currentHref));
-    } catch (_) {
+    try { invitation = new URL(raw); }
+    catch (_) {
       return reject("This QR is not a complete NESS Voice invitation link or identity code.");
     }
     const secureScheme = invitation.protocol === "https:" ||
       (invitation.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(invitation.hostname));
-    if (!secureScheme || invitation.username || invitation.password || invitation.origin !== application.origin ||
+    // Invitation URLs are parsed as data envelopes only. The scanner never
+    // navigates to, fetches, or opens the origin embedded in the QR. This lets
+    // an identity move safely between a tunnel URL, canonical domain and local
+    // development alias without coupling the public identity to one hostname.
+    if (!secureScheme || invitation.username || invitation.password ||
         !/^\/voip\/?$/.test(invitation.pathname) || invitation.search) {
-      return reject("This QR does not point to this NESS Voice service. For your safety, external QR links are not opened automatically.");
+      return reject("This QR is not a secure NESS Voice invitation. External links are never opened automatically.");
     }
     const fragment = invitation.hash.startsWith("#") ? invitation.hash.slice(1) : invitation.hash;
     let params;

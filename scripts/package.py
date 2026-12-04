@@ -35,7 +35,7 @@ SKIP_FILES = {
 SKIP_GLOBS = [
     ".env.*", "*.db", "*.db-wal", "*.db-shm", "*.sqlite", "*.sqlite3", "*.pem",
     "*.key", "*.crt", "*.log", "*.pid", "*.sock", "*.py[cod]", "*.zip", "*.bak",
-    "*.bak_*", "*.old", "*.orig", "*_backup*", "*.swp", "*~",
+    "*.bak_*", "*.old", "*.orig", "*.swp", "*~",
 ]
 KEEP = {".env.example"}
 
@@ -48,12 +48,15 @@ SECRET = [
 
 
 def skipped(rel: Path) -> bool:
-    # Open Graph images are generated/managed in the operator's local runtime
-    # and intentionally omitted from portable source bundles to keep them light.
-    # Scope this narrowly: do not exclude unrelated directories named "og".
-    if rel.parts[:2] == ("static", "og"):
+    # Open Graph previews are deployment-local assets. Keep template metadata
+    # references, but never redistribute the user's locally maintained images.
+    if len(rel.parts) >= 2 and rel.parts[0] == "static" and rel.parts[1] == "og":
         return True
     if any(part in SKIP_DIRS for part in rel.parts[:-1]):
+        return True
+    # Exclude only generated backup directories, never legitimate source files
+    # such as tests/test_backup_database.py or scripts/backup_offsite.py.
+    if any(part.endswith("_backup") for part in rel.parts[:-1]):
         return True
     name = rel.name
     if name in KEEP:

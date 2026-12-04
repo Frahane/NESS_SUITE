@@ -41,7 +41,8 @@ from config import (
     SSH_TIERS,
 )
 from payment_security import payment_intent_is_live
-from payment_intents import create_payment_intent as persist_payment_intent, PaymentIntentError
+from payment_intents import (create_payment_intent as persist_payment_intent, PaymentIntentError,
+                              payment_intent_failure_response)
 
 try:
     from config import SSH_ALLOW_LOCAL_ACTIVATE
@@ -412,7 +413,7 @@ def register(app, deps: dict):
     @app.route("/api/ssh/keys", methods=["GET"])
     def api_ssh_list():
         if rate_global and not rate_global("ssh_list", limit=120, window=60):
-            return jsonify({"success": False, "error": "Service busy"}), 503
+            return jsonify({"success": False, "error": "Global request rate limit reached. Please retry shortly."}), 429
         if not rate_ok(rate_key("ssh_list"), limit=30, window=60):
             return jsonify({"success": False, "error": "Too many requests"}), 429
         owner = _owner()
@@ -434,7 +435,7 @@ def register(app, deps: dict):
     @app.route("/api/ssh/keys", methods=["POST"])
     def api_ssh_add():
         if rate_global and not rate_global("ssh_add", limit=60, window=60):
-            return jsonify({"success": False, "error": "Service busy"}), 503
+            return jsonify({"success": False, "error": "Global request rate limit reached. Please retry shortly."}), 429
         if not rate_ok(rate_key("ssh_add"), limit=10, window=60):
             return jsonify({"success": False, "error": "Too many requests"}), 429
         owner = _owner()
@@ -511,7 +512,7 @@ def register(app, deps: dict):
     @app.route("/api/ssh/keys/<int:kid>/activate", methods=["POST"])
     def api_ssh_activate(kid):
         if rate_global and not rate_global("ssh_act", limit=40, window=60):
-            return jsonify({"success": False, "error": "Service busy"}), 503
+            return jsonify({"success": False, "error": "Global request rate limit reached. Please retry shortly."}), 429
         if not rate_ok(rate_key("ssh_act"), limit=8, window=60):
             return jsonify({"success": False, "error": "Too many requests"}), 429
         owner = _owner()
@@ -598,7 +599,7 @@ def register(app, deps: dict):
     @app.route("/api/ssh/keys/<int:kid>", methods=["DELETE"])
     def api_ssh_revoke(kid):
         if rate_global and not rate_global("ssh_rev", limit=40, window=60):
-            return jsonify({"success": False, "error": "Service busy"}), 503
+            return jsonify({"success": False, "error": "Global request rate limit reached. Please retry shortly."}), 429
         if not rate_ok(rate_key("ssh_rev"), limit=10, window=60):
             return jsonify({"success": False, "error": "Too many requests"}), 429
         owner = _owner()
@@ -635,7 +636,7 @@ def register(app, deps: dict):
     @app.route("/api/ssh/intent", methods=["POST"])
     def api_ssh_intent():
         if rate_global and not rate_global("ssh_intent", limit=40, window=60):
-            return jsonify({"success": False, "error": "Service busy"}), 503
+            return jsonify({"success": False, "error": "Global request rate limit reached. Please retry shortly."}), 429
         if not rate_ok(rate_key("ssh_intent"), limit=12, window=60):
             return jsonify({"success": False, "error": "Too many requests"}), 429
         owner = _owner()
@@ -663,8 +664,8 @@ def register(app, deps: dict):
                 amount_nch=price, created_at=created, expires_at=expires_at,
             )
         except PaymentIntentError as exc:
-            print(f"[SSH] payment intent creation refused: {exc}")
-            return jsonify({"success": False, "error": str(exc)}), 503
+            payload, status = payment_intent_failure_response("ssh_checkout", exc)
+            return jsonify(payload), status
         return jsonify({
             "success": True,
             "intent_id": intent_id,
@@ -679,7 +680,7 @@ def register(app, deps: dict):
     @app.route("/api/ssh/verify", methods=["POST"])
     def api_ssh_verify():
         if rate_global and not rate_global("ssh_verify", limit=40, window=60):
-            return jsonify({"success": False, "error": "Service busy"}), 503
+            return jsonify({"success": False, "error": "Global request rate limit reached. Please retry shortly."}), 429
         if not rate_ok(rate_key("ssh_verify"), limit=12, window=60):
             return jsonify({"success": False, "error": "Too many verification attempts"}), 429
         owner = _owner()
@@ -730,6 +731,7 @@ def register(app, deps: dict):
                 min_hours=required_nch,
                 exact_amount=False,
                 not_before=intent["created_at"],
+                expected_chain_genesis_hash=intent["chain_genesis_hash"],
             )
         except Exception as exc:
             if ExplorerUnavailable and isinstance(exc, ExplorerUnavailable):

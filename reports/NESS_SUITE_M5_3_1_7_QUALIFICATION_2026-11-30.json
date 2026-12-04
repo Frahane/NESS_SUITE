@@ -1,0 +1,297 @@
+{
+  "backup_assurance": {
+    "live_remote_operation_performed": false,
+    "live_restore_drill_performed": false,
+    "local_backup": "AES-256-GCM authenticated SQLite online backup with integrity verification",
+    "marker_concurrency": "flock serialized marker update with stale-snapshot compare-and-swap",
+    "offsite_copy": "rclone copyto --immutable",
+    "offsite_restore_command": "scripts/backup_offsite.py restore-offsite",
+    "provider_side_object_lock_verified": false,
+    "pruning_order": "only after successful local backup and offsite verification",
+    "remote_byte_verification": "rclone check --download",
+    "restore_guarantees": [
+      "AES-256-GCM authentication",
+      "database size and SHA-256 validation",
+      "SQLite integrity_check",
+      "new destination only",
+      "private staging and output permissions"
+    ]
+  },
+  "critical_blockers": [
+    "No actual production host or deployment authorization available",
+    "Production domain, public DNS, TLS termination and trusted proxy are not configured or live-verified",
+    "Real MAIL_DOMAIN and public SMTP ingress/outbound delivery have not been qualified",
+    "Production dependencies (Flask, Waitress, aiosmtpd, bip_utils) are unavailable in this execution environment",
+    "Persistent production database/data paths, private volumes and separate backup mount are not provisioned here",
+    "Production backup encryption key, rclone config, remote target and rclone binary are not provisioned here",
+    "No real off-site upload, byte check, provider retention policy verification or disaster-recovery drill",
+    "NCH account xPub and HTTPS explorer endpoints are not configured in this environment",
+    "Native Suite token key, FCM and APNs credentials/configuration are not present",
+    "Web Push VAPID configuration/dependency and TURN relay are not configured",
+    "Android Gradle/SDK and physical Android 10 qualification are unavailable",
+    "macOS/Xcode and physical iPhone qualification are unavailable",
+    "Actual Git repository/index/history is not available for historical secret scan"
+  ],
+  "date": "2026-11-30",
+  "milestone": "M5.3.1.7",
+  "production_preflight": {
+    "blocker_count": 23,
+    "checks": [
+      {
+        "code": "runtime.environment",
+        "detail": "PRODUCTION_ENVIRONMENT_REQUIRED",
+        "status": "BLOCKED"
+      },
+      {
+        "code": "runtime.flask",
+        "detail": "FLASK_REQUIRED",
+        "status": "BLOCKED"
+      },
+      {
+        "code": "runtime.waitress",
+        "detail": "WAITRESS_REQUIRED",
+        "status": "BLOCKED"
+      },
+      {
+        "code": "runtime.dotenv",
+        "detail": "PYTHON_DOTENV_REQUIRED_FOR_PROTECTED_ENV_LOADING",
+        "status": "PASS"
+      },
+      {
+        "code": "runtime.smtp_dependency",
+        "detail": "AIOSMTPD_REQUIRED_FOR_TEMPMAIL",
+        "status": "BLOCKED"
+      },
+      {
+        "code": "runtime.crypto",
+        "detail": "CRYPTOGRAPHY_REQUIRED",
+        "status": "PASS"
+      },
+      {
+        "code": "runtime.xpub_dependency",
+        "detail": "BIP_UTILS_REQUIRED_FOR_XPUB",
+        "status": "BLOCKED"
+      },
+      {
+        "code": "runtime.webpush_dependency",
+        "detail": "PYWEBPUSH_REQUIRED_FOR_BROWSER_PUSH",
+        "status": "DEGRADED"
+      },
+      {
+        "code": "security.debug_disabled",
+        "detail": "FLASK_DEBUG_MUST_BE_DISABLED",
+        "status": "PASS"
+      },
+      {
+        "code": "network.loopback_bind",
+        "detail": "WSGI_MUST_BIND_LOOPBACK_BEHIND_TLS_PROXY",
+        "status": "PASS"
+      },
+      {
+        "code": "network.http_port",
+        "detail": "VALID_HTTP_PORT_REQUIRED",
+        "status": "PASS"
+      },
+      {
+        "code": "network.tls_termination_ack",
+        "detail": "EXPLICIT_PUBLIC_TLS_TERMINATION_ACK_REQUIRED",
+        "status": "BLOCKED"
+      },
+      {
+        "code": "network.trusted_proxy",
+        "detail": "LOOPBACK_REVERSE_PROXY_MUST_BE_TRUSTED",
+        "status": "BLOCKED"
+      },
+      {
+        "code": "network.public_https_origin",
+        "detail": "CANONICAL_PUBLIC_HTTPS_ORIGIN_REQUIRED",
+        "status": "BLOCKED"
+      },
+      {
+        "code": "network.mail_domain",
+        "detail": "REAL_MAIL_DOMAIN_REQUIRED",
+        "status": "BLOCKED"
+      },
+      {
+        "code": "network.smtp_public_ingress",
+        "detail": "PUBLIC_MX_PORT_25_OR_EXPLICIT_EXTERNAL_FORWARD_REQUIRED",
+        "status": "PASS"
+      },
+      {
+        "code": "security.environment_file_permissions",
+        "detail": "PROJECT_ENV_FILE_MUST_BE_PRIVATE_MODE_0600",
+        "status": "PASS"
+      },
+      {
+        "code": "security.hsts",
+        "detail": "HSTS_MINIMUM_ONE_YEAR_REQUIRED",
+        "status": "PASS"
+      },
+      {
+        "code": "storage.persistent_database",
+        "detail": "ABSOLUTE_PERSISTENT_DB_PATH_REQUIRED",
+        "status": "PASS"
+      },
+      {
+        "code": "storage.database_directory",
+        "detail": "DATABASE_DIRECTORY_MUST_EXIST_AND_BE_WRITABLE",
+        "status": "BLOCKED"
+      },
+      {
+        "code": "storage.database_permissions",
+        "detail": "DATABASE_MUST_NOT_BE_GROUP_OR_WORLD_ACCESSIBLE",
+        "status": "PASS"
+      },
+      {
+        "code": "storage.burn_directory",
+        "detail": "BURN_STORAGE_DIR_MUST_BE_ABSOLUTE_PRIVATE_WRITABLE_DIRECTORY",
+        "status": "BLOCKED"
+      },
+      {
+        "code": "storage.objects_directory",
+        "detail": "STORAGE_DIR_MUST_BE_ABSOLUTE_PRIVATE_WRITABLE_DIRECTORY",
+        "status": "BLOCKED"
+      },
+      {
+        "code": "storage.burn_lock_state",
+        "detail": "BURN_UNLOCK_LOCK_PATH_MUST_BE_PRIVATE_DB_DATA_VOLUME",
+        "status": "BLOCKED"
+      },
+      {
+        "code": "storage.console_state",
+        "detail": "CONSOLE_STATE_PATH_MUST_BE_PRIVATE_DB_DATA_VOLUME",
+        "status": "BLOCKED"
+      },
+      {
+        "code": "backup.directory",
+        "detail": "ABSOLUTE_PRIVATE_BACKUP_DIRECTORY_OUTSIDE_SOURCE_AND_DATABASE_VOLUME_REQUIRED",
+        "status": "BLOCKED"
+      },
+      {
+        "code": "backup.separate_storage",
+        "detail": "BACKUP_DIRECTORY_MUST_BE_ON_A_DISTINCT_MOUNT_OR_STORAGE_DEVICE",
+        "status": "BLOCKED"
+      },
+      {
+        "code": "backup.encryption_key",
+        "detail": "EXTERNAL_32_BYTE_BASE64URL_BACKUP_ENCRYPTION_KEY_REQUIRED",
+        "status": "BLOCKED"
+      },
+      {
+        "code": "backup.scheduler",
+        "detail": "AUTOMATED_DAILY_BACKUP_SCHEDULER_REQUIRED",
+        "status": "BLOCKED"
+      },
+      {
+        "code": "backup.offsite_target",
+        "detail": "RCLONE_REMOTE_TARGET_REQUIRED",
+        "status": "BLOCKED"
+      },
+      {
+        "code": "backup.offsite_config",
+        "detail": "RCLONE_CONFIG_MUST_BE_ABSOLUTE_REGULAR_NON_SYMLINK_MODE_0600",
+        "status": "BLOCKED"
+      },
+      {
+        "code": "backup.offsite_tool",
+        "detail": "RCLONE_BINARY_REQUIRED_FOR_VERIFIED_OFFSITE_BACKUP",
+        "status": "BLOCKED"
+      },
+      {
+        "code": "payments.account_xpub",
+        "detail": "NCH_ACCOUNT_XPUB_REQUIRED",
+        "status": "BLOCKED"
+      },
+      {
+        "code": "payments.explorer_https",
+        "detail": "HTTPS_EXPLORER_ORIGINS_REQUIRED",
+        "status": "BLOCKED"
+      },
+      {
+        "code": "voip.turn_relay",
+        "detail": "TURN_RELAY_AND_STATIC_AUTH_SECRET_REQUIRED_FOR_GLOBAL_VOICE_RELIABILITY",
+        "status": "DEGRADED"
+      },
+      {
+        "code": "native_push.token_encryption_key",
+        "detail": "DEDICATED_32_BYTE_NATIVE_SUITE_TOKEN_KEY_REQUIRED",
+        "status": "DEGRADED"
+      },
+      {
+        "code": "native_push.fcm",
+        "detail": "ANDROID_NATIVE_PUSH_NOT_ENABLED",
+        "status": "DEGRADED"
+      },
+      {
+        "code": "native_push.apns",
+        "detail": "IOS_NATIVE_PUSH_NOT_ENABLED",
+        "status": "DEGRADED"
+      },
+      {
+        "code": "push.vapid",
+        "detail": "MATCHING_VAPID_P256_PAIR_SUBSCRIPTION_KEY_AND_PYWEBPUSH_REQUIRED",
+        "status": "DEGRADED"
+      }
+    ],
+    "degraded_count": 6,
+    "full_suite_ready": false,
+    "scope": "Local configuration and dependency preflight only; no live DNS, TLS, chain, SMTP delivery, provider send, or physical native-device qualification is asserted.",
+    "status": "BLOCKED"
+  },
+  "production_release_approved": false,
+  "project": "NESS SUITE",
+  "repository_inventory": {
+    "archive_integrity": "PASS",
+    "baseline_m5_3_1_6_files": 309,
+    "deleted_files": 0,
+    "executable_mode_preserved_for": "scripts/backup_cycle.sh",
+    "final_git_staged_files": 325,
+    "git_add_simulation": "PASS",
+    "gitignore_defect_found_and_fixed": "The broad *_backup* pattern excluded legitimate tests/test_backup_*.py files; narrowed to backup directories and regression-tested.",
+    "modified_files": 10,
+    "newly_tracked_files": 16
+  },
+  "runtime_qualification": {
+    "android10_physical_device": "NOT_AVAILABLE",
+    "android_gradle_build": "NOT_PERFORMED_TOOLCHAIN_UNAVAILABLE",
+    "fcm_apns_live_send_receive": "NOT_PERFORMED",
+    "ios_xcode_build": "NOT_PERFORMED_PLATFORM_UNAVAILABLE",
+    "iphone_physical_device": "NOT_AVAILABLE",
+    "m5_3_1_6_physical_scenarios_proven": 0,
+    "m5_3_1_6_physical_scenarios_total": 39
+  },
+  "schema_version": 1,
+  "scope_warning": "The preflight result describes this execution environment only. It is not an inspection of a named production host. No real provider, network, financial-chain, SMTP, or physical-device operation is claimed.",
+  "source_hardening": "PASS",
+  "status": "BLOCKED",
+  "title": "Production Runtime Hardening, Off-site Backup Assurance & Recovery",
+  "verification": {
+    "deployment_source_audit": {
+      "files_scanned": 326,
+      "findings": 0,
+      "scope": "current source tree only; not Git history",
+      "status": "HEALTHY"
+    },
+    "new_offsite_restore_tests": {
+      "passed": 3
+    },
+    "node": {
+      "failed": 0,
+      "passed": 98,
+      "skipped": 0
+    },
+    "python": {
+      "excluded_module": "tests/test_burn_download_quota.py",
+      "exclusion_reason": "werkzeug.test is unavailable in this environment",
+      "passed": 377,
+      "skipped": 2,
+      "subtests_passed": 79,
+      "warnings": 2
+    },
+    "python_syntax": "PASS",
+    "shell_syntax": "PASS",
+    "targeted_backup_runtime_deployment_tests": {
+      "passed": 37
+    }
+  }
+}

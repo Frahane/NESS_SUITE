@@ -83,6 +83,49 @@ port_free() {
   fi
 }
 
+write_user_backup_units() {
+  local unit_dir="$1" install_dir="$2" backup_dir="$3"
+  mkdir -p "$unit_dir"
+  cat > "${unit_dir}/${APP_NAME}-backup.service" <<EOF
+[Unit]
+Description=NESS Suite encrypted SQLite backup
+After=${APP_NAME}.service
+Requires=${APP_NAME}.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=${install_dir}
+Environment=PATH=${install_dir}/.venv/bin:/usr/bin
+Environment=NESS_ENV=production
+ExecStart=${install_dir}/scripts/backup_cycle.sh
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadOnlyPaths=${install_dir}/data
+ReadWritePaths=${backup_dir}
+UMask=0077
+LimitNOFILE=4096
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+SystemCallArchitectures=native
+EOF
+  cat > "${unit_dir}/${APP_NAME}-backup.timer" <<EOF
+[Unit]
+Description=Daily NESS Suite encrypted backup schedule
+
+[Timer]
+OnCalendar=*-*-* 02:30:00
+RandomizedDelaySec=15m
+Persistent=true
+Unit=${APP_NAME}-backup.service
+
+[Install]
+WantedBy=timers.target
+EOF
+}
+
 write_user_unit() {
   local unit_dir="$1" install_dir="$2" http_port="$3"
   mkdir -p "$unit_dir"
@@ -95,10 +138,22 @@ After=default.target
 Type=simple
 WorkingDirectory=${install_dir}
 Environment=PATH=${install_dir}/.venv/bin:/usr/bin
-EnvironmentFile=-${install_dir}/.env
-ExecStart=${install_dir}/.venv/bin/python app.py
+Environment=NESS_ENV=production
+ExecStart=${install_dir}/.venv/bin/python scripts/serve.py
 Restart=on-failure
 RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=${install_dir}/data ${install_dir}/burn_data ${install_dir}/storage_data
+UMask=0077
+LimitNOFILE=65536
+TasksMax=256
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+SystemCallArchitectures=native
 
 [Install]
 WantedBy=default.target
@@ -123,16 +178,38 @@ EOF
   ok "Source: $SRC"
   PY="$(detect_python)" || die "Python ${MIN_PYTHON}+ required (no root to install it)."
   ok "Python: $PY ($("$PY" --version 2>&1))"
+  "$PY" "$SRC/scripts/deployment_source_audit.py" --root "$SRC" || die "Deployment source audit found sensitive files or key material. Remove them before copying."
+  ok "Deployment source tree contains no detected private credentials"
 
-  local INSTALL_DIR HTTP_BIND HTTP_PORT MAIL_DOMAIN
+  local INSTALL_DIR BACKUP_DIR HTTP_BIND HTTP_PORT MAIL_DOMAIN DOMAIN SMTP_FORWARD TLS_EXTERNAL_READY ALLOW_DEGRADED
   ask INSTALL_DIR "Install directory" "$DEFAULT_DIR"
-  ask HTTP_BIND "HTTP bind (0.0.0.0 if you need external access)" "0.0.0.0"
+  [[ "$INSTALL_DIR" == /* && "$INSTALL_DIR" != *[[:space:]]* ]] || die "Install directory must be absolute and contain no whitespace."
+  ask BACKUP_DIR "Encrypted backup directory (must be on a separate mounted volume)" "$HOME/ness-suite-backups"
+  [[ "$BACKUP_DIR" == /* && "$BACKUP_DIR" != *[[:space:]]* && "$BACKUP_DIR" != "$INSTALL_DIR" && "$BACKUP_DIR" != "$INSTALL_DIR"/* ]] || die "Backup directory must be absolute, space-free and outside the application installation."
+  local BACKUP_REMOTE RCLONE_CONFIG
+  if [[ "${NESS_DEPLOY_REUSE_ENV:-0}" != "1" ]]; then
+    ask BACKUP_REMOTE "Off-host rclone destination (remote:path; mandatory)" "ness-offsite:ness-suite/production"
+    ask RCLONE_CONFIG "Private rclone config file (mode 600, owned by this account)" "$HOME/.config/rclone/rclone.conf"
+  else
+    BACKUP_REMOTE=""; RCLONE_CONFIG=""
+  fi
+  ask HTTP_BIND "HTTP bind (production requires loopback behind a TLS proxy)" "127.0.0.1"
+  [[ "$HTTP_BIND" == "127.0.0.1" ]] || die "Production WSGI must bind to 127.0.0.1 behind the trusted TLS proxy."
   ask HTTP_PORT "HTTP port (>1024 without root)" "$DEFAULT_HTTP_PORT"
-  [[ "$HTTP_PORT" -gt 1024 ]] 2>/dev/null || warn "Port $HTTP_PORT may require privileges — prefer 5000/8080."
-  ask MAIL_DOMAIN "MAIL_DOMAIN" "example.com"
+  [[ "$HTTP_PORT" -gt 1024 ]] 2>/dev/null || die "Use an unprivileged HTTP port above 1024."
+  ask DOMAIN "Public HTTPS hostname (required for production)" ""
+  [[ ${#DOMAIN} -le 253 && "$DOMAIN" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$ ]] || die "A valid DNS hostname is required."
+  ask MAIL_DOMAIN "MAIL_DOMAIN (must have public MX/A records)" "$DOMAIN"
+  [[ ${#MAIL_DOMAIN} -le 253 && "$MAIL_DOMAIN" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$ ]] || die "A valid MAIL_DOMAIN hostname is required."
+  ask_yn TLS_EXTERNAL_READY "Is a local reverse proxy already serving valid public HTTPS, forwarding to 127.0.0.1:$HTTP_PORT and overwriting X-Forwarded-* headers?" "N"
+  [[ "$TLS_EXTERNAL_READY" == "1" ]] || die "User-space deployment requires a preconfigured same-host HTTPS reverse proxy. Direct public HTTP is forbidden."
+  ask_yn ALLOW_DEGRADED "Allow a limited production rollout when optional FCM/APNs/TURN/Web Push providers are not configured?" "N"
+  ask_yn SMTP_FORWARD "Does your provider forward public TCP/25 to this account's TCP/2525?" "N"
+  [[ "$SMTP_FORWARD" == "1" ]] || die "No-root deployment cannot bind public TCP/25. Configure provider SMTP forwarding before production deployment."
 
   local USE_XPUB NCH_ADDR NCH_ACCOUNT_XPUB EXPLORERS
-  ask_yn USE_XPUB "Enable unique BIP44 xPub deposit addresses (recommended; requires the Account xPub)?" "Y"
+  ask_yn USE_XPUB "Enable unique BIP44 xPub deposit addresses (mandatory for production)?" "Y"
+  [[ "$USE_XPUB" == "1" ]] || die "Production payments require unique xPub-derived deposit addresses; legacy shared-address mode is not accepted."
   if [[ "$USE_XPUB" == "1" ]]; then
     # Collect the minimum required public key only after dependency install,
     # immediately before validation and protected .env generation.
@@ -156,8 +233,15 @@ EOF
   fi
 
   local USE_SYSTEMD_USER START_NOW
-  ask_yn USE_SYSTEMD_USER "Enable systemd --user service (survives logout if lingering on)?" "Y"
-  ask_yn START_NOW "Start the app now?" "Y"
+  ask_yn USE_SYSTEMD_USER "Enable systemd --user app + encrypted-backup timer (required for production)?" "Y"
+  [[ "$USE_SYSTEMD_USER" == "1" ]] || die "Production user deployment requires a managed systemd --user service and daily backup timer."
+  have systemctl || die "systemctl is required for a managed production service and backup timer."
+  systemctl --user show-environment >/dev/null 2>&1 || die "systemd --user manager is unavailable for this account."
+  have loginctl || die "loginctl is required to verify persistent systemd --user operation."
+  LINGER_STATE="$(loginctl show-user "$USER" -p Linger --value 2>/dev/null || true)"
+  [[ "$LINGER_STATE" == "yes" ]] || die "Enable lingering first: sudo loginctl enable-linger $USER. A user timer without lingering is not production-safe."
+  ask_yn START_NOW "Start the app and pass public readiness now?" "Y"
+  [[ "$START_NOW" == "1" ]] || die "Production deployment requires immediate startup and public readiness verification."
 
   if ! port_free "$HTTP_PORT"; then
     warn "Port $HTTP_PORT looks busy — choose another if start fails."
@@ -171,17 +255,37 @@ EOF
   info "Installing into $INSTALL_DIR…"
   mkdir -p "$INSTALL_DIR"
   if have rsync; then
-    rsync -a \
+    rsync -a --checksum \
       --exclude '.git/' \
       --exclude '.venv/' \
       --exclude '__pycache__/' \
       --exclude '*.db' \
       --exclude 'burn_data/' \
       --exclude 'storage_data/' \
+      --exclude 'data/' \
+      --exclude 'instance/' \
+      --exclude 'console_state.json' \
+      --exclude 'burn_unlock_locks.json' \
       --exclude 'static/og/' \
       --exclude 'app_flat_backup.py' \
       --exclude '.pytest_cache/' \
-      --exclude '.env' \
+      --exclude '.env' --exclude '.env.*' \
+      --exclude '*.pem' --exclude '*.key' --exclude '*.p8' \
+      --exclude '*.p12' --exclude '*.pfx' --exclude '*.jks' --exclude '*.keystore' \
+      --exclude '*.mobileprovision' --exclude '*.provisionprofile' \
+      --exclude '*.cer' --exclude '*.crt' --exclude '*.der' --exclude '*.csr' \
+      --exclude 'google-services.json' --exclude 'GoogleService-Info.plist' \
+      --exclude '*service-account*.json' --exclude '*service_account*.json' \
+      --exclude 'firebase-adminsdk*.json' --exclude 'credentials.json' --exclude 'token.json' \
+      --exclude '*token*.json' --exclude '*client-secret*.json' --exclude '*client_secret*.json' \
+      --exclude '.npmrc' --exclude '.pypirc' --exclude '.netrc' --exclude '.git-credentials' --exclude 'rclone.conf' \
+      --exclude '.aws/' --exclude '.azure/' --exclude '.gcloud/' --exclude '.kube/' \
+      --exclude '.ssh/' --exclude '.gnupg/' --exclude '.secrets/' --exclude '.credentials/' \
+      --exclude '.firebase/' --exclude '.terraform/' --exclude '.direnv/' \
+      --exclude 'uploads/' --exclude 'tmp_uploads/' --exclude 'private_data/' --exclude 'data_private/' \
+      --exclude 'flask_session/' --exclude 'cache/' --exclude 'logs/' \
+      --exclude '*.sqlite' --exclude '*.sqlite3' --exclude '*.sqlite-*' --exclude '*.sqlite3-*' \
+      --exclude '*.db-*' --exclude '*.wal' --exclude '*.shm' --exclude '*.nessbak' \
       "$SRC/" "$INSTALL_DIR/"
   else
     # Copy every root Python module, including payment_intents/nch_xpub and
@@ -201,6 +305,7 @@ EOF
     done
   fi
   mkdir -p "$INSTALL_DIR/data" "$INSTALL_DIR/burn_data" "$INSTALL_DIR/storage_data"
+  chmod 700 "$INSTALL_DIR/data" "$INSTALL_DIR/burn_data" "$INSTALL_DIR/storage_data"
   ok "Files in place"
 
   # ── venv ────────────────────────────────────────────────────────────────
@@ -225,16 +330,50 @@ EOF
   fi
 
   # ── .env ────────────────────────────────────────────────────────────────
-  local ENV_FILE="$INSTALL_DIR/.env"
-  if [[ -f "$ENV_FILE" ]]; then
-    warn ".env exists — writing ${ENV_FILE}.new only"
+  local ENV_FILE="$INSTALL_DIR/.env" ENV_WRITE=1 ENV_PENDING=0
+  if [[ -f "$ENV_FILE" && "${NESS_DEPLOY_REUSE_ENV:-0}" == "1" ]]; then
+    ENV_WRITE=0
+    ok "Reusing the already reviewed .env without modifying it"
+  elif [[ -f "$ENV_FILE" ]]; then
+    warn ".env exists — writing ${ENV_FILE}.new only; existing secrets are preserved"
     ENV_FILE="${ENV_FILE}.new"
+    ENV_PENDING=1
   fi
+  if [[ "$ENV_WRITE" == "0" ]]; then
+    mapfile -t _BACKUP_ENV < <("$INSTALL_DIR/.venv/bin/python" -c 'from dotenv import dotenv_values; import sys; d=dotenv_values(sys.argv[1]); print(d.get("NESS_BACKUP_DIR", "")); print(d.get("NESS_BACKUP_OFFSITE_REMOTE", "")); print(d.get("NESS_RCLONE_CONFIG", ""))' "$INSTALL_DIR/.env")
+    [[ "${#_BACKUP_ENV[@]}" -eq 3 ]] || die "Reviewed .env backup configuration could not be parsed."
+    BACKUP_DIR="${_BACKUP_ENV[0]}"; BACKUP_REMOTE="${_BACKUP_ENV[1]}"; RCLONE_CONFIG="${_BACKUP_ENV[2]}"
+    [[ "$BACKUP_DIR" == /* && "$BACKUP_DIR" != "$INSTALL_DIR" && "$BACKUP_DIR" != "$INSTALL_DIR"/* ]] || die "Reviewed .env has an invalid NESS_BACKUP_DIR."
+    [[ "$BACKUP_REMOTE" =~ ^[A-Za-z0-9_-]+:[A-Za-z0-9._/-]{1,512}$ && "$BACKUP_REMOTE" != *..* && "$BACKUP_REMOTE" != *//* ]] || die "Reviewed .env has an invalid offsite target."
+    [[ "$RCLONE_CONFIG" == /* && -f "$RCLONE_CONFIG" && ! -L "$RCLONE_CONFIG" && "$(stat -c '%a' "$RCLONE_CONFIG")" == "600" && "$(stat -c '%u' "$RCLONE_CONFIG")" == "$EUID" ]] || die "Reviewed .env has an invalid or exposed rclone config."
+  fi
+  [[ "$BACKUP_REMOTE" =~ ^[A-Za-z0-9_-]+:[A-Za-z0-9._/-]{1,512}$ && "$BACKUP_REMOTE" != *..* && "$BACKUP_REMOTE" != *//* ]] || die "A valid off-host rclone target is mandatory."
+  [[ "$RCLONE_CONFIG" == /* && "$RCLONE_CONFIG" != *[[:space:]]* && -f "$RCLONE_CONFIG" && ! -L "$RCLONE_CONFIG" ]] || die "A valid absolute, non-symlink rclone config is mandatory."
+  [[ "$(stat -c '%a' "$RCLONE_CONFIG")" == "600" && "$(stat -c '%u' "$RCLONE_CONFIG")" == "$EUID" ]] || die "Rclone config must be owned by this account with exact mode 0600."
+  have rclone || die "rclone is required for mandatory off-host encrypted backup replication."
   umask 077
+  local NESS_BACKUP_ENCRYPTION_KEY=""
+  if [[ "$ENV_WRITE" == "1" ]]; then
+    ask_secret NESS_BACKUP_ENCRYPTION_KEY "External NESS_BACKUP_ENCRYPTION_KEY (32 random bytes, base64url; keep a second copy off this host)"
+    printf '%s' "$NESS_BACKUP_ENCRYPTION_KEY" | "$PY" -c 'import base64,re,sys; v=sys.stdin.read().strip(); assert re.fullmatch(r"[A-Za-z0-9_-]{43}",v) and len(base64.urlsafe_b64decode(v+"="))==32 and base64.urlsafe_b64encode(base64.urlsafe_b64decode(v+"=")).decode().rstrip("=")==v, "invalid 32-byte base64url key"' \
+      || die "A valid externally backed-up 32-byte base64url backup key is mandatory."
+    local BACKUP_KEY_ESCROWED
+    ask_yn BACKUP_KEY_ESCROWED "Have you stored this backup key in an independent offline/password-manager vault?" "N"
+    [[ "$BACKUP_KEY_ESCROWED" == "1" ]] || die "Backup key escrow must be confirmed before generating production configuration."
   cat > "$ENV_FILE" <<EOF
 # User deploy — $(date -u +%Y-%m-%dT%H:%MZ)
-# No root: SMTP binds fallback port only (not public MX on :25)
+# No root: SMTP binds local port 2525; provider must forward public MX TCP/25.
 
+NESS_ENV=production
+NESS_PUBLIC_TLS_TERMINATED=1
+NESS_SMTP_EXTERNAL_PORT_FORWARD=1
+NESS_PRODUCTION_ALLOW_DEGRADED=$ALLOW_DEGRADED
+NESS_BACKUP_DIR=$BACKUP_DIR
+NESS_BACKUP_ENCRYPTION_KEY=$NESS_BACKUP_ENCRYPTION_KEY
+NESS_BACKUP_SCHEDULER_ENABLED=$USE_SYSTEMD_USER
+NESS_BACKUP_OFFSITE_REMOTE=$BACKUP_REMOTE
+NESS_RCLONE_CONFIG=$RCLONE_CONFIG
+PUBLIC_BASE_URL=https://$DOMAIN
 MAIL_DOMAIN=$MAIL_DOMAIN
 HTTP_HOST=$HTTP_BIND
 HTTP_PORT=$HTTP_PORT
@@ -242,6 +381,7 @@ SMTP_HOST=127.0.0.1
 SMTP_PORT=2525
 SMTP_FALLBACK_PORT=2525
 DB_PATH=$INSTALL_DIR/data/ness_suite.db
+BURN_UNLOCK_LOCK_PATH=$INSTALL_DIR/data/burn_unlock_locks.json
 
 NCH_XPUB_ENABLED=$USE_XPUB
 NCH_XPUB_WALLET_ID=privateness-treasury
@@ -256,32 +396,39 @@ TRUSTED_PROXIES=127.0.0.1,::1
 FLASK_DEBUG=0
 
 BURN_STORAGE_DIR=$INSTALL_DIR/burn_data
+STORAGE_DIR=$INSTALL_DIR/storage_data
+CONSOLE_STATE_PATH=$INSTALL_DIR/data/console_state.json
 
 EMERCOIN_RPC_URL=$EMC_URL
 EMERCOIN_RPC_USER=$EMC_USER
 EMERCOIN_RPC_PASS=$EMC_PASS
 SSH_ALLOW_LOCAL_ACTIVATE=0
 EOF
+  fi
   unset NCH_ACCOUNT_XPUB
   chmod 600 "$ENV_FILE" 2>/dev/null || true
-  if [[ "$ENV_FILE" == *.new ]]; then
-    warn "Merge $ENV_FILE into $INSTALL_DIR/.env then restart"
-  else
+  mkdir -p "$BACKUP_DIR"
+  chmod 700 "$BACKUP_DIR"
+  [[ "$(stat -c '%d' "$BACKUP_DIR")" != "$(stat -c '%d' "$INSTALL_DIR/data")" ]] \
+    || die "Backup directory is on the same filesystem as live data. Mount a separate backup volume; refusing single-disk backup."
+  if [[ "$ENV_PENDING" == "1" ]]; then
+    warn "Review and merge $ENV_FILE into $INSTALL_DIR/.env, then rerun with NESS_DEPLOY_REUSE_ENV=1."
+  elif [[ "$ENV_WRITE" == "1" ]]; then
     ok "Wrote $ENV_FILE (mode 600)"
+  else
+    ok "Existing .env retained unchanged."
   fi
+  [[ "$ENV_PENDING" == "0" ]] || die "Reviewed environment merge required before production service creation."
 
   # ── helper scripts ──────────────────────────────────────────────────────
   cat > "$INSTALL_DIR/start.sh" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$INSTALL_DIR"
-# shellcheck disable=SC1091
-source .venv/bin/activate
-set -a
-# shellcheck disable=SC1091
-source .env
-set +a
-exec python app.py
+# Do not source .env as shell code. The Python preflight and config layer
+# parse it with python-dotenv; this preserves special characters safely.
+export NESS_ENV=production
+exec .venv/bin/python scripts/serve.py
 EOF
   chmod +x "$INSTALL_DIR/start.sh"
 
@@ -303,17 +450,14 @@ EOF
   if [[ "$USE_SYSTEMD_USER" == "1" ]] && have systemctl; then
     local UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
     write_user_unit "$UNIT_DIR" "$INSTALL_DIR" "$HTTP_PORT"
-    systemctl --user daemon-reload 2>/dev/null || true
-    if systemctl --user enable "${APP_NAME}.service" 2>/dev/null; then
-      ok "systemd --user unit enabled"
-      info "If the service dies after logout: sudo loginctl enable-linger \$USER"
-      info "(requires an admin once — without it, use screen/tmux + start.sh)"
-    else
-      warn "systemctl --user enable failed — use ./start.sh in tmux/screen instead"
-      USE_SYSTEMD_USER=0
-    fi
+    write_user_backup_units "$UNIT_DIR" "$INSTALL_DIR" "$BACKUP_DIR"
+    systemctl --user daemon-reload
+    systemctl --user enable "${APP_NAME}.service"
+    systemctl --user enable "${APP_NAME}-backup.timer"
+    ok "Managed app service and daily encrypted-backup timer enabled"
+    info "The administrator must enable lingering once: sudo loginctl enable-linger $USER"
   else
-    USE_SYSTEMD_USER=0
+    die "Managed systemd --user app and backup timer are mandatory for production."
   fi
 
   # ── start ───────────────────────────────────────────────────────────────
@@ -323,9 +467,15 @@ EOF
       sleep 1
       if systemctl --user is-active --quiet "${APP_NAME}.service" 2>/dev/null; then
         ok "Service running (systemd --user)"
+        if ! systemctl --user start "${APP_NAME}-backup.service"; then
+          systemctl --user stop "${APP_NAME}.service" 2>/dev/null || true
+          die "Initial encrypted local+offsite backup failed; application stopped."
+        fi
+        systemctl --user start "${APP_NAME}-backup.timer"
+        ok "Initial encrypted backup completed; daily backup timer enabled"
       else
-        warn "systemd --user start failed — try: $INSTALL_DIR/start.sh"
         systemctl --user status "${APP_NAME}.service" --no-pager 2>/dev/null || true
+        die "Managed application service did not become active; refusing a partial production deployment."
       fi
     else
       if have tmux; then
@@ -342,6 +492,27 @@ EOF
     fi
   fi
 
+  if [[ "$START_NOW" == "1" ]]; then
+    have curl || die "curl is required for the public HTTPS readiness gate."
+    local READY=0
+    for _ in $(seq 1 30); do
+      if curl --fail --silent --show-error --max-time 5 "https://$DOMAIN/health/ready" >/dev/null 2>&1; then
+        READY=1
+        break
+      fi
+      sleep 1
+    done
+    if [[ "$READY" != "1" ]]; then
+      if [[ "$USE_SYSTEMD_USER" == "1" ]]; then
+        systemctl --user stop "${APP_NAME}.service" 2>/dev/null || true
+      else
+        pkill -f "$INSTALL_DIR/.venv/bin/python scripts/serve.py" 2>/dev/null || true
+      fi
+      die "Public HTTPS readiness failed. The service was stopped; verify proxy, DNS, SMTP and logs."
+    fi
+    ok "Public HTTPS /health/ready verified"
+  fi
+
   echo
   ok "User deploy complete"
   cat <<EOF
@@ -355,10 +526,9 @@ ${C_BOLD}Paths${C_RST}
 
 ${C_BOLD}Limits without root${C_RST}
   • No bind on port 25 → SMTP uses 2525 (local tests only, not public MX)
-  • No system nginx/certbot → put a reverse proxy in front if your host provides one,
-    or expose ${HTTP_BIND}:${HTTP_PORT} if the firewall allows your user ports
-  • systemd --user may stop on logout unless admin runs: loginctl enable-linger $USER
-  • Fallback: keep the process in tmux/screen
+  • A same-host HTTPS reverse proxy is mandatory; WSGI binds loopback and is never exposed directly
+  • systemd lingering verified: the app and encrypted backup timer persist across logout
+  • Offsite backup destination: $BACKUP_REMOTE (rclone byte-verification required)
 
 ${C_BOLD}Useful commands${C_RST}
   curl -s http://127.0.0.1:${HTTP_PORT}/ | head

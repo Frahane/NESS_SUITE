@@ -9,7 +9,12 @@ import java.util.Map;
 public final class IncomingCallMessagingService extends FirebaseMessagingService {
     @Override public void onNewToken(String token) {
         super.onNewToken(token);
+        // The FCM token is shared by the Voice and ordinary Suite transports,
+        // but their server registrations are independent. Refresh both grants
+        // whenever Firebase rotates the token; the Suite scheduler is a no-op
+        // unless the user has explicitly opted into at least one Suite service.
         NativePushRegistrar.schedule(getApplicationContext());
+        NativeSuiteNotificationRegistrar.schedule(getApplicationContext());
     }
 
     @Override public void onMessageReceived(RemoteMessage message) {
@@ -61,6 +66,7 @@ public final class IncomingCallMessagingService extends FirebaseMessagingService
         if (data.size() != 5 || !data.keySet().containsAll(java.util.Arrays.asList("type", "service", "event_type", "event_id", "expires_at")) ||
             entry == null || eventId == null || !SuiteNotificationContract.EVENT_ID.matcher(eventId).matches() ||
             expiresAt <= now || expiresAt > now + SuiteNotificationContract.MAX_TTL_SECONDS) return;
+        NativeSuiteNotificationRegistrar.acknowledge(this, service, eventId, expiresAt, "received");
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
         if (!NativeCallAlertService.notificationsEnabled(this)) return;
@@ -69,7 +75,7 @@ public final class IncomingCallMessagingService extends FirebaseMessagingService
         String key = "event_" + eventId;
         long deliveredAt = prefs.getLong(key, 0L);
         if (deliveredAt > now - SuiteNotificationContract.MAX_TTL_SECONDS) return;
-        if (SuiteNotificationPresenter.show(this, eventId, entry)) {
+        if (SuiteNotificationPresenter.show(this, eventId, service, expiresAt, entry)) {
             prefs.edit().putLong(key, now).apply();
             // SharedPreferences iteration order is unspecified. Prune by timestamp,
             // not iteration order, so a burst cannot evict recent replay guards.

@@ -43,6 +43,12 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
+if __name__ == "__main__" and os.environ.get("NESS_ENV", "development").strip().lower() == "production":
+    raise SystemExit(
+        "Refusing to run the Flask/stdlib development server in production. "
+        "Use: python scripts/serve.py"
+    )
+
 # ==========================================================================
 # 1. OPTIONAL DEPENDENCIES - GRACEFUL RESOLUTION
 # ==========================================================================
@@ -72,6 +78,8 @@ except ImportError:
 # 2. CONFIGURATION
 # ==========================================================================
 
+from fiber_payment_assets import get_fiber_asset  # noqa: E402
+
 from config import (  # noqa: E402
     BASE_DIR,
     CLEANUP_INTERVAL,
@@ -85,6 +93,12 @@ from config import (  # noqa: E402
     HSTS_MAX_AGE,
     HSTS_PRELOAD,
     NCH_XPUB_ENABLED,
+    NCH_NODE_URL,
+    NCH_CHAIN_GENESIS_HASH,
+    NCH_CHAIN_EXPECTED_COIN_NAME,
+    NCH_CHAIN_EXPECTED_TICKER,
+    NCH_CHAIN_EXPECTED_HOURS_TICKER,
+    NCH_PAYMENT_CHAIN_IDENTITY_MODE,
     NESS_EXPLORER_URLS,
     PAYMENT_MIN_CONFIRMATIONS,
     PAYMENT_TX_MAX_AGE_SEC,
@@ -95,7 +109,8 @@ from config import (  # noqa: E402
     TRUSTED_PROXIES,
 )
 from payment_security import payment_intent_is_live
-from payment_intents import create_payment_intent as persist_payment_intent, PaymentIntentError
+from payment_intents import (create_payment_intent as persist_payment_intent, PaymentIntentError,
+                              payment_intent_failure_response)
 
 import burn as burn_product
 import invoice as invoice_product
@@ -113,13 +128,19 @@ import console as console_product
 
 def _open_db():
     """Open a fresh SQLite connection configured for concurrent use."""
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn = sqlite3.connect(DB_PATH, timeout=15, check_same_thread=False)
+    if str(DB_PATH) not in (":memory:", ""):
+        try:
+            os.chmod(DB_PATH, 0o600)
+        except OSError as exc:
+            conn.close()
+            raise RuntimeError("Could not enforce private SQLite database permissions") from exc
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL;")
     # Payment claims and service entitlements must survive power loss after
     # COMMIT. FULL is intentionally preferred over a small write-latency gain.
     conn.execute("PRAGMA synchronous=FULL;")
-    conn.execute("PRAGMA busy_timeout=5000;")
+    conn.execute("PRAGMA busy_timeout=15000;")
     conn.execute("PRAGMA foreign_keys=ON;")
     return conn
 
@@ -211,7 +232,20 @@ def init_db():
                 mailbox_id       INTEGER,
                 created_at       TEXT NOT NULL,
                 expires_at       TEXT NOT NULL,
-                verified_at      TEXT
+                verified_at      TEXT,
+                chain_genesis_hash TEXT
+            )
+        """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS nch_chain_identity (
+                singleton_id INTEGER PRIMARY KEY CHECK(singleton_id = 1),
+                genesis_hash TEXT NOT NULL CHECK(length(genesis_hash) = 64),
+                coin_name TEXT NOT NULL DEFAULT '',
+                ticker TEXT NOT NULL DEFAULT '',
+                hours_ticker TEXT NOT NULL DEFAULT '',
+                source_mode TEXT NOT NULL DEFAULT '',
+                source_url TEXT NOT NULL DEFAULT '',
+                verified_at TEXT NOT NULL
             )
         """)
         # Lightweight migrations for existing DBs
@@ -240,6 +274,8 @@ def init_db():
             c.execute("ALTER TABLE payment_intents ADD COLUMN derivation_index INTEGER")
         if "address_source" not in pi_cols:
             c.execute("ALTER TABLE payment_intents ADD COLUMN address_source TEXT NOT NULL DEFAULT 'legacy'")
+        if "chain_genesis_hash" not in pi_cols:
+            c.execute("ALTER TABLE payment_intents ADD COLUMN chain_genesis_hash TEXT")
         c.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_intents_xpub_path "
             "ON payment_intents(wallet_id, derivation_branch, derivation_index) "
@@ -502,7 +538,7 @@ if HAS_FLASK and app is not None:
                 "script-src 'self' https://code.jquery.com https://cdn.jsdelivr.net 'unsafe-inline'; "
                 "style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; "
                 "font-src https://fonts.gstatic.com data:; "
-                "img-src 'self' data: blob: https://api.qrserver.com; "
+                "img-src 'self' data: blob:; "
                 "media-src 'self' blob:; "
                 "connect-src 'self' blob:; "
                 "base-uri 'self'; "
@@ -518,6 +554,50 @@ if HAS_FLASK and app is not None:
         return resp
 
 # ==========================================================================
+# Runtime health endpoints intentionally expose no configuration values,
+# paths, secrets, provider IDs or database diagnostics to unauthenticated callers.
+if HAS_FLASK and app is not None:
+    @app.get("/health/live")
+    def health_live():
+        return jsonify({"status": "live"}), 200
+
+    @app.get("/health/ready")
+    def health_ready():
+        conn = None
+        try:
+            conn = sqlite3.connect(DB_PATH, timeout=2)
+            conn.execute("PRAGMA busy_timeout=2000")
+            integrity = conn.execute("PRAGMA quick_check(1)").fetchone()
+            if not integrity or str(integrity[0]).lower() != "ok":
+                raise RuntimeError("database_integrity")
+            required_tables = {
+                "mailboxes", "messages", "used_transactions", "payment_intents",
+                "burn_drops", "invoices", "storage_objects", "voip_native_devices",
+                "ness_native_suite_push_registrations", "ness_native_suite_notification_outbox",
+                "ness_native_suite_notification_receipts",
+            }
+            present = {row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()}
+            if not required_tables.issubset(present):
+                raise RuntimeError("schema_incomplete")
+            from scripts.backup_health import inspect_backup_health
+            backup_ok, _backup_reason = inspect_backup_health(
+                os.environ.get("NESS_BACKUP_DIR", ""), DB_PATH,
+                required_remote=os.environ.get("NESS_BACKUP_OFFSITE_REMOTE", ""),
+                max_age_seconds=36 * 60 * 60,
+            )
+            if not backup_ok:
+                raise RuntimeError("verified_backup_missing_or_stale")
+            if not _smtp_started:
+                raise RuntimeError("smtp_unavailable")
+        except Exception:
+            return jsonify({"status": "not_ready"}), 503
+        finally:
+            if conn is not None:
+                conn.close()
+        return jsonify({"status": "ready"}), 200
+
 # 5. SMTP RECEPTION
 # ==========================================================================
 
@@ -723,6 +803,7 @@ class CatchAllHandler:
 _smtp_lock = threading.Lock()
 _smtp_started = False
 _smtp_bound_port = None
+_smtp_controller = None
 
 
 def start_smtp_server():
@@ -731,7 +812,7 @@ def start_smtp_server():
     Port 25 needs root; on Termux we fall through 2525, 2526, … 
     Failures are logged — never crash the HTTP UI.
     """
-    global _smtp_started, _smtp_bound_port
+    global _smtp_started, _smtp_bound_port, _smtp_controller
 
     if not HAS_AIOSMTPD:
         return
@@ -789,6 +870,7 @@ def start_smtp_server():
                     port=port,
                 )
                 controller.start()
+                _smtp_controller = controller
                 _smtp_started = True
                 _smtp_bound_port = port
                 print(f"[SMTP] Listening on {SMTP_HOST}:{port}")
@@ -821,6 +903,49 @@ def start_smtp_server():
             f"[SMTP] Disabled — no free port in {ports_to_try}. "
             f"Last error: {last_err}. HTTP UI remains available."
         )
+
+
+
+def stop_smtp_server():
+    """Stop the process-local SMTP listener cleanly when the WSGI server exits."""
+    global _smtp_started, _smtp_bound_port, _smtp_controller
+    with _smtp_lock:
+        controller = _smtp_controller
+        _smtp_controller = None
+        _smtp_started = False
+        _smtp_bound_port = None
+    if controller is not None:
+        try:
+            controller.stop()
+        except Exception as exc:
+            print(f"[SMTP] shutdown warning: {type(exc).__name__}")
+
+
+_runtime_cleanup_started = False
+_runtime_cleanup_lock = threading.Lock()
+
+def start_runtime_services(*, require_smtp: bool = True) -> None:
+    """Start singleton process services for the production WSGI entry point."""
+    global _runtime_cleanup_started
+    if require_smtp and not HAS_AIOSMTPD:
+        raise RuntimeError("aiosmtpd is required for production TempMail reception")
+    start_smtp_server()
+    if require_smtp and not _smtp_started:
+        raise RuntimeError("SMTP listener failed to bind; refusing production startup")
+    if require_smtp:
+        configured_port = int(os.environ.get("SMTP_PORT", "25"))
+        bound_port = int(_smtp_bound_port or 0)
+        forwarded = os.environ.get("NESS_SMTP_EXTERNAL_PORT_FORWARD") == "1"
+        if bound_port != configured_port and not (forwarded and bound_port == int(os.environ.get("SMTP_FALLBACK_PORT", "2525"))):
+            stop_smtp_server()
+            raise RuntimeError("SMTP bound port does not match the configured public ingress")
+    with _runtime_cleanup_lock:
+        if not _runtime_cleanup_started:
+            thread = threading.Thread(
+                target=cleanup_expired, name="ness-suite-cleanup", daemon=True
+            )
+            thread.start()
+            _runtime_cleanup_started = True
 
 
 def cleanup_expired():
@@ -871,6 +996,13 @@ def cleanup_expired():
             voip_product.cleanup_voip_expired()
         except Exception as exc:
             print(f"[VOIP] cleanup error: {exc}")
+        try:
+            from burn_public_api import process_webhook_outbox
+            webhook_stats = process_webhook_outbox(limit=10)
+            if webhook_stats.get("claimed") or webhook_stats.get("blocked"):
+                print(f"[BURN-API] webhook dispatcher: {webhook_stats}")
+        except Exception as exc:
+            print(f"[BURN-API] webhook dispatcher warning: {type(exc).__name__}")
 
         time.sleep(CLEANUP_INTERVAL)
 
@@ -905,6 +1037,11 @@ def _public_tiers():
 # Images live at static/og/og-<slug>.png (1200×630). Named by product / purpose.
 
 _OG_CATALOG = {
+    "home": {
+        "title": "NESS SUITE — PrivateNess Network",
+        "description": "One connected workspace for PrivateNess Network services, identity, payments and private communication.",
+        "image": "og-home.png",
+    },
     "tempmail": {
         "title": "NESS TempMail",
         "description": "Sovereign temporary email — disposable inboxes with NCH plans.",
@@ -1001,21 +1138,73 @@ def _is_loopback_host(host: str) -> bool:
     return name in ("localhost", "127.0.0.1", "::1")
 
 
-def public_base_url() -> str:
-    """Use an operator-configured origin; trust request Host only on loopback."""
+def _validated_public_origin(value: str, default_scheme: str = "https") -> str:
+    """Validate an origin before it is emitted into crawler-visible metadata."""
+    raw = str(value or "").strip()
+    if not raw or any(ch in raw for ch in "\r\n\t ,\\"):
+        return ""
+    candidate = raw if "://" in raw else f"{default_scheme}://{raw}"
     try:
-        from config import PUBLIC_BASE_URL as _PBU
-        if _PBU:
-            return str(_PBU).rstrip("/")
+        parsed = urlparse(candidate)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+            return ""
+        if parsed.username is not None or parsed.password is not None:
+            return ""
+        if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+            return ""
+        port = parsed.port
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if not host:
+            return ""
+        # Public metadata may use HTTPS. Plain HTTP is accepted only for
+        # loopback development origins; never emit an insecure public OG URL.
+        loopback = host in {"localhost", "127.0.0.1", "::1"}
+        if parsed.scheme.lower() == "http" and not loopback:
+            return ""
+        if ":" in host:
+            import ipaddress
+            try:
+                ipaddress.IPv6Address(host)
+            except ValueError:
+                return ""
+            host_for_netloc = f"[{host}]"
+        else:
+            if not re.fullmatch(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*", host):
+                return ""
+            host_for_netloc = host
+        netloc = host_for_netloc + (f":{port}" if port is not None else "")
+        return f"{parsed.scheme.lower()}://{netloc}"
+    except (TypeError, ValueError):
+        return ""
+
+
+def public_base_url() -> str:
+    """Prefer PUBLIC_BASE_URL; otherwise derive only from loopback or a trusted TLS proxy."""
+    try:
+        from config import PUBLIC_BASE_URL as _PBU, TRUSTED_PROXIES as _TRUSTED
+        configured = _validated_public_origin(_PBU) if _PBU else ""
+        if configured:
+            return configured
     except Exception:
-        pass
+        _TRUSTED = {"127.0.0.1", "::1"}
     if HAS_FLASK:
         try:
             from flask import request as _req, has_request_context
-            if has_request_context() and _is_loopback_host(_req.host):
+            if not has_request_context():
+                return ""
+            if _is_loopback_host(_req.host):
                 return _req.url_root.rstrip("/")
+            peer = str(_req.remote_addr or "")
+            if peer not in _TRUSTED or not _request_is_https():
+                return ""
+            # Reverse proxies must overwrite X-Forwarded-Host; the header is
+            # trusted only when the immediate peer is explicitly trusted and
+            # X-Forwarded-Proto has already passed the HTTPS check.
+            forwarded = (_req.headers.get("X-Forwarded-Host") or "").split(",", 1)[0].strip()
+            candidate = forwarded or str(_req.host or "")
+            return _validated_public_origin(candidate, default_scheme="https")
         except Exception:
-            pass
+            return ""
     return ""
 
 
@@ -1045,6 +1234,12 @@ def build_og_meta(slug: str, *, title: str | None = None, description: str | Non
 
 def og_slug_from_path(path: str) -> str:
     p = path or "/"
+    if p.rstrip("/") == "/suite":
+        return "home"
+    if p.startswith("/voip"):
+        return "voip"
+    if p.startswith("/ssh-access"):
+        return "ssh"
     if p.startswith("/burn"):
         return "burn"
     if p.startswith("/storage"):
@@ -1200,7 +1395,7 @@ def _claim_tx(
     txid = _normalize_txid(txid)
     product = str(product or "").strip().lower()
     intent_id = str(intent_id or "").strip() or None
-    allowed_products = {"mail", "burn", "invoice", "wormhole", "storage", "ssh", "voip"}
+    allowed_products = {"mail", "burn", "burn_api", "invoice", "wormhole", "storage", "ssh", "voip"}
     if not _is_plausible_txid(txid) or product not in allowed_products or not intent_id:
         return False
     try:
@@ -1276,6 +1471,7 @@ def _tx_already_used(db, txid: str, *, product=None, intent_id=None) -> bool:
     for sql in (
         "SELECT 1 FROM subscriptions WHERE transaction_hash = ?",
         "SELECT 1 FROM burn_drops WHERE transaction_hash = ?",
+        "SELECT 1 FROM burn_api_payments WHERE tx_hash = ?",
         "SELECT 1 FROM invoices WHERE tx_hash = ?",
         "SELECT 1 FROM wormhole_licenses WHERE tx_hash = ?",
         "SELECT 1 FROM storage_objects WHERE transaction_hash = ?",
@@ -1293,33 +1489,69 @@ def _tx_already_used(db, txid: str, *, product=None, intent_id=None) -> bool:
                 raise
     return False
 
+_NODE_API_PATHS = {
+    "/api/health": "/api/v1/health",
+    "/api/transaction": "/api/v1/transaction",
+    "/api/block": "/api/v1/block",
+}
+
+
+def _url_origin_and_path(value):
+    """Return a strict normalized origin/path pair for redirect validation."""
+    try:
+        parsed = urllib.parse.urlsplit(str(value or ""))
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+            raise ValueError
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError
+        port = parsed.port
+        host = parsed.hostname.lower()
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        origin = f"{parsed.scheme.lower()}://{host}" + (f":{port}" if port is not None else "")
+        return origin, parsed.path or "/", parsed.query
+    except (TypeError, ValueError) as exc:
+        raise PaymentVerificationError("Malformed chain API response URL", http_status=503) from exc
+
+
 def _explorer_get(path, query=None, *, base_url=None):
-    """
-    GET JSON from a configured PrivateNess explorer.
+    """Read a Fiber API from the preferred PrivateNess node or public explorers.
 
-    Discovery requests may try mirrors. Once a transaction has been fetched,
-    all inclusion/head checks must be pinned to that same mirror: combining
-    transaction, block and head data from different nodes can manufacture a
-    false canonical proof.
-
-    Distinguishes:
-      - offline (no usable network path / DNS) → ExplorerUnavailable(kind=offline)
-      - explorer_down (HTTP/JSON failure while network works) → kind=explorer_down
+    NCH_NODE_URL is an optional preferred remote PrivateNess Fiber API, not a
+    requirement to run a local daemon. When it is unavailable or does not expose
+    the direct-node API, configured public Explorer mirrors are tried in order.
+    Once a transaction source is selected, callers pass ``base_url`` so every
+    subsequent proof (health, genesis, block, head) remains pinned to that one
+    source; a verification never mixes data from different servers.
     """
     qs = ("?" + urllib.parse.urlencode(query)) if query else ""
     last_err = None
     saw_404 = False
-    saw_http = False          # any HTTP layer response (incl. 4xx/5xx)
+    http_404_count = 0
     network_failures = 0
     total_failures = 0
+
+    sources = []
+    if NCH_NODE_URL:
+        sources.append((NCH_NODE_URL, True))
+    sources.extend((url, False) for url in NESS_EXPLORER_URLS if url and url != NCH_NODE_URL)
+
     if base_url is not None:
-        if base_url not in NESS_EXPLORER_URLS:
-            raise PaymentVerificationError("Untrusted explorer base URL", http_status=503)
-        bases = [base_url]
+        match = next((item for item in sources if item[0] == base_url), None)
+        if match is None:
+            raise PaymentVerificationError("Untrusted explorer or chain API base URL", http_status=503)
+        bases = [match]
     else:
-        bases = NESS_EXPLORER_URLS
-    for base in bases:
-        url = f"{base}{path}{qs}"
+        bases = sources
+
+    if not bases:
+        raise PaymentVerificationError("No NCH node or public explorer endpoint is configured", http_status=503)
+    if path not in _NODE_API_PATHS:
+        raise PaymentVerificationError("Unsupported Fiber API path", http_status=503)
+
+    for base, direct_node_mode in bases:
+        api_path = _NODE_API_PATHS[path] if direct_node_mode else path
+        url = f"{base}{api_path}{qs}"
         try:
             req = urllib.request.Request(
                 url,
@@ -1330,54 +1562,65 @@ def _explorer_get(path, query=None, *, base_url=None):
                 method="GET",
             )
             with urllib.request.urlopen(req, timeout=EXPLORER_TIMEOUT_SEC) as resp:
-                saw_http = True
+                final_url = resp.geturl() if callable(getattr(resp, "geturl", None)) else url
+                requested_origin, requested_path, requested_query = _url_origin_and_path(url)
+                final_origin, final_path, final_query = _url_origin_and_path(final_url)
+                if (final_origin != requested_origin or final_path != requested_path
+                        or final_query != requested_query):
+                    # A redirect is a trust-boundary violation, not a failover hint.
+                    raise PaymentVerificationError(
+                        "Chain API redirected outside the pinned origin or endpoint",
+                        http_status=503,
+                    )
                 if resp.status != 200:
                     total_failures += 1
                     last_err = f"HTTP {resp.status} from {base}"
                     continue
                 raw = resp.read()
                 try:
-                    return json.loads(raw.decode("utf-8")), base
-                except (UnicodeDecodeError, json.JSONDecodeError) as e:
+                    payload = json.loads(raw.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                     total_failures += 1
-                    last_err = f"Invalid JSON from {base}: {e}"
+                    last_err = f"Invalid JSON from {base}"
                     continue
-        except urllib.error.HTTPError as e:
-            saw_http = True
+                if not isinstance(payload, dict):
+                    total_failures += 1
+                    last_err = f"Non-object JSON response from {base}"
+                    continue
+                return payload, base
+        except urllib.error.HTTPError as exc:
             total_failures += 1
-            if e.code == 404:
+            if exc.code == 404:
                 saw_404 = True
-                last_err = f"404 from {base}"
-                continue
-            last_err = f"HTTP {e.code} from {base}"
+                http_404_count += 1
+            last_err = f"HTTP {exc.code} from {base}"
+            # Fail over only while selecting a source. A base_url call is pinned.
             continue
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
+        except urllib.error.URLError as exc:
             total_failures += 1
-            last_err = f"{base}: {e}"
-            if _is_connectivity_error(e):
-                network_failures += 1
-            else:
-                # Non-classified transport error — still counts as failure
-                pass
+            network_failures += 1
+            last_err = f"{base}: {exc.reason}"
             continue
-    if saw_404:
+        except (TimeoutError, OSError) as exc:
+            total_failures += 1
+            network_failures += 1
+            last_err = f"{base}: {type(exc).__name__}"
+            continue
+
+    if saw_404 and http_404_count == len(bases):
         if base_url is not None and path != "/api/transaction":
             raise PaymentVerificationError(
                 f"Required explorer endpoint {path} is unavailable on the transaction's source node",
                 http_status=503,
             )
-        raise PaymentVerificationError(
-            "Transaction not found on chain", http_status=404
-        )
-    # Only pure connectivity failures → offline; otherwise explorer_down
-    # (ECONNREFUSED / HTTP errors are explorer_down, not "check your Wi-Fi")
+        raise PaymentVerificationError("Transaction not found on configured PrivateNess sources", http_status=404)
     if network_failures > 0 and network_failures == total_failures:
         raise ExplorerUnavailable(
-            last_err or "No network path to PrivateNess explorers",
+            last_err or "No network path to PrivateNess node or public explorers",
             kind="offline",
         )
     raise ExplorerUnavailable(
-        last_err or "All PrivateNess explorers are unreachable",
+        last_err or "All configured PrivateNess chain sources are unavailable or incompatible",
         kind="explorer_down",
     )
 
@@ -1398,7 +1641,9 @@ def probe_explorer():
         fiber = data.get("fiber") or {}
         return True, {
             "url": base,
-            "coin": data.get("coin") or fiber.get("name"),
+            "mode": "direct-node" if NCH_NODE_URL else "public-explorer",
+            "coin": fiber.get("display_name") or fiber.get("name") or data.get("coin"),
+            "ticker": fiber.get("ticker"),
             "hours_ticker": fiber.get("coin_hours_ticker") or "NCH",
             "head_seq": (data.get("blockchain") or {}).get("head", {}).get("seq"),
             "connectivity": "ok",
@@ -1595,8 +1840,9 @@ def _tx_record(payload):
     return txn
 
 
-def _extract_outputs(tx_payload):
-    """Strictly normalize Skycoin outputs; malformed output data is never zero-filled."""
+def _extract_asset_outputs(tx_payload, asset_code="FIBER_COIN_HOURS"):
+    """Normalize one Fiber asset field without confusing coins and coin-hours."""
+    spec = get_fiber_asset(asset_code)
     txn = _tx_record(tx_payload)
     raw_outs = txn.get("outputs")
     if not isinstance(raw_outs, list) or not raw_outs:
@@ -1609,11 +1855,25 @@ def _extract_outputs(tx_payload):
         if not isinstance(dst, str) or not dst.strip():
             raise PaymentVerificationError(f"Output {pos} has no valid destination address", http_status=503)
         try:
-            hours = _strict_nonnegative_int(output.get("hours"), f"output {pos} hours")
+            amount_atomic = spec.parse_output(output.get(spec.output_field))
         except ValueError as exc:
-            raise PaymentVerificationError(str(exc), http_status=503) from exc
-        outputs.append({"dst": dst.strip(), "hours": hours})
+            raise PaymentVerificationError(f"Invalid output {pos} {spec.output_field} amount", http_status=503) from exc
+        item = {"dst": dst.strip(), "asset_code": spec.code, "amount_atomic": amount_atomic}
+        if spec.output_field == "hours":
+            item["hours"] = amount_atomic
+        else:
+            item["coins_atomic"] = amount_atomic
+            item["coins"] = spec.format_atomic(amount_atomic)
+        outputs.append(item)
     return outputs
+
+
+def _extract_outputs(tx_payload):
+    """Backward-compatible NCH output normalizer used by legacy callers."""
+    return [
+        {"dst": item["dst"], "hours": item["amount_atomic"]}
+        for item in _extract_asset_outputs(tx_payload, "FIBER_COIN_HOURS")
+    ]
 
 
 def _verify_tx_identity(payload, requested_txid):
@@ -1733,12 +1993,129 @@ def _iso8601_unix_timestamp(value, label):
     except (TypeError, ValueError, OverflowError) as exc:
         raise PaymentVerificationError(f"Invalid server-side {label}", http_status=500) from exc
 
-def verify_nch_payment_on_chain(tx_hash, expected_address, min_hours, exact_amount=False, *, not_before=None):
+_NO_INTENT_CHAIN_BINDING = object()
+
+
+def verify_nch_chain_identity(chain_base, expected_chain_genesis_hash=_NO_INTENT_CHAIN_BINDING):
+    """Return source-bound Fiber payment context without static chain recognition.
+
+    The transaction source selected by ``fetch_transaction`` is authoritative.
+    This function deliberately performs no health/genesis/name/ticker lookup in
+    source-bound mode. The verifier subsequently proves the TXID, canonical
+    block inclusion, stable chain head, exact receiving address, asset field,
+    amount and confirmation depth against this same source. This avoids
+    rejecting a compatible Skycoin/Fiber wallet merely because display names,
+    tickers or genesis hashes differ from a historical PrivateNess pin.
+
+    Runtime configuration retires the legacy ``strict-genesis`` dotenv override.
+    The alternate branch remains only to preserve isolated legacy-unit-test coverage.
     """
-    Strict Skycoin/Fiber payment verification. No client-supplied amount/address
-    is trusted. Activation requires a matching TXID, canonical block inclusion,
-    independently computed confirmation depth, and exact destination/hour data.
+    if NCH_PAYMENT_CHAIN_IDENTITY_MODE != "strict-genesis":
+        base = str(chain_base or "").rstrip("/")
+        if not base:
+            raise PaymentVerificationError("Selected Fiber payment source is missing", http_status=503)
+        return {
+            "genesis_hash": "",
+            "coin_name": "",
+            "ticker": "",
+            "hours_ticker": "",
+            "node_url": base,
+            "chain_source_url": base,
+            "chain_source_mode": "direct-node" if base == NCH_NODE_URL and NCH_NODE_URL else "public-explorer",
+            "identity_mode": "source-bound",
+        }
+
+    configured_hash = str(NCH_CHAIN_GENESIS_HASH or "").strip().lower()
+    if configured_hash and not re.fullmatch(r"[0-9a-f]{64}", configured_hash):
+        raise PaymentVerificationError(
+            "NCH_CHAIN_GENESIS_HASH must be empty or an exact 64-character genesis hash",
+            http_status=503,
+        )
+    if expected_chain_genesis_hash is _NO_INTENT_CHAIN_BINDING:
+        # Compatibility for direct/internal verification calls with an explicit
+        # deployment pin. Product settlements always supply their intent snapshot.
+        pinned_hash = configured_hash
+    else:
+        intent_hash = str(expected_chain_genesis_hash or "").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", intent_hash):
+            raise PaymentVerificationError(
+                "Payment intent is not bound to a valid blockchain genesis identity; create a new intent",
+                http_status=409,
+            )
+        if configured_hash and intent_hash != configured_hash:
+            raise PaymentVerificationError(
+                "Payment intent belongs to a different blockchain than the configured genesis pin",
+                http_status=409,
+            )
+        pinned_hash = intent_hash
+    if not re.fullmatch(r"[0-9a-f]{64}", pinned_hash):
+        raise PaymentVerificationError(
+            "NCH_CHAIN_GENESIS_HASH or a verified payment-intent genesis pin is required",
+            http_status=503,
+        )
+
+    health, health_base = _explorer_get("/api/health", base_url=chain_base)
+    if health_base != chain_base or not isinstance(health, dict):
+        raise PaymentVerificationError("Chain health response did not come from the transaction source node", http_status=503)
+    fiber = health.get("fiber") if isinstance(health.get("fiber"), dict) else {}
+    coin_name = str(fiber.get("name") or fiber.get("display_name") or health.get("coin") or "").strip().lower()
+    ticker = str(fiber.get("ticker") or "").strip().upper()
+    hours_ticker = str(fiber.get("coin_hours_ticker") or "").strip().upper()
+    if not coin_name or not ticker or not hours_ticker:
+        raise PaymentVerificationError("Selected Fiber node omitted its coin identity metadata", http_status=503)
+    if NCH_CHAIN_EXPECTED_COIN_NAME and coin_name != NCH_CHAIN_EXPECTED_COIN_NAME:
+        raise PaymentVerificationError("Selected node coin name does not match NCH_CHAIN_EXPECTED_COIN_NAME", http_status=503)
+    if NCH_CHAIN_EXPECTED_TICKER and ticker != NCH_CHAIN_EXPECTED_TICKER:
+        raise PaymentVerificationError("Selected node ticker does not match NCH_CHAIN_EXPECTED_TICKER", http_status=503)
+    if NCH_CHAIN_EXPECTED_HOURS_TICKER and hours_ticker != NCH_CHAIN_EXPECTED_HOURS_TICKER:
+        raise PaymentVerificationError("Selected node coin-hours ticker does not match NCH_CHAIN_EXPECTED_HOURS_TICKER", http_status=503)
+
+    genesis_payload, genesis_base = fetch_block(0, chain_base)
+    if genesis_base != chain_base or not isinstance(genesis_payload, dict):
+        raise PaymentVerificationError("Could not read genesis block from the transaction source node", http_status=503)
+    header = genesis_payload.get("header")
+    if not isinstance(header, dict):
+        header = ((genesis_payload.get("block") or {}).get("header")
+                  if isinstance(genesis_payload.get("block"), dict) else None)
+    if not isinstance(header, dict):
+        raise PaymentVerificationError("Selected node returned a malformed genesis block", http_status=503)
+    try:
+        genesis_seq = _strict_nonnegative_int(header.get("seq"), "genesis sequence")
+    except ValueError as exc:
+        raise PaymentVerificationError("Selected node returned an invalid genesis sequence", http_status=503) from exc
+    actual_hash = str(header.get("block_hash") or "").strip().lower()
+    if genesis_seq != 0 or not re.fullmatch(r"[0-9a-f]{64}", actual_hash):
+        raise PaymentVerificationError("Selected node returned an invalid sequence-0 genesis block", http_status=503)
+    if actual_hash != pinned_hash:
+        raise PaymentVerificationError("Selected Fiber source genesis hash does not match this payment intent's pinned chain", http_status=503)
+    return {
+        "genesis_hash": actual_hash,
+        "coin_name": coin_name,
+        "ticker": ticker,
+        "hours_ticker": hours_ticker,
+        "node_url": chain_base,  # legacy response key retained for compatibility
+        "chain_source_url": chain_base,
+        "chain_source_mode": "direct-node" if chain_base == NCH_NODE_URL and NCH_NODE_URL else "public-explorer",
+        "identity_mode": "strict-genesis",
+    }
+
+
+def verify_fiber_asset_payment_on_chain(
+    tx_hash, expected_address, required_amount_atomic, asset_code,
+    exact_amount=False, *, not_before=None,
+    expected_chain_genesis_hash=_NO_INTENT_CHAIN_BINDING,
+):
+    """Verify one Fiber asset using a single source-bound transaction proof.
+
+    ``required_amount_atomic`` is an integer in the asset's smallest unit.
+    Base coins use 10^-6 coins; coin-hours use whole integer hours. The caller
+    must persist the asset code on the payment intent so it cannot be changed
+    when a transaction is later submitted for settlement.
     """
+    try:
+        spec = get_fiber_asset(asset_code)
+    except ValueError as exc:
+        raise PaymentVerificationError("Unsupported server-side Fiber payment asset", http_status=500) from exc
     if not _is_plausible_txid(tx_hash):
         raise PaymentVerificationError("Invalid transaction hash format")
     txid = _normalize_txid(tx_hash)
@@ -1746,27 +2123,19 @@ def verify_nch_payment_on_chain(tx_hash, expected_address, min_hours, exact_amou
     if not expected:
         raise PaymentVerificationError("Payment destination is not configured", http_status=503)
     try:
-        required_hours = _strict_nonnegative_int(min_hours, "required NCH amount")
+        required_units = _strict_nonnegative_int(required_amount_atomic, "required Fiber asset amount")
     except ValueError as exc:
         raise PaymentVerificationError("Invalid server-side payment amount", http_status=500) from exc
-    if required_hours <= 0:
+    if required_units <= 0:
         raise PaymentVerificationError("Paid service amount must be greater than zero", http_status=500)
 
     payload, explorer_base = fetch_transaction(txid)
+    chain_identity = verify_nch_chain_identity(explorer_base, expected_chain_genesis_hash)
     _verify_tx_identity(payload, txid)
     reported_confirmations, block_seq = _tx_status(payload)
     canonical = _verify_canonical_inclusion(txid, block_seq, explorer_base)
-
-    # Skycoin/Fiber status.height is the confirmation count; block_seq is the
-    # inclusion height. Cross-check the node-reported count against the canonical
-    # chain-head calculation instead of trusting either field in isolation.
-    # A node may append a block between the transaction lookup and the head
-    # snapshot. The independently computed depth may therefore be greater than
-    # status.height, but it must never be smaller than the node's own report.
     if reported_confirmations > canonical["confirmations"]:
         raise PaymentVerificationError("Explorer confirmation metadata is internally inconsistent", http_status=503)
-    # Keep the release floor here as well as in config.py: tests, runtime
-    # monkey-patching or an accidental alternate config path cannot lower it.
     required_confirmations = max(6, int(PAYMENT_MIN_CONFIRMATIONS))
     if canonical["confirmations"] < required_confirmations:
         raise PaymentVerificationError(
@@ -1774,8 +2143,6 @@ def verify_nch_payment_on_chain(tx_hash, expected_address, min_hours, exact_amou
             http_status=402,
         )
 
-    # Bind a transaction to the payment intent's creation time using the
-    # inclusion block timestamp (not client data and not a nullable tx field).
     block_timestamp = canonical["block_timestamp"]
     age = int(time.time()) - block_timestamp
     if age > PAYMENT_TX_MAX_AGE_SEC:
@@ -1787,26 +2154,35 @@ def verify_nch_payment_on_chain(tx_hash, expected_address, min_hours, exact_amou
         if block_timestamp < intent_created:
             raise PaymentVerificationError("Transaction was included before this payment intent was created", http_status=400)
 
-    outputs = _extract_outputs(payload)
-    matched_hours = sum(o["hours"] for o in outputs if o["dst"] == expected)
-    matched = [o for o in outputs if o["dst"] == expected]
+    outputs = _extract_asset_outputs(payload, spec.code)
+    matched = [item for item in outputs if item["dst"] == expected]
     if not matched:
-        raise PaymentVerificationError("No output pays the required PrivateNess payment address", http_status=402)
-    if exact_amount and matched_hours != required_hours:
-        raise PaymentVerificationError(
-            f"Amount mismatch: got {matched_hours} NCH, need exactly {required_hours}.", http_status=402
-        )
-    if not exact_amount and matched_hours < required_hours:
-        raise PaymentVerificationError(
-            f"Insufficient NCH received: got {matched_hours}, need {required_hours}.", http_status=402
-        )
+        raise PaymentVerificationError("No output pays the required payment address", http_status=402)
+    received_units = sum(item["amount_atomic"] for item in matched)
+    comparison_failed = received_units != required_units if exact_amount else received_units < required_units
+    if comparison_failed:
+        if spec.output_field == "hours":
+            message = (
+                f"Amount mismatch: got {spec.format_atomic(received_units)} NCH, need exactly {spec.format_atomic(required_units)}."
+                if exact_amount else
+                f"Insufficient NCH received: got {spec.format_atomic(received_units)}, need {spec.format_atomic(required_units)}."
+            )
+        else:
+            message = (
+                f"Amount mismatch: got {spec.format_atomic(received_units)} base coins, need exactly {spec.format_atomic(required_units)}."
+                if exact_amount else
+                f"Insufficient base coins received: got {spec.format_atomic(received_units)}, need {spec.format_atomic(required_units)}."
+            )
+        raise PaymentVerificationError(message, http_status=402)
 
-    return {
+    result = {
         "ok": True,
         "txid": txid,
-        "hours_received": matched_hours,
+        "asset_code": spec.code,
+        "asset_amount_atomic": received_units,
+        "asset_amount": spec.format_atomic(received_units),
         "confirmed": True,
-        "height": canonical["confirmations"],  # legacy response key; now explicitly a depth
+        "height": canonical["confirmations"],
         "confirmations": canonical["confirmations"],
         "block_seq": canonical["block_seq"],
         "block_hash": canonical["block_hash"],
@@ -1814,9 +2190,32 @@ def verify_nch_payment_on_chain(tx_hash, expected_address, min_hours, exact_amou
         "head_seq": canonical["head_seq"],
         "head_hash": canonical["head_hash"],
         "explorer": explorer_base,
+        "chain_genesis_hash": chain_identity["genesis_hash"],
+        "chain_coin_name": chain_identity["coin_name"],
+        "chain_ticker": chain_identity["ticker"],
+        "chain_hours_ticker": chain_identity["hours_ticker"],
         "outputs_matched": matched,
         "timestamp": block_timestamp,
     }
+    if spec.output_field == "hours":
+        result["hours_received"] = received_units
+    else:
+        result["coins_atomic_received"] = received_units
+        result["coins_received"] = spec.format_atomic(received_units)
+    return result
+
+
+def verify_nch_payment_on_chain(
+    tx_hash, expected_address, min_hours, exact_amount=False, *, not_before=None,
+    expected_chain_genesis_hash=_NO_INTENT_CHAIN_BINDING,
+):
+    """Backward-compatible NCH coin-hours verifier using the shared Fiber rail."""
+    return verify_fiber_asset_payment_on_chain(
+        tx_hash, expected_address, min_hours, "FIBER_COIN_HOURS", exact_amount,
+        not_before=not_before,
+        expected_chain_genesis_hash=expected_chain_genesis_hash,
+    )
+
 
 def _generate_random_local(length=10):
     return "".join(random.choices(string.ascii_lowercase + string.digits, k=length))
@@ -2177,7 +2576,7 @@ def payment_explorer_status():
 def create_payment_intent():
     """Create a short-lived payment intent (anti front-running via secret intent_id)."""
     if not _rate_global("pay_intent", limit=120, window=60):
-        return jsonify({"success": False, "error": "Service busy, try again later"}), 503
+        return jsonify({"success": False, "error": "Global request rate limit reached. Please retry shortly."}), 429
     if not _rate_ok(_rate_key("pay_intent"), limit=20, window=60):
         return jsonify({"success": False, "error": "Too many attempts"}), 429
 
@@ -2234,8 +2633,8 @@ def create_payment_intent():
             amount_nch=amount, created_at=now.isoformat(), expires_at=expires.isoformat(),
         )
     except PaymentIntentError as exc:
-        print(f"[PAY] payment intent creation refused: {exc}")
-        return jsonify({"success": False, "error": str(exc)}), 503
+        payload, status = payment_intent_failure_response("suite_checkout", exc)
+        return jsonify(payload), status
     return jsonify({
         "success": True,
         "intent_id": intent_id,
@@ -2281,6 +2680,7 @@ def api_mailbox_renew():
             tx_hash, expected_address=intent["pay_address"],
             min_hours=required_nch, exact_amount=False,
             not_before=intent["created_at"],
+            expected_chain_genesis_hash=intent["chain_genesis_hash"],
         )
     except ExplorerUnavailable as e:
         return jsonify(_explorer_unavailable_payload(e)), 503
@@ -2360,7 +2760,7 @@ def verify_payment():
         }), 400
 
     if not _rate_global("pay_verify", limit=120, window=60):
-        return jsonify({"success": False, "error": "Service busy, try again later"}), 503
+        return jsonify({"success": False, "error": "Global request rate limit reached. Please retry shortly."}), 429
     if not _rate_ok(_rate_key("pay_verify"), limit=12, window=60):
         return jsonify({"success": False, "error": "Too many verification attempts"}), 429
 
@@ -2404,6 +2804,7 @@ def verify_payment():
             min_hours=required_nch,
             exact_amount=False,
             not_before=intent["created_at"],
+            expected_chain_genesis_hash=intent["chain_genesis_hash"],
         )
     except ExplorerUnavailable as e:
         return jsonify(_explorer_unavailable_payload(e)), 503
@@ -2582,6 +2983,7 @@ burn_product.register(app, {
     "_client_ip": _client_ip,
     "_tx_already_used": _tx_already_used,
     "_claim_tx": _claim_tx,
+    "persist_payment_intent": persist_payment_intent,
     "_rate_global": _rate_global,
     "verify_nch_payment_on_chain": verify_nch_payment_on_chain,
     "ExplorerUnavailable": ExplorerUnavailable,
@@ -2760,11 +3162,10 @@ if __name__ == "__main__":
         invoice_product._init_invoice_schema()
     except Exception as exc:
         print(f"[INVOICE] schema init: {exc}")
-    if HAS_AIOSMTPD:
-        threading.Thread(target=start_smtp_server, daemon=True).start()
-    else:
-        print("[SMTP] aiosmtpd missing -> reception disabled, UI still fully operational.")
-    threading.Thread(target=cleanup_expired, daemon=True).start()
+    try:
+        start_runtime_services(require_smtp=False)
+    except Exception as exc:
+        print(f"[RUNTIME] startup warning: {type(exc).__name__}")
 
     print("=" * 60)
     print("  NESS Suite")

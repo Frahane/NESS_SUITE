@@ -16,9 +16,9 @@ Single-process Python application that serves a modular product suite on a share
 
 NESS SUITE UI/UX and NESS Voice call-manager refinements are documented in [the 24 November UI/UX update](docs/UPDATE_2026-11-24_UI_UX_CALL_MANAGER.md). The Home dashboard, shared theme/navigation controls and device settings have been polished; outgoing and incoming Voice sessions use a dedicated call manager.
 
-NESS SUITE is presented through a shared installable application and one origin-wide Service Worker. The existing installed-app identity and `/voip` launch target are preserved; `/suite` is an additional dashboard. NESS Voice is free by default; `NESS_VOIP_PREPAID_REQUIRED=1` is a separate, explicit operator decision and does not bypass the purchase-binding safety gate. Push notifications are opt-in per device and service, generic by design, and only emitted after the corresponding server-side event commits. See [the PWA continuity and notification contract](docs/NESS_SUITE_PWA_CONTINUITY_AND_NOTIFICATIONS.md).
+NESS SUITE is presented through a shared installable application and one origin-wide Service Worker. The existing installed-app identity and `/voip` launch target are preserved; `/suite` is an additional dashboard. NESS Voice is free by default; `NESS_VOIP_PREPAID_REQUIRED=1` is a separate, explicit operator decision and does not bypass the purchase-binding safety gate. Push notifications are opt-in per device and service, generic by design, and only emitted after the corresponding server-side event commits. See [the PWA continuity and notification contract](docs/NESS_SUITE_PWA_CONTINUITY_AND_NOTIFICATIONS.md). **Installed display mode does not by itself prove that Android attributes Web Push to a separate NESS SUITE app.** The website permission remains browser/origin-scoped; some WebAPK installation paths can delegate system permission to the app shell, but the notification sender shown by the operating system is the reliable guide for which setting owns a particular alert. A pure PWA cannot read or change the operating system's app-level notification switch. See [the notification permission ownership guide](docs/NESS_SUITE_M5_3_1_33_NOTIFICATION_PERMISSION_OWNERSHIP_2026-12-04.md). Native Android FCM and ordinary iOS APNs service alerts use separate per-service consent and a shared signed device-registration contract; signed application-callback receipts are documented in [M5.3.1.4C](docs/NESS_SUITE_M5_3_1_4C_NATIVE_DELIVERY_RECEIPTS_2026-11-30.md). These receipts distinguish an app callback from a provider acceptance and do not claim that the operating system displayed an alert. M5.3.1.5 adds privacy-safe operator diagnostics and explicit backup-gated reconciliation; see [the Native Notification Intelligence runbook](docs/NESS_SUITE_M5_3_1_5_NATIVE_NOTIFICATION_INTELLIGENCE_2026-11-30.md).
 
-Call history is independently scrollable and supports identity-scoped removal without deleting the append-only service audit record. Caller cancellation before media connection is recorded as `cancelled`, distinct from ending a connected call. The xPub intake and NCH payment release gate are documented in [the history and xPub audit](docs/NESS_VOICE_HISTORY_AND_XPUB_AUDIT_2026-11-24.md) and [the payment-intent integration report](docs/NCH_XPUB_PAYMENT_INTENT_INTEGRATION_2026-11-24.md).
+Call history is independently scrollable and supports identity-scoped removal without deleting the append-only service audit record. Caller cancellation before media connection is recorded as `cancelled`, distinct from ending a connected call. The xPub intake and NCH payment release gate are documented in [the history and xPub audit](docs/NESS_VOICE_HISTORY_AND_XPUB_AUDIT_2026-11-24.md), [the payment-intent integration report](docs/NCH_XPUB_PAYMENT_INTENT_INTEGRATION_2026-11-24.md), and the [Fiber node / xPub operations guide](docs/NESS_SUITE_M5_3_1_13_FIBER_XPUB_OPERATIONS_2026-12-01.md).
 
 NESS Voice keeps secondary guidance, wallet details, minute packages and the contact manager collapsed until requested. The wallet summary keeps server-reported available call time visible, and contact lists become independently scrollable when at least three entries match the active view. Presence uses expiring per-device leases, while the contact book displays coarse availability. Invitation creation and acceptance are idempotent, the database enforces one active call per identity, and call control is bound to the owning device/tab. Recovery reconciles server sessions, records append-only lifecycle events, settles only server-confirmed media time and releases unused reservations atomically; a browser reload does not claim to resume a destroyed WebRTC peer connection. See [the continuity invariants](docs/NESS_VOICE_CONTINUITY_ENGINE.md).
 
@@ -32,8 +32,8 @@ Paid activations settle **on-chain**. There is no simulated payment path in prod
 2. **Pay for capacity, not identity** — graduated plans; settlement in NCH on PrivateNess / Fiber.
 3. **Opaque tokens** — APIs use high-entropy `public_token` values, never sequential IDs.
 4. **Cross-product anti-replay** — every accepted `tx_hash` is claimed once in `used_transactions` via `_claim_tx`; reuse across products is rejected.
-5. **Payment intents** — before paying, the client obtains a short-lived `intent_id`. When `NCH_XPUB_ENABLED=1`, the server atomically reserves a unique watch-only BIP44 receiving address and binds it to that intent; verification uses only the stored intent address. If xPub mode is disabled, the explicitly marked legacy static-address path remains in use. An intent ID alone is not treated as cryptographic buyer binding.
-6. **Fail closed on explorers** — if explorers are unreachable, verification returns an explicit offline / explorer-down error. Confirmations are never invented.
+5. **Payment intents** — before paying, the client obtains a short-lived `intent_id`. With the safe default `NCH_XPUB_ENABLED=1`, the server atomically reserves a unique watch-only BIP44 receiving address and binds it to that intent; there is no silent static-address fallback. `NCH_XPUB_ENABLED=0` is an explicit legacy migration switch only. An intent ID alone is not treated as cryptographic buyer binding.
+6. **Source-bound Fiber settlement** — checkout does not require a static genesis/name/ticker match. The selected node/Explorer is authoritative for each transaction lookup; TXID, canonical inclusion block, chain head, confirmations, destination and configured asset field are verified against that same source. Cross-origin redirects are rejected and proof requests never mix sources. The current catalog remains denominated in coin-hours; base-coin payments require an explicit asset/price rail.
 7. **Client-side vault** — drafts and Storage payloads are encrypted with **NessVault** (Web Crypto) before leaving the browser when applicable.
 8. **Rate limits** — sensitive endpoints use **IP** buckets plus **global** service caps. Device ID is for **ownership**, not rate keys.
 9. **NESS Voice** — anonymous key-addressed calling without phone numbers or signup; free by default. Optional prepaid NCH billing is disabled unless the operator explicitly enables it. Sales remain hard-locked until unique per-intent NESS deposit addresses are independently validated and implemented. See [docs/NESS_VOICE.md](docs/NESS_VOICE.md) and [docs/NESS_VOICE_IDENTITY_AND_PURCHASE_SAFETY.md](docs/NESS_VOICE_IDENTITY_AND_PURCHASE_SAFETY.md).
@@ -53,6 +53,8 @@ sudo bash scripts/deploy-vps.sh
 
 See [docs/DEPLOY.md](docs/DEPLOY.md).
 
+Web Push operator provisioning and Termux/VPS key-isolation requirements are documented in [NESS Voice Push Operations](docs/NESS_VOICE_PUSH_OPERATIONS.md). M5.3.1.20 adds an Android app-private sandbox permission policy for Termux without weakening the strict `0600` VAPID-key requirement on VPS/Linux.
+
 ## Architecture
 
 ```text
@@ -62,6 +64,7 @@ See [docs/DEPLOY.md](docs/DEPLOY.md).
                 ├── payment_intents.py  atomic intent + per-intent address reservation
                 ├── nch_xpub.py    watch-only BIP32/Skycoin address derivation + allocator
                 ├── burn.py         Burn routes (register)
+                ├── burn_public_api.py paid, versioned developer API + license/usage ledger
                 ├── invoice.py      Pay / Invoice routes (register)
                 ├── storage.py      Private Storage routes (register)
                 ├── wormhole.py     Wormhole access licenses (register)
@@ -75,7 +78,10 @@ See [docs/DEPLOY.md](docs/DEPLOY.md).
   Push dispatcher ──► Web Push (VAPID) ──► shared root Service Worker
   Cleanup thread ──► purge expired mail / burn / invoice / storage / intents
   SQLite (WAL) ──► single DB_PATH
-  Explorers ──► NESS_EXPLORER_URLS (failover, cached probe)
+  Preferred PrivateNess Fiber API ──► NCH_NODE_URL (optional remote/local source)
+              │ unavailable / incompatible
+              ▼
+  Public PrivateNess Explorer API ──► NESS_EXPLORER_URLS (fallback; no local daemon required)
 ```
 
 ### Frontend layout
@@ -104,7 +110,11 @@ Theme key is exactly **`ness_theme`** (`light` | `dark`) across all first-party 
 - Ephemeral **publish** of notes, files, voice (optional passphrase on higher tiers)  
 - Limits: size, file count (`0` = unlimited), downloads, audio length  
 - Public view/download; optional burn-after-download  
+- Separate paid **Developer API Month** entitlement (NCH), with HMAC-protected bearer keys, scopes, shared SQLite token-bucket rate limits, monthly quotas, and license/key revocation  
+- API clients encrypt files before upload; v1 manages only drops created by that API license and recipients use the existing Burn share page  
 - **Not** a permanent archive — use Storage for private retention, Burn for handoff
+
+The developer API is documented in [NESS Burn Public API](docs/NESS_BURN_PUBLIC_API_M5_3_1_8.md) and the expanded [NESS Burn Developer Platform guide](docs/NESS_BURN_DEVELOPER_PLATFORM_M5_3_1_9.md); its live OpenAPI 3.1 contract is served at `/api/v1/burn/openapi.json`. The platform includes per-key usage attribution, signed outbound webhooks with delivery/replay protections, and an isolated metadata-only sandbox. Webhooks and sandbox are independently **disabled by default** and must be configured with distinct secrets and exact webhook hostname allowlists; they never use the paid API bearer pepper. Sales are **closed by default**: set `BURN_API_ENABLED=1` in the private server `.env` to open them, and set `BURN_API_MONTH_PRICE_NCH` to the approved integer NCH price (example: `5000` for 5,000 NCH / 30 days). Provision `BURN_API_KEY_PEPPER` and the independent `BURN_API_RATE_LIMIT_PEPPER` with at least 32 random bytes each before enabling sales. The exact block is named `NESS BURN — PAID DEVELOPER API MONTH (30 DAYS)` in `.env.example`; copy approved values into the private `.env`, provision the pepper, then restart NESS SUITE. Editing `.env.example` does not modify an already-running server. This price is separate from one-off Burn Month drop purchases. See [M5.3.1.9 technical report](docs/NESS_SUITE_M5_3_1_9_BURN_DEVELOPER_PLATFORM_2026-12-01.md) for the original platform delivery and [M5.3.1.10 runtime hardening report](docs/NESS_SUITE_M5_3_1_10_BURN_API_RUNTIME_HARDENING_2026-12-01.md) for shared rate limiting and updated qualification boundaries. See [M5.3.1.11 Developer Platform UX report](docs/NESS_SUITE_M5_3_1_11_BURN_API_DEVELOPER_UX_2026-12-01.md) for the collapsed workspace structure and current UI qualification results. See [M5.3.1.12 transactional assurance report](docs/NESS_SUITE_M5_3_1_12_BURN_API_TRANSACTIONAL_ASSURANCE_2026-12-01.md) for locked payment-snapshot revalidation, atomic entitlement commits and Burn-ledger backup/restore integrity checks.
 
 ### Pay (Invoice)
 
@@ -186,7 +196,14 @@ Important variables:
 | `NCH_ACCOUNT_XPUB` | Depth-3 account xPub used by server-side BIP32 derivation |
 | `NCH_XPUB_WALLET_ID` | Stable logical identifier for the allocator namespace |
 | `NCH_PAYMENT_ADDRESS` | Legacy shared-address compatibility mode only (`NCH_XPUB_ENABLED=0`) |
-| `NESS_EXPLORER_URLS` | Comma-separated explorer bases (failover) |
+| `NESS_EXPLORER_URLS` | Comma-separated HTTPS Explorer API origins; each must expose `/api/health`, `/api/transaction`, `/api/block` JSON |
+| `NCH_NODE_URL` | Optional preferred remote PrivateNess/Skycoin-compatible Fiber API origin; public Explorer fallback remains enabled |
+| `NCH_PAYMENT_CHAIN_IDENTITY_MODE` | `source-bound` by default; do not require a static genesis/name/ticker match for Fiber checkout |
+| `NCH_CHAIN_GENESIS_HASH` | Legacy compatibility field; ignored by the enforced source-bound payment policy |
+| `NCH_XPUB_ENABLED` | Set `1` only after the Account xPub validator reports PASS. If set to `0`, `NCH_PAYMENT_ADDRESS` is mandatory; without either receiving mode no payment intent can be created. |
+| `NCH_XPUB_VECTOR_0..2` | Optional first three receive-address references for a different treasury wallet; blank uses original project references |
+
+**Fiber source policy:** `source-bound` is enforced at runtime. Checkout does not query or pin genesis/name/ticker before issuing an intent. During settlement, the transaction, block inclusion, head and confirmation proof are fetched from one selected Fiber endpoint without switching sources mid-verification. Legacy `strict-genesis` dotenv overrides are ignored. The current commercial catalog remains denominated in coin-hours; base-coin (`coins`) checkout requires an explicit asset code and fixed-point price configuration and is never inferred from a ticker.
 | `MAIL_DOMAIN` | Domain shown on generated addresses |
 | `SMTP_PORT` / `SMTP_FALLBACK_PORT` | 25 then fallbacks (e.g. 2525 on non-root) |
 | `DB_PATH` | SQLite file |
@@ -236,6 +253,10 @@ Detailed notes: [`docs/PAYMENTS.md`](docs/PAYMENTS.md).
 python -m venv .venv
 source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
+# Only when NCH_XPUB_ENABLED=1 (default):
+python -m pip install -r requirements-xpub.txt
+# Only when browser Web Push/VAPID is configured:
+# python -m pip install -r requirements-webpush.txt
 cp .env.example .env        # paid checkout fails closed until a valid Account xPub is configured
 python app.py
 ```
@@ -268,10 +289,9 @@ with smtplib.SMTP("127.0.0.1", 2525, timeout=10) as s:
 flask>=3.0.0
 aiosmtpd>=1.4.0
 python-dotenv>=1.0.0
-bip_utils==2.9.3
 ```
 
-No frontend framework. Optional: explorer connectivity only (HTTPS outbound).
+No frontend framework. Optional: xPub cryptography and browser Web Push are installed separately only when enabled; explorer connectivity uses outbound HTTPS.
 
 ---
 
@@ -428,6 +448,10 @@ Table `ssh_keys` (created on register):
 
 
 
+## Native Suite notification operations
+
+The ordinary Android FCM and iOS APNs service-notification control plane has a read-only operator diagnostic and a conservative reconciliation command. From the repository root, run `python scripts/native_suite_ops.py diagnose` for a privacy-safe health report or `python scripts/native_suite_ops.py reconcile` for a no-write repair plan. Applying a repair requires `reconcile --apply --backup /secure/new-backup.sqlite3`; the tool takes `BEGIN IMMEDIATE`, creates and verifies an exclusive mode-0600 SQLite backup under that lock, then applies repairs in the same transaction. It never sends provider requests, invents consent or reactivates a registration. `python scripts/native_suite_repo_audit.py --root .` audits the current Git index and representative `.gitignore` rules; it does not scan Git history. The operational boundary and finding codes are documented in [M5.3.1.5](docs/NESS_SUITE_M5_3_1_5_NATIVE_NOTIFICATION_INTELLIGENCE_2026-11-30.md).
+
 ## NESS SUITE shared Push notifications
 
 NESS SUITE uses one root-scoped Service Worker for NESS Voice incoming-call wake-ups and generic business-event notifications from TempMail, Burn, NESS Pay, and SSH Access. The installed app retains its `/voip` launch target and exposes `/suite` as an additional dashboard; each product page loads the same runtime and notification settings. Push is opt-in independently for each device and service. No notification permission is requested on page load, and no separate notification SaaS is required.
@@ -436,7 +460,7 @@ Business notifications are emitted only after the corresponding server-side oper
 
 ### Operator configuration
 
-Install dependencies from `requirements.txt`, run `python scripts/generate-voice-push-keys.py` in a protected operator directory, and configure `NESS_VOIP_VAPID_PUBLIC_KEY`, `NESS_VOIP_VAPID_PRIVATE_KEY` (protected filesystem path to the generated PEM private key), and `NESS_VOIP_VAPID_SUBJECT` (`mailto:` operator contact), and `NESS_VOIP_PUSH_STORAGE_KEY` (32-byte base64url key used to encrypt stored subscription auth secrets). Keep all private keys outside source control and back them up securely. Serve the application over HTTPS (localhost is suitable for local development, but not remote-device testing).
+Install the optional browser delivery dependency and run `python scripts/setup_webpush.py --interactive` as the operator. The wizard keeps the project and its `.env` in place, stores only the Web Push private PEM and subscription-encryption key in a separate app-private secrets file pointed to by `NESS_PRIVATE_ENV_FILE`, and leaves public VAPID configuration in the project `.env`. This works when the project is under Android shared storage as well as on VPS/Linux; only the private secrets path differs. It validates the keypair and refuses silent rotation. Back up the protected secrets file, VAPID PEM and notification database together; serve the application over HTTPS (localhost is suitable for local development, but not remote-device testing). See [M5.3.1.21 external project/private secrets](docs/NESS_SUITE_M5_3_1_21_EXTERNAL_PROJECT_PRIVATE_SECRETS.md).
 
 The dispatcher only sends to HTTPS endpoints on recognized browser Push service host suffixes. This hostname policy is not a substitute for network egress controls: production hosts MUST block loopback, private, link-local, metadata-service and other internal destinations at the firewall, and restrict outbound HTTPS to the browser Push services actually required. Do not expose an open proxy.
 
@@ -468,7 +492,7 @@ The live-call panel exposes microphone mute, remote-audio mute and playback-volu
 
 ### NCH xPub engine foundation (2026-11-24)
 
-The watch-only BIP32/Skycoin address derivation and SQLite allocator are connected to payment-intent creation and intent-bound verification for TempMail, Burn, Storage, SSH, Wormhole and NESS Voice. `NCH_XPUB_ENABLED=1` is the fail-closed default. The Account xPub was re-supplied on 2026-11-25 and passed structural Base58Check/extended-key checks in-session; no xPub string is embedded in this archive. The deployment `.env` must still be configured, and the real BIP32 `/0/0..2` derivation-vector run plus live PrivateNess acceptance remain pending because the pinned `bip_utils` runtime was unavailable in the audit environment. Receiving/change branch xPubs remain optional supplemental checks. See `docs/NCH_XPUB_PAYMENT_INTENT_INTEGRATION_2026-11-24.md`.
+The watch-only BIP32/Skycoin address derivation and SQLite allocator are connected to payment-intent creation and intent-bound verification for TempMail, Burn, Storage, SSH, Wormhole and NESS Voice. `NCH_XPUB_ENABLED=1` is fail-closed by default. The Account xPub is kept only in protected `.env` memory at runtime; the database stores a SHA-256 fingerprint and immutable address allocations, never the xPub itself. The BIP32 public-child engine uses Python standard-library secp256k1 operations; the derivation is checked against the published BIP32 vector suite. Actual wallet `/0/0..2` references and live PrivateNess settlement must still pass on the operator's own environment before activating paid xPub allocations. See `docs/NCH_XPUB_PAYMENT_INTENT_INTEGRATION_2026-11-24.md`.
 
 
 ## NESS Suite Console (merged from Jeff build)
@@ -481,3 +505,99 @@ The watch-only BIP32/Skycoin address derivation and SQLite allocator are connect
 ### Android drawer border correction (2026-11-25)
 
 The shared drawer now removes decorative borders from repeated links, drawer controls and badges while preserving rounded corners, focus outlines, icon-tile borders and the outer drawer frame. Background tints replace the removed hairlines. See `docs/ANDROID_DRAWER_BORDER_DIAGNOSIS_2026-11-25.md` for the diagnostic evidence, scope and limitations. The temporary diagnostic helper is archived under `docs/diagnostics/` and is not loaded by the application.
+
+
+### xPub on Android / Termux
+
+NESS watch-only BIP32 derivation uses the built-in Python implementation. It does not require `bip_utils`, `coincurve` or `ecdsa`; no pip installation is needed for xPub:
+
+```bash
+python scripts/configure_xpub_backend.py --check-only
+python scripts/validate_nch_xpub.py
+```
+
+### NESS Suite and NESS Voice browser Web Push
+
+**Termux / Android ARM64** (one command installs the optional transport and opens the operator provisioning wizard):
+
+```bash
+bash scripts/install_webpush_termux.sh
+```
+
+**VPS / Linux** (same application code; install the general Web Push extra and provision the same environment contract):
+
+```bash
+sudo /opt/ness-suite/.venv/bin/python -m pip install -r /opt/ness-suite/requirements-webpush.txt
+sudo install -d -o ness -g ness -m 700 /opt/ness-suite/data/secrets/webpush
+sudo -u ness -H /opt/ness-suite/.venv/bin/python /opt/ness-suite/scripts/setup_webpush.py \
+  --dotenv /opt/ness-suite/.env \
+  --subject mailto:ops@your-domain.example \
+  --private-key-dir /opt/ness-suite/data/secrets/webpush
+sudo -u ness -H /opt/ness-suite/.venv/bin/python /opt/ness-suite/scripts/check_webpush_runtime.py
+sudo systemctl restart ness-suite
+```
+
+The setup wizard creates or migrates the VAPID P-256 pair and 32-byte subscription-encryption key, enables the shared transport with `NESS_VOIP_WEB_PUSH_ENABLED=1`, and refuses silent key rotation. The project and its `.env` may stay in `/storage/emulated/0/NESS_SUITE`: only `NESS_VOIP_VAPID_PRIVATE_KEY` and `NESS_VOIP_PUSH_STORAGE_KEY` are placed in a separate protected file referenced by `NESS_PRIVATE_ENV_FILE`. On VPS, point that same setting to the service-owned `/opt/ness-suite/data/secrets/webpush` directory, outside `/root` and `/home` because systemd uses `ProtectHome=true`. The wizard validates and reuses existing material rather than silently rotating it. Restart the application after setup. Once the server reports ready, Device Settings allows per-service selection; NESS Voice call alerts are opted into separately in the Voice interface. Both transports reuse the same VAPID credentials but retain independent subscriptions and consent.
+
+For a database migration, preserve the project `.env`, the file referenced by `NESS_PRIVATE_ENV_FILE`, its VAPID private PEM and the database as one protected set. Generating new VAPID or storage keys requires browser resubscription. Web Push is a wake-up alert; it does not carry WebRTC audio or replace STUN/TURN media connectivity.
+
+### NESS Voice background call alert and cancel recovery (M5.3.1.26)
+
+An unanswered call now produces one initial Web Push plus up to four reminder pushes, six seconds apart by default. The SQLite outbox persists the sequence, retries a transient provider failure without consuming a reminder slot, and stops when the authoritative call state leaves `ringing` or the invitation expires. This code path is shared by Termux and VPS.
+
+The Service Worker deduplicates stale/duplicate alert sequences, closes the previous notification card for that event, and creates a fresh notification identity for each reminder. This avoids relying solely on an in-place same-tag replacement, which some browser/Android combinations may coalesce. `NESS_VOIP_PUSH_REMINDER_INTERVAL_SECONDS` accepts 6..15 seconds (default `6`); `NESS_VOIP_PUSH_REMINDER_MAX` accepts 0..4 reminders (default `4`).
+
+The outgoing caller can cancel its own `ringing` or `accepted` invitation from another authenticated tab/device. The request has a bounded client timeout, authoritative-state reconciliation and one safe retry. The cancel control is reset on every call teardown path; this prevents a late status poll from leaving a shared button disabled. Connected media termination and signaling remain bound to the owning device/tab.
+
+**Platform limit:** Web Push can request a new audible system notification for every reminder, but the Web Notifications API does not expose a portable custom sound file or a continuous background audio session. Audible output still depends on the browser's notification channel, Android/iOS settings, volume, DND and OS notification cooldown policies. Android 15 and later may reduce the alert intensity of rapid successive notifications. A fully suspended Service Worker cannot synthesize a guaranteed repeating `beep-beep`. See [M5.3.1.26 Web Push alert and cancel recovery](docs/NESS_SUITE_M5_3_1_26_WEBPUSH_ALERT_RETRY_CALL_CANCEL_RECOVERY_2026-12-02.md).
+
+### NESS Voice PWA call readiness and background handoff (M5.3.1.27)
+
+The incoming inbox now returns the recipient-scoped opaque Push event ID with each pending call. If a call was already discovered by foreground polling when the user locks the screen, the page explicitly transfers that invitation to the Service Worker for a system-notification handoff before Android freezes the page. Server Push remains the path for calls arriving after the page is hidden. Both paths share event/sequence validation and notification deduplication.
+
+The Service Worker now records bounded, non-authoritative receipts for Push received, notification posted/failed, duplicate suppression and page handoff. These receipts distinguish provider acceptance from browser worker execution. A `notification_posted` receipt is not proof of screen presentation, audible output, vibration or user awareness. `python scripts/diagnose_webpush.py` reports aggregate receipt counts for the previous 24 hours without exposing event IDs, endpoints, tokens or identities.
+
+
+No silent-audio keepalive is shipped. A silent loop is not a supported guarantee of background JavaScript execution, a partial wake lock, Push receipt or boot persistence, and can waste battery or interfere with audio focus. The PWA continues to rely on Web Push in the background; custom continuous ringtone playback while suspended in Doze remains outside the Web platform contract. See [M5.3.1.27 PWA call readiness and Push handoff](docs/NESS_SUITE_M5_3_1_27_PWA_CALL_READINESS_AND_PUSH_HANDOFF_2026-12-03.md).
+
+
+### M5.3.1.27 — PWA call readiness and foreground-to-system alert handoff
+
+This release closes a silent foreground edge case: when an incoming invitation is found by page polling but the Web Audio ringtone cannot start or is later suspended, the page now asks its Service Worker to post the system notification fallback. A known incoming invitation is also handed to the Service Worker on `visibilitychange`, `pagehide`, and Chromium `freeze`. Push and page-handoff alerts share event/sequence deduplication. Minimal client receipts separate provider acceptance, Service Worker receipt, and `showNotification()` success; those receipts do not prove that Android displayed or sounded the alert.
+
+The Screen Wake Lock option introduced in M5.3.1.27 has been removed in M5.3.1.29 at the product owner's direction. NESS Voice does not ask users to keep the display awake. Background call alerting remains Web Push-based, and the interface exposes only settings that are available in the current runtime. The earlier M5.3.1.27 document is retained as historical release evidence, not as current product behavior.
+
+
+### NESS Voice three-second background ring alerts (M5.3.1.28)
+
+The PWA background alert sequence now posts one initial Web Push and up to fourteen new reminders at three-second intervals, bounded by the existing 45-second ringing lease. Each alert closes the previous notification card for that call, uses a distinct event/sequence tag, requests `silent: false`, and requests the same vibration pattern `[300, 110, 300, 110, 480]`. The notification drawer therefore keeps one current call card instead of accumulating a stack of stale reminders.
+
+The durable SQLite dispatcher polls at most one second apart, claims reminders transactionally, fans out to registered devices concurrently, retries transient provider failures without consuming a sequence, and stops when the authoritative call leaves `ringing` or the invitation expires. Termux and VPS share the same path. Environment defaults are `NESS_VOIP_PUSH_POLL_INTERVAL_SECONDS=1`, `NESS_VOIP_PUSH_REMINDER_INTERVAL_SECONDS=3`, and `NESS_VOIP_PUSH_REMINDER_MAX=14`; update existing `.env` values left by M5.3.1.26 if they explicitly contain `2.5`, `6`, or `4`.
+
+The migration widens the diagnostic receipt sequence constraint from `0..4` to `0..14` while preserving existing rows. The Service Worker fallback no longer drops the vibration option when optional notification decoration fails.
+
+**Platform boundary:** every Web Push asks the browser/OS to make a notification and vibrate, but neither the sender nor Service Worker can confirm physical vibration or speaker output. Android 15+ notification cooldown can reduce the sound/vibration intensity of rapid repetitive notifications; a PWA cannot mark its notification as the native critical-call category or override channel settings, mute, DND, or OEM policy. Push provider delivery can also be delayed, so three seconds is the server-side schedule, not a guaranteed device-arrival interval. The PWA path requires no Firebase, APNs, native APK, screen-on mode, or silent-audio keepalive.
+
+See [M5.3.1.28 Three-second Web Push ring alerts](docs/NESS_SUITE_M5_3_1_28_THREE_SECOND_WEBPUSH_RING_ALERTS_2026-12-03.md).
+
+### NESS Voice UI bootstrap repair (M5.3.1.29)
+
+M5.3.1.29 fixes a startup-blocking JavaScript scope error that prevented the PWA push controls from initializing, moves Android-only notification-settings handling into its native-only scope, and removes the rejected Screen Wake Lock feature completely. See [M5.3.1.29 UI bootstrap repair and no-screen-lock policy](docs/NESS_SUITE_M5_3_1_29_UI_BOOTSTRAP_AND_NO_SCREEN_WAKE_LOCK_2026-12-03.md).
+
+### NESS SUITE device settings, durable alert status and call-ring state (M5.3.1.32)
+
+M5.3.1.32 refines the shared Device Settings panel and NESS Voice alert lifecycle. The settings panel keeps its title and close control visible while only the content area scrolls, including on short mobile viewports. The storage-retention action now communicates its actual purpose without implying encryption or backup: it asks the device not to automatically remove saved NESS SUITE information when storage space is low, shows an in-progress state, and reports whether the preference was accepted. User-facing messages no longer expose internal provider names or delivery plumbing.
+
+NESS Voice restores the most recent background-alert test from the authenticated server record scoped to the current identity and exact device subscription after reload. Unresolved results may be checked again on focus without sending a duplicate alert. Incoming call UI reports **ALERT RINGING** only after the device notification service confirms that it accepted presentation or the foreground audio pipeline confirms that playback started; this is not proof that the person physically heard the alert or felt vibration.
+
+The shared runtime asset is cache-busted to `v=20`. No new native build, Firebase/APNs setup, Screen Wake Lock, silent-audio keepalive, or change to the three-second call reminder policy is introduced. Termux and VPS continue to use the same server-side state and delivery path.
+
+Validation in the development environment: 599 Python tests passed, 10 skipped, 79 subtests passed; 42 Node.js tests passed; JavaScript syntax checks and Python bytecode compilation passed. `tests/test_burn_download_quota.py` was excluded from collection because `werkzeug.test` is unavailable in this environment. Physical sound/vibration and live provider delivery still require device verification.
+
+### NESS Voice device-adaptive notification settings and installed-PWA UX (M5.3.1.30)
+
+M5.3.1.30 replaces static Android-only PWA notification instructions with an OS/browser-adaptive guide for Android, iOS/iPadOS, macOS, Windows, ChromeOS and Linux. The guide recommends enabling sound, vibration, banners and lock-screen presentation where offered, and selecting a distinctive longer notification tone when the operating system exposes that choice. The neutral test action asks the active Service Worker to post a test alert; its success does not claim physical speaker or haptic output.
+
+In standalone/installed mode, NESS Voice hides installation and browser-recovery copy and explicitly tells the user to continue in the installed app. On Android Chrome, it explains that the "Tap to copy URL for this app" notification is a Chrome-generated utility notice, not a NESS call alert; opening the browser is an optional action. Where Android exposes the utility channel, the user may disable only that Chrome category while keeping NESS/site call notifications enabled. The PWA cannot programmatically suppress another app's system notification or open OS settings on every platform.
+
+No Screen Wake Lock, keep-screen-on mode, silent-audio keepalive, VAPID rotation, native compilation or server-side Web Push change is introduced. See [M5.3.1.30 device-adaptive notification guidance](docs/NESS_SUITE_M5_3_1_30_DEVICE_NOTIFICATION_GUIDANCE_2026-12-03.md).

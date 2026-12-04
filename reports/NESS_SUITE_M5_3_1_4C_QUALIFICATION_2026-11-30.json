@@ -1,0 +1,107 @@
+{
+  "project": "NESS SUITE",
+  "milestone": "M5.3.1.4C",
+  "title": "Native Service Notification Delivery Receipts & Lifecycle Hardening",
+  "date": "2026-11-30",
+  "baseline": {
+    "milestone": "M5.3.1.4B",
+    "archive": "NESS_SUITE_M5_3_1_4B_IOS_NATIVE_SUITE_APNS_2026-11-30.zip",
+    "sha256": "4c57f132c30aa675effc36a7e05a075e808885e0878a085ac071faceab689f51",
+    "files": 289
+  },
+  "delivery": {
+    "files": 291,
+    "modified_existing_files": 14,
+    "new_files": 2,
+    "deleted_files": 0,
+    "archive_excludes_git_metadata": true,
+    "archive_excludes_gitignored_files": true,
+    "archive_contains_local_credentials": false,
+    "financial_safety_critical_files_modified": false,
+    "native_webrtc_engine_files_modified": false
+  },
+  "server": {
+    "endpoint": "POST /api/notifications/native/acknowledge",
+    "signature_domain": "NESS-SUITE-NATIVE-PUSH-ACK-v1",
+    "providers": ["fcm", "apns"],
+    "acknowledgement_types": ["received", "opened"],
+    "receipt_table": "ness_native_suite_notification_receipts",
+    "nonce_replay_protection": true,
+    "timestamp_window_seconds": 120,
+    "requires_active_paired_device": true,
+    "requires_active_registration": true,
+    "rechecks_service_consent_transactionally": true,
+    "requires_owned_unexpired_event": true,
+    "eligible_outbox_states": ["sending", "provider_accepted"],
+    "receipt_changes_provider_outbox_state": false,
+    "semantics": "application_callback_only"
+  },
+  "client_lifecycle": {
+    "android": {
+      "provider": "fcm",
+      "received_callback": "FirebaseMessagingService.onMessageReceived after payload validation and before OS display-permission checks",
+      "opened_callback": "trusted notification PendingIntent activation",
+      "pending_acknowledgement_queue_limit": 64,
+      "queue_persists_event_expiry": true,
+      "permanent_4xx_rejections_discarded": true,
+      "transient_network_429_5xx_retried": true,
+      "queue_cleared_on_unpair": true,
+      "revoked_service_queue_entries_removed": true
+    },
+    "ios": {
+      "provider": "apns",
+      "received_callback": "UNUserNotificationCenterDelegate.willPresent while app handles foreground alert",
+      "opened_callback": "UNUserNotificationCenterDelegate.didReceive default tap action",
+      "background_apns_os_display_without_app_callback_claims_received": false,
+      "pending_acknowledgement_queue_limit": 64,
+      "queue_persists_event_expiry": true,
+      "permanent_4xx_rejections_discarded": true,
+      "transient_network_429_5xx_retried": true,
+      "queue_cleared_on_unpair": true,
+      "revoked_service_queue_entries_removed": true
+    }
+  },
+  "gitignore": {
+    "root_and_native_gitignore_hardened": true,
+    "ignored_paths_validated": 57,
+    "required_paths_preserved": 7,
+    "validation_method": "git check-ignore and git add -A in a disposable temporary repository",
+    "project_git_repository_initialized_or_rewritten": false
+  },
+  "tests": {
+    "python_syntax": "passed",
+    "python_pytest": {
+      "result": "passed",
+      "passed": 310,
+      "skipped": 2,
+      "subtests_passed": 79,
+      "excluded_module": "tests/test_burn_download_quota.py",
+      "exclusion_reason": "werkzeug.test is unavailable in the environment"
+    },
+    "node": {
+      "result": "passed",
+      "passed": 76,
+      "failed": 0,
+      "skipped": 0
+    },
+    "swift_frontend_parse": "passed",
+    "gitignore_validation": "passed",
+    "archive_integrity": "passed"
+  },
+  "not_qualified": [
+    "Android Gradle build: Gradle and Android SDK are unavailable",
+    "iOS Xcode build and signing: xcodebuild and Apple SDK are unavailable; Swift frontend parse is not a platform typecheck or build",
+    "Physical Android 10 and iPhone testing",
+    "Real Google FCM and Apple APNs provider submissions",
+    "End-to-end signature round-trip using the actual Android Keystore or iOS Keychain/Secure Enclave"
+  ],
+  "safety_invariants": {
+    "provider_accepted_is_not_device_receipt": true,
+    "received_is_not_os_presentation": true,
+    "opened_is_not_human_attention_or_content_read": true,
+    "pushkit_reserved_for_real_voice_calls": true,
+    "native_webrtc_media_remains_disabled": true,
+    "native_webrtc_engine_selection_remains_http_403": true
+  },
+  "next_gate": "M5.3.1.4D — Android/iOS signed build, provider, physical-device, lifecycle and recovery qualification"
+}

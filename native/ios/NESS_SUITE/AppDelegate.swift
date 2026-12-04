@@ -60,6 +60,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
             completionHandler([])
             return
         }
+        NativeSuiteNotificationRegistrar.acknowledge(
+            userInfo: notification.request.content.userInfo, ackType: "received"
+        )
         completionHandler([.banner, .list, .sound])
     }
 
@@ -72,6 +75,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
               let route = NativeSuiteNotificationContract.route(from: response.notification.request.content.userInfo) else {
             return
         }
+        NativeSuiteNotificationRegistrar.acknowledge(
+            userInfo: response.notification.request.content.userInfo, ackType: "opened"
+        )
         DispatchQueue.main.async { [weak self] in
             (self?.window?.rootViewController as? NESSMainViewController)?.openNativeServiceNotification(route: route)
         }

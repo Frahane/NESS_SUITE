@@ -76,12 +76,30 @@ test('Android release requires an existing keystore path and all signing secrets
         NESS_ANDROID_KEYSTORE_PATH: keystore,
         NESS_ANDROID_KEYSTORE_PASSWORD: 'protected-test-value',
         NESS_ANDROID_KEY_ALIAS: 'ness-release',
-        NESS_ANDROID_KEY_PASSWORD: 'protected-test-value'
+        NESS_ANDROID_KEY_PASSWORD: 'protected-test-value',
+        NESS_ANDROID_SIGNING_CERT_SHA256: 'ab'.repeat(32)
       },
       encoding: 'utf8'
     });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.doesNotMatch(result.stdout + result.stderr, /protected-test-value/);
+    const invalidPin = spawnSync(process.execPath, [path.join(nativeRoot, 'scripts', 'preflight.mjs'), '--android-release'], {
+      cwd: nativeRoot,
+      env: {
+        ...process.env,
+        NESS_SERVER_ORIGIN: 'https://ness.example.test',
+        NESS_APP_ID: 'com.privateness.nesssuite',
+        NESS_RELEASE_ORIGIN_APPROVED: '1',
+        NESS_ANDROID_KEYSTORE_PATH: keystore,
+        NESS_ANDROID_KEYSTORE_PASSWORD: 'protected-test-value',
+        NESS_ANDROID_KEY_ALIAS: 'ness-release',
+        NESS_ANDROID_KEY_PASSWORD: 'protected-test-value',
+        NESS_ANDROID_SIGNING_CERT_SHA256: 'not-a-certificate-pin'
+      },
+      encoding: 'utf8'
+    });
+    assert.notEqual(invalidPin.status, 0);
+    assert.match(invalidPin.stderr, /pinned release certificate SHA-256 fingerprint/);
   } finally {
     if (existedFirebaseConfig) fs.writeFileSync(firebaseConfig, priorFirebaseConfig);
     else fs.rmSync(firebaseConfig, { force: true });
@@ -232,7 +250,7 @@ test('Voice loads native adapter before the platform bridge and identity initial
   const js = fs.readFileSync(path.join(repoRoot, 'static/js/voip.js'), 'utf8');
   assert.ok(html.indexOf('ness-native-host-adapter.js?v=8') < html.indexOf('ness-platform-bridge.js?v=8'));
   assert.ok(html.indexOf('ness-platform-bridge.js?v=8') < html.indexOf('ness-media-engine-authority.js?v=1'));
-  assert.ok(html.indexOf('ness-media-engine-authority.js?v=1') < html.indexOf('voip.js?v=44'));
+  assert.ok(html.indexOf('ness-media-engine-authority.js?v=1') < html.indexOf('voip.js?v=50'));
   assert.match(js, /window\.NessNativeShellContext === true/);
   assert.match(js, /window\.NessSuiteNativeHost/);
   assert.match(js, /messageHandlers\.nessSuiteNativeHost/);
@@ -319,4 +337,32 @@ test('M5.1 Voice only renews confirmed native lifecycle and verifies asynchronou
   assert.match(js, /Date\.now\(\) - nativeMediaLastRenewalAt < 15000/);
   assert.match(bridge, /"activation_failed"/);
   assert.match(bridge, /nativeCallMediaLifecycle: false/);
+});
+
+test('iOS-only release preflight is independent of optional Android Firebase configuration', () => {
+  const nativeRoot = path.resolve(import.meta.dirname, '..');
+  const configPath = path.join(nativeRoot, 'android/app/google-services.json');
+  const hadConfig = fs.existsSync(configPath);
+  const prior = hadConfig ? fs.readFileSync(configPath) : null;
+  fs.writeFileSync(configPath, '{ invalid Android-only config');
+  try {
+    const result = spawnSync(process.execPath, [path.join(nativeRoot, 'scripts/preflight.mjs'), '--ios-release'], {
+      cwd: path.resolve(nativeRoot, '..'),
+      env: {
+        ...process.env,
+        NESS_SERVER_ORIGIN: 'https://ness.example.test',
+        NESS_APP_ID: 'com.privateness.nesssuite',
+        NESS_BUILD_CHANNEL: 'release',
+        NESS_RELEASE_ORIGIN_APPROVED: '1',
+        NESS_IOS_DEVELOPMENT_TEAM: 'ABCDE12345',
+        NESS_IOS_PROVISIONING_PROFILE_SPECIFIER: 'NESS App Store Profile'
+      },
+      encoding: 'utf8'
+    });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /not applicable to iOS-only release/);
+  } finally {
+    if (hadConfig) fs.writeFileSync(configPath, prior);
+    else fs.rmSync(configPath, { force: true });
+  }
 });

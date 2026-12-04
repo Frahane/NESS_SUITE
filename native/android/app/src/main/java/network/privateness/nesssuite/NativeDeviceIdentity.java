@@ -87,7 +87,7 @@ final class NativeDeviceIdentity {
         result.put("device_id", deviceId);
         result.put("platform", "android");
         result.put("app_id", appId);
-        result.put("app_version", packageInfo.versionName == null ? "0.2.0" : packageInfo.versionName);
+        result.put("app_version", packageInfo.versionName == null ? "0.2.1" : packageInfo.versionName);
         result.put("public_jwk", jwk);
         result.put("key_fingerprint", fingerprint(canonicalJwk));
         result.put("key_storage_claim", keyStorageClaim);
@@ -317,6 +317,34 @@ final class NativeDeviceIdentity {
         }
         String message = "NESS-SUITE-NATIVE-PUSH-REVOKE-v1\n" + deviceId + "\n" + nonce + "\n" + timestamp;
         return new JSONObject().put("success", true).put("device_signature",
+            signMessageWithExistingKey(message.getBytes(StandardCharsets.US_ASCII)));
+    }
+
+    /** Signs an app-level Suite push callback; it does not attest OS presentation. */
+    static JSONObject signSuitePushAcknowledgement(Context context, String walletId, String deviceId,
+            String eventId, String provider, String ackType, String nonce, long timestamp) throws Exception {
+        long now = System.currentTimeMillis() / 1000L;
+        if (!WALLET_ID.matcher(walletId == null ? "" : walletId).matches() ||
+            !DEVICE_ID.matcher(deviceId == null ? "" : deviceId).matches() ||
+            eventId == null || !eventId.matches("^[A-Za-z0-9_-]{16,96}$") ||
+            !"fcm".equals(provider) ||
+            !("received".equals(ackType) || "opened".equals(ackType)) ||
+            !BASE64URL.matcher(nonce == null ? "" : nonce).matches() ||
+            decodeBase64Url(nonce).length != 24 || Math.abs(now - timestamp) > 120) {
+            throw new IllegalArgumentException("invalid_suite_push_acknowledgement");
+        }
+        SharedPreferences pair = context.getSharedPreferences("ness_native_pairing_v1", Context.MODE_PRIVATE);
+        if (!walletId.equals(pair.getString("wallet_id", "")) ||
+            !deviceId.equals(pair.getString("device_id", ""))) {
+            throw new SecurityException("native_device_pairing_mismatch");
+        }
+        JSONObject current = getExistingIdentity(context);
+        if (!current.optBoolean("success", false) || !deviceId.equals(current.optString("device_id"))) {
+            throw new SecurityException("native_device_identity_mismatch");
+        }
+        String message = "NESS-SUITE-NATIVE-PUSH-ACK-v1\n" + walletId + "\n" + deviceId + "\n" +
+            eventId + "\n" + provider + "\n" + ackType + "\n" + nonce + "\n" + timestamp;
+        return new JSONObject().put("success", true).put("device_id", deviceId).put("device_signature",
             signMessageWithExistingKey(message.getBytes(StandardCharsets.US_ASCII)));
     }
 

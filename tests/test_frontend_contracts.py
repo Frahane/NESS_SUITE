@@ -12,7 +12,7 @@ class FrontendThemeContracts(unittest.TestCase):
                 html = template.read_text(encoding="utf-8")
                 self.assertIn('/static/js/theme.js?v=3', html)
                 self.assertIn('/static/css/suite-nav.css?v=8', html)
-                self.assertIn('/static/css/ness-suite-runtime.css?v=2', html)
+                self.assertIn('/static/css/ness-suite-runtime.css?v=3', html)
                 self.assertIn('/static/js/suite-nav.js?v=9', html)
                 self.assertLess(html.index('/static/js/theme.js?v=3'), html.index('</head>'))
                 self.assertLess(html.index('/static/js/theme.js?v=3'), html.index('/static/css/'))
@@ -42,14 +42,43 @@ class FrontendThemeContracts(unittest.TestCase):
         self.assertIn('/static/js/suite-nav.js?v=9', ssh)
         self.assertIn('/static/js/suite-nav.js?v=9', console)
 
-    def test_packager_excludes_only_static_open_graph_assets(self):
+    def test_packager_excludes_local_open_graph_assets_from_release_and_cards_are_social_dimensions(self):
         import importlib.util
+        import struct
         spec = importlib.util.spec_from_file_location("ness_packager", ROOT / "scripts/package.py")
         packager = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(packager)
-        self.assertTrue(packager.skipped(Path("static/og/og-suite.png")))
+        self.assertTrue(packager.skipped(Path("static/og/og-home.png")))
+        self.assertTrue(packager.skipped(Path("static/og/og-tempmail.png")))
         self.assertFalse(packager.skipped(Path("static/js/console.js")))
         self.assertFalse(packager.skipped(Path("templates/og/example.html")))
+        cards = sorted((ROOT / "static/og").glob("og-*.png"))
+        if not cards:
+            self.skipTest("local Open Graph source images are intentionally excluded from this project archive")
+        self.assertGreaterEqual(len(cards), 10)
+        for card in cards:
+            raw = card.read_bytes()
+            self.assertEqual(raw[:8], b"\x89PNG\r\n\x1a\n")
+            self.assertEqual(struct.unpack(">II", raw[16:24]), (1200, 630), card.name)
+
+    def test_app_pages_define_own_open_graph_metadata_and_payment_qr_is_local(self):
+        app_source = (ROOT / "app.py").read_text(encoding="utf-8")
+        suite = (TEMPLATES / "suite.html").read_text(encoding="utf-8")
+        tempmail = (TEMPLATES / "index.html").read_text(encoding="utf-8")
+        invoice = (TEMPLATES / "invoice.html").read_text(encoding="utf-8")
+        voip = (TEMPLATES / "voip.html").read_text(encoding="utf-8")
+        invoice_js = (ROOT / "static/js/invoice.js").read_text(encoding="utf-8")
+        app_js = (ROOT / "static/js/app.js").read_text(encoding="utf-8")
+        self.assertIn('"home": {', app_source)
+        self.assertIn('if p.rstrip("/") == "/suite":', app_source)
+        self.assertIn("og_image | default('/static/og/og-home.png')", suite)
+        self.assertIn("og_image | default('/static/og/og-tempmail.png')", tempmail)
+        self.assertIn("og_image | default('/static/og/og-invoice.png')", invoice)
+        self.assertIn("og_image | default('/static/og/og-suite.png')", voip)
+        self.assertIn('/static/vendor/qrcode-1.5.3.min.js', tempmail)
+        self.assertIn('/static/vendor/qrcode-1.5.3.min.js', invoice)
+        self.assertNotIn('api.qrserver.com', invoice_js)
+        self.assertNotIn('api.qrserver.com', app_js)
 
     def test_drawer_uses_separate_native_scrollport_for_android_paint_stability(self):
         css = (ROOT / "static/css/suite-nav.css").read_text(encoding="utf-8")
@@ -118,7 +147,7 @@ class FrontendThemeContracts(unittest.TestCase):
         self.assertIn('class="suite-action-icon" viewBox="0 0 24 24"', html)
         self.assertIn('preserveAspectRatio="xMidYMid meet"', html)
         self.assertIn('/static/css/suite-home.css?v=9', html)
-        self.assertIn('/static/js/ness-suite-runtime.js?v=12', html)
+        self.assertIn('/static/js/ness-suite-runtime.js?v=22', html)
         self.assertIn('id="ness-suite-install"', html)
         nav = (ROOT / "static/js/suite-nav.js").read_text(encoding="utf-8")
         self.assertIn('data-suite="suite" href="/suite"><svg class="suite-nav-icon"', nav)
@@ -142,7 +171,7 @@ class FrontendThemeContracts(unittest.TestCase):
         self.assertIn('id=\"ness-suite-push-update\" hidden', runtime)
         self.assertIn('enable.hidden = pushState.active', runtime)
         self.assertIn('disable.hidden = !pushState.active', runtime)
-        self.assertIn('Protect local data', runtime)
+        self.assertIn('Keep NESS SUITE information on this device', runtime)
         self.assertIn("event.key === 'Escape'", runtime)
 
 
@@ -153,7 +182,7 @@ class FrontendThemeContracts(unittest.TestCase):
                 continue
             with self.subTest(template=template.name):
                 adapter = '/static/js/ness-native-host-adapter.js?v=8'
-                runtime = '/static/js/ness-suite-runtime.js?v=12'
+                runtime = '/static/js/ness-suite-runtime.js?v=22'
                 self.assertEqual(html.count(adapter), 1)
                 self.assertLess(html.index(adapter), html.index(runtime))
                 self.assertIn('getNativeSuiteNotificationPreferences', (ROOT / 'static/js/ness-native-host-adapter.js').read_text(encoding='utf-8'))
@@ -169,7 +198,8 @@ class FrontendThemeContracts(unittest.TestCase):
         self.assertIn('pushState.nativeSuiteSupported = false;', runtime)
         self.assertIn("var configFlag = isIOS ? 'native_ios_service_notifications' : 'native_android_service_notifications';", runtime)
         self.assertIn("nativePlatform !== 'android' && nativePlatform !== 'ios'", runtime)
-        self.assertIn("var providerLabel = isIOS ? 'APNs' : 'FCM';", runtime)
+        self.assertIn("reason === 'native_transport_unavailable'", runtime)
+        self.assertIn('Service alerts are not available for this installation yet.', runtime)
         adapter = (ROOT / "static/js/ness-native-host-adapter.js").read_text(encoding="utf-8")
         self.assertIn('platform: isAndroidTransport ? "android" : "ios"', adapter)
 
@@ -178,7 +208,8 @@ class FrontendThemeContracts(unittest.TestCase):
         js = (ROOT / "static/js/burn.js").read_text(encoding="utf-8")
         html = (TEMPLATES / "burn.html").read_text(encoding="utf-8")
         self.assertIn('family=Newsreader:', html)
-        self.assertIn('/static/css/burn.css?v=3', html)
+        self.assertIn('/static/css/burn.css?v=6', html)
+        self.assertIn('/static/js/burn.js?v=6', html)
         canonical = css[css.index('/* Canonical editorial typography:'):css.index('#opt-password-wrap[hidden]')]
         self.assertIn('.note-editor *', canonical)
         self.assertIn('.note-view *', canonical)
@@ -283,7 +314,7 @@ class FrontendThemeContracts(unittest.TestCase):
         self.assertIn('/static/icons/ness-suite-maskable-512.png?v=1', icon_paths)
         self.assertEqual(manifest["start_url"], "/suite")
         sw = (ROOT / "static/service-worker.js").read_text(encoding="utf-8")
-        self.assertIn("icon: '/static/icons/ness-voice-192.png'", sw)
+        self.assertIn("icon: '/static/icons/ness-suite-network-mark-128.png'", sw)
         self.assertIn("icon: '/static/icons/ness-suite-192.png'", sw)
         for template in sorted(TEMPLATES.glob("*.html")):
             self.assertIn('/static/icons/ness-suite-180.png?v=1', template.read_text(encoding="utf-8"), template.name)

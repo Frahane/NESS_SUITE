@@ -726,6 +726,46 @@ def test_caller_can_cancel_after_acceptance_before_media_connects(monkeypatch):
     conn.close()
 
 
+def test_caller_can_cancel_from_replacement_device_and_retry_idempotently(monkeypatch):
+    monkeypatch.setenv("NESS_VOIP_PREPAID_REQUIRED", "0")
+    conn, request, app, people = _continuity_world(monkeypatch, 2)
+    caller, callee = people
+    original_device, original_tab = _token(), _token()
+    replacement_device, replacement_tab = _token(), _token()
+    created = _post(request, "/api/voip/calls", app.routes["/api/voip/calls"],
+                    caller["private"], caller["wallet"], {
+        "callee_id": callee["wallet"], "device_id": original_device,
+        "tab_id": original_tab, "request_key": _token(),
+    })
+    call_id = created["call_id"]
+
+    # A caller reopening NESS Voice in a replacement browser tab must retain
+    # account-level authority to cancel its own ringing invitation.
+    cancelled = _post(request, f"/api/voip/calls/{call_id}/cancel",
+        lambda: app.routes["/api/voip/calls/<call_id>/cancel"](call_id),
+        caller["private"], caller["wallet"], {
+            "device_id": replacement_device, "tab_id": replacement_tab,
+        })
+    assert cancelled["success"] and cancelled["state"] == "cancelled"
+
+    # If the original HTTP response was lost, retrying cancel is safe and
+    # returns the authoritative terminal state rather than a misleading 403.
+    retried = _post(request, f"/api/voip/calls/{call_id}/cancel",
+        lambda: app.routes["/api/voip/calls/<call_id>/cancel"](call_id),
+        caller["private"], caller["wallet"], {
+            "device_id": original_device, "tab_id": original_tab,
+        })
+    assert retried["success"] and retried["deduplicated"] is True
+    assert retried["state"] == "cancelled"
+    row = conn.execute("SELECT state,end_reason FROM voip_calls WHERE call_id=?", (call_id,)).fetchone()
+    assert tuple(row) == ("cancelled", "caller_cancelled")
+    transitions = conn.execute(
+        "SELECT COUNT(*) FROM voip_call_events WHERE call_id=? AND event_type='call_ended'", (call_id,)
+    ).fetchone()[0]
+    assert transitions == 1
+    conn.close()
+
+
 def test_recipient_foreground_alert_is_authenticated_idempotent_and_caller_visible(monkeypatch):
     conn, request, app, people = _continuity_world(monkeypatch, 2)
     caller, callee = people
@@ -1048,4 +1088,202 @@ def test_call_media_engine_claim_is_participant_scoped_immutable_and_native_gate
         "SELECT caller_media_engine,callee_media_engine FROM voip_calls WHERE call_id=?", (call_id,)
     ).fetchone()
     assert tuple(rows) == ("web", "web")
+    conn.close()
+
+
+def _push_test_route_app(monkeypatch, endpoint='https://updates.push.services.mozilla.com/wpush/v2/ness-voice-test'):
+    """Minimal isolated route harness for the identity-bound Voice push test."""
+    conn = sqlite3.connect(':memory:')
+    conn.row_factory = sqlite3.Row
+    conn.execute('PRAGMA foreign_keys=ON')
+    voip._schema(conn)
+    request = FakeRequest()
+    app = FakeApp()
+    monkeypatch.setattr(voip, 'init_voip_schema', lambda: None)
+    monkeypatch.setattr(voip, '_start_push_dispatcher', lambda: False)
+    voip.register(app, {
+        'get_db': lambda: conn,
+        'jsonify': lambda payload: payload,
+        'request': request,
+        'HAS_FLASK': False,
+        'render_template': None,
+        '_rate_ok': lambda *a, **k: True,
+        '_rate_key': lambda *a, **k: 'test',
+        '_rate_global': lambda *a, **k: True,
+        '_claim_tx': lambda *a, **k: True,
+        '_tx_already_used': lambda *a, **k: False,
+        'verify_nch_payment_on_chain': lambda *a, **k: {'ok': True},
+        'ExplorerUnavailable': RuntimeError,
+        'PaymentVerificationError': RuntimeError,
+        '_normalize_txid': lambda x: x.lower(),
+        '_is_plausible_txid': lambda x: len(x) >= 16,
+        '_explorer_unavailable_payload': lambda exc: {'success': False, 'error': str(exc)},
+    })
+    private, jwk = keypair_and_jwk()
+    wallet = _register_identity(request, app.routes, private, jwk)
+    storage_key = _b64u(b'P' * 32)
+    monkeypatch.setenv('NESS_VOIP_PUSH_STORAGE_KEY', storage_key)
+    encrypted_auth = voip._encrypt_push_secret('test-push-auth-secret')
+    now = time.time()
+    conn.execute(
+        'INSERT INTO voip_push_subscriptions(subscription_id,wallet_id,endpoint,p256dh,auth_secret,created_at,updated_at) '
+        'VALUES(?,?,?,?,?,?,?)',
+        ('push-test-subscription', wallet, endpoint, _b64u(b'K' * 65), encrypted_auth, now, now),
+    )
+    conn.commit()
+    return conn, request, app, private, wallet, endpoint
+
+
+def test_remote_voice_push_test_sends_one_exact_installation_and_records_sw_receipt(monkeypatch):
+    import sys
+    import types
+
+    conn, request, app, private, wallet, endpoint = _push_test_route_app(monkeypatch)
+    monkeypatch.setattr(voip, '_push_transport_configured', lambda: True)
+    monkeypatch.setenv('NESS_VOIP_VAPID_PRIVATE_KEY', '/private/vapid.pem')
+    monkeypatch.setenv('NESS_VOIP_VAPID_SUBJECT', 'mailto:ops@example.org')
+    calls = []
+    def fake_webpush(**kwargs):
+        calls.append(kwargs)
+        return types.SimpleNamespace(status_code=201)
+    monkeypatch.setitem(sys.modules, 'pywebpush', types.SimpleNamespace(webpush=fake_webpush))
+
+    result = _post(request, '/api/voip/push/test', app.routes['/api/voip/push/test'], private, wallet,
+                   {'endpoint': endpoint})
+    assert result[1] == 202
+    accepted = result[0]
+    assert accepted['success'] is True and accepted['provider_accepted'] is True
+    assert len(calls) == 1
+    assert calls[0]['subscription_info']['endpoint'] == endpoint
+    assert calls[0]['subscription_info']['keys']['auth'] == 'test-push-auth-secret'
+    assert calls[0]['headers'] == {'Urgency': 'high'}
+    payload = json.loads(calls[0]['data'])
+    assert payload == {'type': 'voip_test_alert', 'event_id': accepted['event_id'],
+                       'expires_at': accepted['expires_at']}
+    assert 'call_id' not in payload and 'caller_id' not in payload and 'wallet_id' not in payload
+
+    status = _post(request, '/api/voip/push/test/status', app.routes['/api/voip/push/test/status'],
+                   private, wallet, {'event_id': accepted['event_id']})
+    assert status['provider_accepted'] is True
+    assert status['client_receipt'] is None
+    latest_pending = _post(request, '/api/voip/push/test/latest', app.routes['/api/voip/push/test/latest'],
+                           private, wallet, {'endpoint': endpoint})
+    assert latest_pending['success'] is True and latest_pending['state'] == 'awaiting_receipt'
+
+    request.path = '/api/voip/push/test/receipt'
+    request.data = {'event_id': accepted['event_id'], 'stage': 'posted'}
+    receipt = app.routes['/api/voip/push/test/receipt']()
+    assert receipt['success'] is True and receipt['recorded'] is True
+    status = _post(request, '/api/voip/push/test/status', app.routes['/api/voip/push/test/status'],
+                   private, wallet, {'event_id': accepted['event_id']})
+    assert status['client_receipt'] == 'posted'
+    assert status['provider_http_status'] == 201
+
+    # A fresh page load can restore the last result by exact identity + endpoint,
+    # without retaining an ephemeral event id in browser storage.
+    latest = _post(request, '/api/voip/push/test/latest', app.routes['/api/voip/push/test/latest'],
+                   private, wallet, {'endpoint': endpoint})
+    assert latest['success'] is True and latest['found'] is True
+    assert latest['state'] == 'received'
+    assert latest['event_id'] == accepted['event_id']
+    assert latest['client_receipt'] == 'posted'
+    assert latest['provider_http_status'] == 201
+
+    # A different, valid NESS Voice identity must not inspect this event.
+    other_private, other_jwk = keypair_and_jwk()
+    other_wallet = _register_identity(request, app.routes, other_private, other_jwk)
+    foreign_status = _post(request, '/api/voip/push/test/status', app.routes['/api/voip/push/test/status'],
+                           other_private, other_wallet, {'event_id': accepted['event_id']})
+    assert foreign_status[1] == 404
+    foreign_latest = _post(request, '/api/voip/push/test/latest', app.routes['/api/voip/push/test/latest'],
+                           other_private, other_wallet, {'endpoint': endpoint})
+    assert foreign_latest['success'] is True
+    assert foreign_latest['found'] is False
+    assert foreign_latest['state'] == 'not_registered'
+    conn.close()
+
+
+def test_incoming_call_includes_authoritative_push_alert_posted_timestamp(monkeypatch):
+    conn, request, app, people = _continuity_world(monkeypatch, 2)
+    caller, callee = people
+    _fund_wallet(conn, caller['wallet'], 600)
+    created = _post(request, '/api/voip/calls', app.routes['/api/voip/calls'], caller['private'], caller['wallet'], {
+        'callee_id': callee['wallet'], 'device_id': _token(), 'tab_id': _token(), 'request_key': _token(),
+    })
+    assert created['success'] is True
+    outbox = conn.execute('SELECT event_id FROM voip_push_outbox WHERE call_id=?', (created['call_id'],)).fetchone()
+    assert outbox is not None
+    waiting = _post(request, '/api/voip/incoming', app.routes['/api/voip/incoming'],
+                    callee['private'], callee['wallet'], {})
+    assert waiting['calls'][0]['push_alert_posted_at'] is None
+    posted_at = time.time()
+    conn.execute(
+        "INSERT INTO voip_push_client_receipts(event_id,alert_seq,source,stage,created_at) VALUES(?,0,'push','notification_posted',?)",
+        (outbox['event_id'], posted_at),
+    )
+    conn.commit()
+
+    incoming = _post(request, '/api/voip/incoming', app.routes['/api/voip/incoming'],
+                     callee['private'], callee['wallet'], {})
+    assert incoming['success'] is True
+    assert len(incoming['calls']) == 1
+    assert incoming['calls'][0]['call_id'] == created['call_id']
+    assert float(incoming['calls'][0]['push_alert_posted_at']) == posted_at
+    handoff_at = posted_at + 1.0
+    conn.execute(
+        "INSERT INTO voip_push_client_receipts(event_id,alert_seq,source,stage,created_at) VALUES(?,0,'page_handoff','handoff_notification_posted',?)",
+        (outbox['event_id'], handoff_at),
+    )
+    conn.commit()
+    handoff = _post(request, '/api/voip/incoming', app.routes['/api/voip/incoming'],
+                    callee['private'], callee['wallet'], {})
+    assert float(handoff['calls'][0]['push_alert_posted_at']) == handoff_at
+    index = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_voip_push_test_events_subscription'"
+    ).fetchone()
+    assert index and 'wallet_id,subscription_id,created_at DESC' in index[0]
+    conn.close()
+
+
+def test_remote_voice_push_test_exposes_vapid_auth_failure_and_does_not_claim_delivery(monkeypatch):
+    import sys
+    import types
+
+    conn, request, app, private, wallet, endpoint = _push_test_route_app(monkeypatch)
+    monkeypatch.setattr(voip, '_push_transport_configured', lambda: True)
+    monkeypatch.setenv('NESS_VOIP_VAPID_PRIVATE_KEY', '/private/vapid.pem')
+    monkeypatch.setenv('NESS_VOIP_VAPID_SUBJECT', 'mailto:ops@example.org')
+    class ProviderError(Exception):
+        response = types.SimpleNamespace(status_code=403)
+    def fake_webpush(**kwargs):
+        raise ProviderError('provider rejected request')
+    monkeypatch.setitem(sys.modules, 'pywebpush', types.SimpleNamespace(webpush=fake_webpush))
+
+    result = _post(request, '/api/voip/push/test', app.routes['/api/voip/push/test'], private, wallet,
+                   {'endpoint': endpoint})
+    assert result[1] == 502
+    assert result[0]['error_code'] == 'PUSH_VAPID_AUTH_REJECTED'
+    assert 'VAPID' in result[0]['error']
+    event = conn.execute('SELECT provider_state,failure_code,provider_http_status FROM voip_push_test_events').fetchone()
+    assert tuple(event) == ('rejected', 'PUSH_VAPID_AUTH_REJECTED', 403)
+    latest = _post(request, '/api/voip/push/test/latest', app.routes['/api/voip/push/test/latest'],
+                   private, wallet, {'endpoint': endpoint})
+    assert latest['success'] is True and latest['state'] == 'rejected'
+    assert latest['failure_code'] == 'PUSH_VAPID_AUTH_REJECTED'
+    conn.close()
+
+
+def test_remote_voice_push_test_distinguishes_unregistered_endpoint_and_disabled_transport(monkeypatch):
+    conn, request, app, private, wallet, endpoint = _push_test_route_app(monkeypatch)
+    monkeypatch.setattr(voip, '_push_transport_configured', lambda: True)
+    unregistered = _post(request, '/api/voip/push/test', app.routes['/api/voip/push/test'], private, wallet,
+                         {'endpoint': 'https://updates.push.services.mozilla.com/wpush/v2/not-registered'})
+    assert unregistered[1] == 409
+    assert unregistered[0]['error_code'] == 'PUSH_SUBSCRIPTION_NOT_REGISTERED'
+    monkeypatch.setattr(voip, '_push_transport_configured', lambda: False)
+    not_ready = _post(request, '/api/voip/push/test', app.routes['/api/voip/push/test'], private, wallet,
+                      {'endpoint': endpoint})
+    assert not_ready[1] == 503
+    assert not_ready[0]['error_code'] == 'PUSH_TRANSPORT_NOT_READY'
+    assert conn.execute('SELECT COUNT(*) FROM voip_push_test_events').fetchone()[0] == 0
     conn.close()

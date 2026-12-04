@@ -13,7 +13,7 @@ def test_voice_loads_platform_bridge_before_voip_runtime():
     assert 'ness-platform-bridge.js?v=8' in html
     assert html.index("ness-native-host-adapter.js?v=8") < html.index("ness-platform-bridge.js?v=8")
     assert html.index("ness-platform-bridge.js?v=8") < html.index("ness-media-engine-authority.js?v=1")
-    assert html.index("ness-media-engine-authority.js?v=1") < html.index("voip.js?v=44")
+    assert html.index("ness-media-engine-authority.js?v=1") < html.index("voip.js?v=61")
 
 
 def test_native_bridge_contract_is_versioned_and_security_bounded():

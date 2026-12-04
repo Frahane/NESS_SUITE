@@ -1,0 +1,92 @@
+{
+  "release": "M5.3.1.8-R1",
+  "title": "NESS Burn Developer API — Mobile UI/UX and Explicit Environment Configuration",
+  "date": "2026-11-30",
+  "status": {
+    "source": "PASS",
+    "production_sales": "BLOCKED_BY_DEFAULT",
+    "runtime_visual_android10": "NOT_QUALIFIED",
+    "real_nch_payment": "NOT_TESTED"
+  },
+  "changes": {
+    "base_release": "M5.3.1.8",
+    "modified_files": 11,
+    "new_files_including_reports": 3,
+    "deleted_files": 0,
+    "api_sales_default": false,
+    "env_price_variable": "BURN_API_MONTH_PRICE_NCH",
+    "env_sales_switch": "BURN_API_ENABLED",
+    "env_pepper_variable": "BURN_API_KEY_PEPPER"
+  },
+  "tests": {
+    "python": {
+      "passed": 403,
+      "skipped": 9,
+      "subtests_passed": 79,
+      "excluded_module": "tests/test_burn_download_quota.py",
+      "excluded_reason": "werkzeug.test is not installed"
+    },
+    "python_skip_details": [
+      {
+        "count": 7,
+        "reason": "Flask is not installed; API route integration tests were skipped",
+        "module": "tests/test_burn_public_api.py"
+      },
+      {
+        "count": 2,
+        "reason": "Managed Chromium policy blocks local test pages",
+        "modules": [
+          "tests/test_voice_identity_storage_browser.py",
+          "tests/test_voip_webrtc_browser_smoke.py"
+        ]
+      }
+    ],
+    "node": {
+      "passed": 98,
+      "failed": 0,
+      "skipped": 0
+    },
+    "python_syntax": "PASS",
+    "javascript_syntax": "PASS",
+    "jinja_strict_undefined_render": "PASS",
+    "html_unique_ids": {
+      "status": "PASS",
+      "count": 113
+    },
+    "css_tokenization": {
+      "status": "PASS",
+      "top_level_rules": 202
+    },
+    "env_example_duplicate_key_audit": "PASS",
+    "openapi_live_static_equality": "PASS",
+    "active_license_rotation_gating": "PASS",
+    "management_action_serialization": "PASS",
+    "stale_one_time_secret_clearing": "PASS",
+    "destructive_confirmation_lock": "PASS"
+  },
+  "security": {
+    "burn_api_enabled_default": false,
+    "credential_panels_hidden_until_issued": true,
+    "recovery_secret_separate_from_bearer_key": true,
+    "management_actions_disabled_until_credentials_entered": true,
+    "rotation_and_revocation_inside_advanced_actions": true,
+    "availability_reasons_disclose_secret_values": false,
+    "pepper_committed": false,
+    "rotation_requires_server_confirmed_active_unexpired_license": true,
+    "management_actions_serialized": true,
+    "stale_one_time_credentials_cleared_before_sensitive_transitions": true,
+    "destructive_confirmation_lock_prevents_parallel_rotation_or_revocation": true
+  },
+  "limitations": [
+    "Flask route integration tests not executed",
+    "Werkzeug Burn quota test module not collected",
+    "Managed browser policy prevented visual Playwright screenshot",
+    "No real Android 10 WebView visual qualification",
+    "No real NCH transaction or payment settlement test",
+    "No production deployment or multi-process rate-limit stress test"
+  ],
+  "release_gate": {
+    "source_quality": "PASS",
+    "public_paid_sales": "KEEP_DISABLED_UNTIL_REAL_INTEGRATION_AND_NCH_QUALIFICATION"
+  }
+}

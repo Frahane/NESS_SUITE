@@ -8,9 +8,14 @@
     "preflight": "node ./scripts/preflight.mjs && node ./scripts/render-config.mjs",
     "test": "node --test ./tests/*.test.mjs ../tests/test_ness_voice_qr.js ../tests/test_ness_native_host_adapter.mjs ../tests/test_ness_native_media_lifecycle.mjs ../tests/test_ness_media_engine_authority.mjs ../tests/test_native_webrtc_dependency_lock.mjs ../tests/test_ness_media_engine_call_integration.mjs",
     "build:android:debug": "npm run preflight && gradle -p android assembleDebug",
-    "build:android:release": "node ./scripts/preflight.mjs --android-release && node ./scripts/render-config.mjs && gradle -p android bundleRelease",
+    "build:android:release": "node ./scripts/qualify-native-release.mjs --platform android --build",
     "build:ios:simulator": "npm run preflight && xcodebuild -project ios/NESS_SUITE.xcodeproj -scheme NESS_SUITE -sdk iphonesimulator -configuration Debug build",
-    "build:ios:release": "node ./scripts/preflight.mjs --ios-release && node ./scripts/render-config.mjs && node ./scripts/ensure-build-dir.mjs && xcodebuild -allowProvisioningUpdates -project ios/NESS_SUITE.xcodeproj -scheme NESS_SUITE -sdk iphoneos -configuration Release -archivePath build/NESS_SUITE.xcarchive archive",
-    "qualify:android:native-webrtc": "node ./scripts/qualify-android-native-webrtc.mjs"
+    "build:ios:release": "node ./scripts/qualify-native-release.mjs --platform ios --build",
+    "qualify:android:native-webrtc": "node ./scripts/qualify-android-native-webrtc.mjs",
+    "qualify:release": "node ./scripts/qualify-native-release.mjs --platform all",
+    "qualify:release:android": "node ./scripts/qualify-native-release.mjs --platform android",
+    "qualify:release:ios": "node ./scripts/qualify-native-release.mjs --platform ios",
+    "qualify:device-matrix": "node ./scripts/validate-device-qualification.mjs",
+    "build:android:debug:push": "node ./scripts/preflight.mjs --require-android-push && node ./scripts/render-config.mjs && gradle -p android assembleDebug"
   }
 }

@@ -1,0 +1,122 @@
+{
+  "release": "M5.3.1.14",
+  "title": "NESS BURN Public Explorer-First Payments & xPub Configuration Clarification",
+  "date": "2026-12-01",
+  "baseline": "M5.3.1.13",
+  "status": "source_delivered_live_chain_and_wallet_qualification_required",
+  "architecture": {
+    "default_chain_source": "public-explorer",
+    "public_explorer_urls_default": [
+      "https://ness-explorer.magnetosphere.net"
+    ],
+    "local_daemon_required": false,
+    "direct_fiber_node": "optional_advanced_mode_when_NCH_NODE_URL_is_nonempty",
+    "genesis_binding_required": true,
+    "wallet_secret_material_requested": false
+  },
+  "qualification": {
+    "python": {
+      "passed": 486,
+      "skipped": 9,
+      "subtests_passed": 79,
+      "excluded_module": "tests/test_burn_download_quota.py (werkzeug.test unavailable in audit environment)"
+    },
+    "node_test_files_passed": 5,
+    "node_subtests_passed": 29,
+    "compileall": "passed",
+    "javascript_syntax": "passed",
+    "live_explorer": "not_verified_in_build_environment_due_to_outbound_dns_unavailability",
+    "live_wallet_xpub_derivation": "not_verified; bip_utils and user wallet data intentionally absent",
+    "flask_http_routes": "7 tests skipped because Flask is not installed in build environment; must run in deployment environment",
+    "browser_smoke": "2 tests skipped because managed Chromium is unavailable"
+  },
+  "changed_files": [
+    {
+      "path": ".env.example",
+      "sha256": "df98eb854f3977a8917956f097bd9e6ed1931709187052c5d23e96e821d33233",
+      "size": 12634
+    },
+    {
+      "path": "README.md",
+      "sha256": "545b83857f1ca6a6fd5cd29e8285638fcbae3045e74efd65e6d90ca81985c18c",
+      "size": 35844
+    },
+    {
+      "path": "app.py",
+      "sha256": "ea3b57cf5788e9a73c8164522947f2c8c473930c707b984c97ccab5858d50f97",
+      "size": 126891
+    },
+    {
+      "path": "config.py",
+      "sha256": "f10cb09f058d11feab80b161eb751947d2a7e2e1dba0d4b87816dfae36d0d1b7",
+      "size": 23317
+    },
+    {
+      "path": "docs/NCH_XPUB_ENGINE_IMPLEMENTATION_2026-11-24.md",
+      "sha256": "aa7767fb677b8bdc17b0886dea50a4d5855f272618186071bfe163e9074d5ff3",
+      "size": 5754
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_13_FIBER_XPUB_OPERATIONS_2026-12-01.md",
+      "sha256": "d9e9ac4d7881632f34fbec4676b21a16287e316c353efd85b11e3313946a1a4e",
+      "size": 7973
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_14_PUBLIC_EXPLORER_XPUB_CONFIGURATION_2026-12-01.md",
+      "sha256": "90f94436a8a05b17a36a91413a6622c69616e2832729c779dfb566d4437c015a",
+      "size": 10496
+    },
+    {
+      "path": "docs/PAYMENTS.md",
+      "sha256": "a41262d0d9e75d26458036a88c1c485a45e2ebfe0a9a2146e53e5fe63029d8f7",
+      "size": 21357
+    },
+    {
+      "path": "nch_xpub_vectors.py",
+      "sha256": "f8afec28913f534f3680b58bf9e4778e3775e86d1d502029bb6086fe65235cd8",
+      "size": 2453
+    },
+    {
+      "path": "scripts/inspect_nch_chain.py",
+      "sha256": "6da0d43d529d5fee14edcab76fdcd4b13e318c95a98a5303d55ad573c361a5b6",
+      "size": 14074
+    },
+    {
+      "path": "scripts/inspect_nch_node.py",
+      "sha256": "355ec6043c55da81b17f4a37a91c011bb6a38b6bfe531d32a804cb81c4c9724e",
+      "size": 2932
+    },
+    {
+      "path": "scripts/production_preflight.py",
+      "sha256": "7dd4c88de27e66bb6065097c9f769513e0a512d86a24d1600237449b086a0281",
+      "size": 27661
+    },
+    {
+      "path": "scripts/validate_nch_xpub.py",
+      "sha256": "1b80bbdbc60366e1977811b8b910ce7da27f32d6b9c769775808f35263b6b961",
+      "size": 4634
+    },
+    {
+      "path": "tests/test_nch_chain_inspector.py",
+      "sha256": "660ac906dd54c397c7703e0955a22486565ff8e8293776c6965a987e23e55bfc",
+      "size": 7942
+    },
+    {
+      "path": "tests/test_nch_node_api.py",
+      "sha256": "348673096a0513e54796786e3ac921962779382eee30af512df2eace7e517aec",
+      "size": 8058
+    },
+    {
+      "path": "tests/test_nch_xpub_vectors_env.py",
+      "sha256": "b763c32d6aa9ba14563a4ac6a5e1ee7e238a812f4853238d8d6d87605cd42aba",
+      "size": 1617
+    }
+  ],
+  "security_exclusions": [
+    "private .env",
+    "database files",
+    "Python bytecode",
+    "test caches",
+    "runtime storage directories"
+  ]
+}

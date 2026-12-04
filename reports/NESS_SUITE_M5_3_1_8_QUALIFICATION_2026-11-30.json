@@ -1,0 +1,96 @@
+{
+  "release": "M5.3.1.8",
+  "product": "NESS Burn Developer API Month",
+  "date": "2026-11-30",
+  "base_release": "M5.3.1.7",
+  "source_validation": "PASS_WITH_LIMITATIONS",
+  "production_sales": "BLOCKED",
+  "commercial": {
+    "product_id": "burn_api",
+    "term_days": 30,
+    "default_price_nch": 5000,
+    "price_status": "configurable proposed default; requires operator/business approval",
+    "auto_renew": false
+  },
+  "security": {
+    "dedicated_api_pepper_required": true,
+    "bearer_key_plaintext_persisted": false,
+    "recovery_secret_plaintext_persisted": false,
+    "key_scopes": [
+      "drops:read",
+      "drops:write",
+      "drops:delete"
+    ],
+    "payment_tx_shared_claim_ledger": true,
+    "upload_idempotency_persisted": true,
+    "client_side_aes_gcm": true,
+    "password_mode_supported_by_api_v1": false,
+    "wildcard_cors": false,
+    "query_or_cookie_bearer_auth": false
+  },
+  "default_limits": {
+    "requests_per_minute_per_key": 60,
+    "requests_per_30_day_period": 30000,
+    "drops_per_30_day_period": 100,
+    "encrypted_upload_bytes_per_period": 107374182400,
+    "files_per_drop": 64,
+    "max_drop_bytes": 2084562944,
+    "active_keys_per_license": 5
+  },
+  "tests": {
+    "python_full_executable_suite": {
+      "passed": 390,
+      "skipped": 9,
+      "subtests_passed": 79,
+      "excluded_file": "tests/test_burn_download_quota.py",
+      "exclusion_reason": "werkzeug.test unavailable"
+    },
+    "api_targeted": {
+      "passed": 11,
+      "skipped": 7,
+      "skip_reason": "Flask unavailable; Flask integration cases not executed"
+    },
+    "javascript_tap_subtests_passed": 29,
+    "standalone_javascript_scripts_passed": 5,
+    "node_syntax": "PASS",
+    "python_py_compile": "PASS",
+    "openapi": {
+      "json_parse": "PASS",
+      "local_refs": "PASS",
+      "paths": 10,
+      "schemas": 12
+    },
+    "jinja_strict_render": "PASS",
+    "gitignore_temp_repo": "PASS",
+    "packaging": "PASS",
+    "archive_entries": 332,
+    "base_comparison": {
+      "modified": 11,
+      "added": 7,
+      "removed": 0,
+      "final_files": 332
+    }
+  },
+  "production_blockers": [
+    "Configure and back up dedicated BURN_API_KEY_PEPPER via secret manager",
+    "Approve or change default 5000 NCH per 30-day Developer Month price",
+    "Run seven Flask API integration tests in a Flask-enabled deployment-equivalent environment",
+    "Run real NCH xPub/payment/explorer verification and transaction replay tests",
+    "Qualify HTTPS, reverse proxy limits, private storage, backups and actual upload/download",
+    "Replace process-local per-minute limiter before horizontal multi-process scaling"
+  ],
+  "not_performed": [
+    "Live NCH payment or explorer calls",
+    "Production upload/download end-to-end",
+    "Multi-process rate-limit/load test",
+    "Physical Android/iOS qualification"
+  ],
+  "production_preflight": {
+    "status": "BLOCKED",
+    "blockers": 24,
+    "degraded": 6,
+    "burn_api_pepper": "BLOCKED",
+    "nch_xpub_and_explorers": "BLOCKED",
+    "live_checks_performed": false
+  }
+}

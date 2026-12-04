@@ -8,9 +8,9 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_voice_loads_the_shared_ness_vault_before_deferred_voice_boot():
     html = (ROOT / "templates/voip.html").read_text(encoding="utf-8")
     crypto_pos = html.index('/static/js/ness-crypto.js?v=2')
-    runtime_pos = html.index('/static/js/ness-suite-runtime.js?v=12')
+    runtime_pos = html.index('/static/js/ness-suite-runtime.js?v=22')
     storage_pos = html.index('/static/js/voice-identity-storage.js?v=1')
-    voice_pos = html.index('/static/js/voip.js?v=44')
+    voice_pos = html.index('/static/js/voip.js?v=61')
     assert crypto_pos < runtime_pos < storage_pos < voice_pos
 
 

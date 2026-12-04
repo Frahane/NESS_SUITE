@@ -8,25 +8,20 @@ Push is deliberately not a signaling channel and not an authorization mechanism.
 
 ## Operator setup
 
-1. Deploy behind HTTPS. The Service Worker is served at `/service-worker.js` with root scope. Do not place it behind an authentication page or rewrite it to HTML.
-2. Install the pinned application dependencies from `requirements.txt`, including `pywebpush`.
-3. In a protected operator directory, run `python /path/to/NESS_SUITE/scripts/generate-voice-push-keys.py`. The script creates a mode-0600 P-256 VAPID PEM file and prints the public VAPID key and a separate 256-bit storage-encryption key.
-4. Set the generated values in the server environment:
-   - `NESS_VOIP_VAPID_PRIVATE_KEY`: absolute path to the generated PEM file.
-   - `NESS_VOIP_VAPID_PUBLIC_KEY`: generated uncompressed P-256 public point, base64url encoded.
-   - `NESS_VOIP_PUSH_STORAGE_KEY`: generated 32-byte base64url key. It encrypts browser subscription auth secrets in SQLite.
-   - `NESS_VOIP_VAPID_SUBJECT`: a real operator contact such as `mailto:ops@your-domain.example`.
-5. Restart the application. Confirm `/api/voip/push/public-key` reports `supported: true` from an HTTPS browser context.
-6. Open NESS Voice, expand **Call notifications & device availability**, and explicitly enable notifications. Permission is never requested automatically.
+1. Deploy behind HTTPS. The Service Worker is served at `/service-worker.js` with root scope.
+2. Install core dependencies from `requirements.txt`.
+3. On Termux/Android ARM64, run `bash scripts/install_webpush_termux.sh`. The script installs the compatible `pywebpush` runtime, verifies the actual sender imports, and opens the operator provisioning wizard. On VPS/Linux, install `requirements-webpush.txt` into the app virtualenv, then run the setup wizard as the service account. For the standard system deployment: `sudo -u ness -H /opt/ness-suite/.venv/bin/python /opt/ness-suite/scripts/setup_webpush.py --dotenv /opt/ness-suite/.env --subject mailto:ops@your-domain.example --private-key-dir /opt/ness-suite/data/secrets/webpush` (replace `ness` and `/opt/ness-suite` if your deployment uses different values).
+4. The wizard generates or safely migrates the VAPID P-256 keypair and separate 32-byte subscription-encryption key. It keeps the project and project `.env` in their existing location, stores `NESS_VOIP_VAPID_PRIVATE_KEY` and `NESS_VOIP_PUSH_STORAGE_KEY` in a separate protected dotenv file, and writes only `NESS_PRIVATE_ENV_FILE`, the public VAPID key, subject and enable flag into the project `.env`. It validates the keypair, is idempotent, refuses silent rotation and enables the shared transport with `NESS_VOIP_WEB_PUSH_ENABLED=1`. On Termux the protected file lives under app-private `$HOME`; the code project may remain under `/storage/emulated/0`. On VPS the pointer targets the service-owned data/secrets directory.
+5. Run `python scripts/check_webpush_runtime.py`. It must report `Web Push: READY` before the browser UI exposes service selection.
+6. Restart the NESS Suite process. Open Device Settings over HTTPS, select one or more services and enable alerts. Then open NESS Voice and enable call alerts separately in its own call-notification controls. Both use the same VAPID transport but have separate subscriptions and user consent.
 
-Back up the VAPID private key and storage-encryption key separately from the database. If the storage key is lost, existing stored subscription auth secrets cannot be decrypted; revoke those subscriptions and have devices subscribe again. Rotating VAPID credentials also requires a planned subscription refresh.
-
+For the system VPS unit, do not store the PEM or protected dotenv under `/root` or `/home`: systemd uses `ProtectHome=true`. Keep both under the service-owned `data/secrets/webpush` directory, which is already in the unit’s writable data area, and point `NESS_PRIVATE_ENV_FILE` there. Back up the project `.env`, protected dotenv, VAPID private key and database as a single deployment set. When migrating a database to a VPS, preserve the same VAPID public/private pair and storage key to keep existing subscriptions decryptable. If new key material is generated, browsers must re-subscribe and existing stored subscriptions should be revoked/replaced. Never include these secrets in project archives or source control.
 
 ## Browser permission and installation behavior
 
 - Permission is requested only after an explicit user click. The page does not prompt on load. The request is made synchronously in the click handler before any network or Service Worker await.
 - `Notification.permission` is treated as a three-state value: `granted`, `denied`, or `default`. A `default` result is not reported as an explicit denial; browsers can dismiss or time out a quieter prompt without recording a choice. In that case, guide the user to the origin's Site Controls / notification settings. If permission is `denied`, the site cannot force a new prompt; the user must change it in browser or OS settings.
-- The server's VAPID public key is checked before asking for permission. The app must not request notification consent if the Push transport is not configured. If the UI says the transport is not configured, no browser prompt is expected: the operator must configure `NESS_VOIP_VAPID_PUBLIC_KEY`, `NESS_VOIP_VAPID_PRIVATE_KEY`, `NESS_VOIP_VAPID_SUBJECT` and `NESS_VOIP_PUSH_STORAGE_KEY`, then restart the service.
+- The server's VAPID public key is checked before asking for permission. The app must not request notification consent if the Push transport is not configured. If the UI says the transport is not configured, no browser prompt is expected: the operator must configure `NESS_PRIVATE_ENV_FILE`, `NESS_VOIP_VAPID_PUBLIC_KEY` and `NESS_VOIP_VAPID_SUBJECT` in the project `.env`, with the private PEM path and `NESS_VOIP_PUSH_STORAGE_KEY` in the protected secrets file, then restart the service.
 - A browser prompt is expected only when `Notification.permission` is `default`, the browser supports Push in the current secure context, the page is not blocked by platform restrictions, and the user activates the enable control. If permission is already `granted`, the browser must not show another prompt. If it is `denied`, the user must change the origin permission in browser/device settings; scripts cannot force the prompt. A dismissed/quieter prompt can leave permission at `default` and may not result in a visible modal.
 - On iPhone and iPad, Web Push is available to Home Screen web apps on supported OS versions. The user must add NESS Voice to the Home Screen using the browser Share menu (Safari is the fallback if the current browser does not offer the action) and launch it from that icon before enabling Push. See [WebKit's Web Push guidance](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/).
 - Chromium's `beforeinstallprompt` event is used when available. Other browsers receive truthful browser-menu or Safari Share-menu instructions; the site never attempts a silent installation.
@@ -66,3 +61,7 @@ Browser Push delivery, OS wake-up, sound, vibration and notification presentatio
 
 
 Current launch contract (2026-11-25): the installed NESS SUITE opens `/suite` (Home). The stable manifest `id` remains `/voip`; incoming-call notifications still deep-link to `/voip` and are not redirected to Home.
+
+## Termux private-key permission qualification (M5.3.1.20)
+
+On Android/Termux, Web Push readiness requires both the private PEM and protected dotenv to live in the package's app-private `$HOME` sandbox regardless of mode bits reported by the filesystem. The project itself may remain in shared storage. The protected files must resolve beneath canonical `.../files/home`, and the package root must be owned by the current app UID with no group/other access. Shared storage (`/sdcard` or `/storage/emulated/0`) is always rejected, even if `stat()` reports `0600`. The same permission check remains strict POSIX owner-only (`0600`) on VPS/Linux. Run the M5.3.1.21 operator wizard from the existing project directory to migrate Web Push secret values without moving the project.

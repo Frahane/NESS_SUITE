@@ -1,0 +1,2 @@
+# Current general-purpose Web Push implementation (Python >=3.10).
+pywebpush==2.5.0

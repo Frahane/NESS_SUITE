@@ -461,7 +461,7 @@ def _mount_routes(app, deps):
     @app.route("/api/storage/create", methods=["POST"])
     def api_storage_create():
         if rate_global and not rate_global("stg_create", limit=60, window=60):
-            return jsonify({"success": False, "error": "Service busy, try again later"}), 503
+            return jsonify({"success": False, "error": "Global request rate limit reached. Please retry shortly."}), 429
         if not rate_ok(rate_key("stg_create"), limit=6, window=60):
             return jsonify({"success": False, "error": "Too many uploads. Slow down."}), 429
         creator = _device_key(deps)
@@ -507,7 +507,7 @@ def _mount_routes(app, deps):
     @app.route("/api/storage/pay", methods=["POST"])
     def api_storage_pay():
         if rate_global and not rate_global("stg_pay", limit=30, window=60):
-            return jsonify({"success": False, "error": "Service busy, try again later"}), 503
+            return jsonify({"success": False, "error": "Global request rate limit reached. Please retry shortly."}), 429
         if not rate_ok(rate_key("stg_pay"), limit=10, window=60):
             return jsonify({"success": False, "error": "Too many attempts"}), 429
         creator = _device_key(deps)
@@ -550,6 +550,7 @@ def _mount_routes(app, deps):
                 min_hours=required_nch,
                 exact_amount=False,
                 not_before=intent["created_at"],
+                expected_chain_genesis_hash=intent["chain_genesis_hash"],
             )
         except ExplorerUnavailable as e:
             payload_fn = deps.get("_explorer_unavailable_payload")
@@ -749,7 +750,7 @@ def _mount_routes(app, deps):
         if not rate_ok(rate_key("stg_renew"), limit=10, window=60):
             return jsonify({"success": False, "error": "Too many attempts"}), 429
         if rate_global and not rate_global("stg_renew", limit=30, window=60):
-            return jsonify({"success": False, "error": "Service busy"}), 503
+            return jsonify({"success": False, "error": "Global request rate limit reached. Please retry shortly."}), 429
         creator = _device_key(deps)
         if not creator:
             return jsonify({"success": False, "error": "Device identity required"}), 400
@@ -786,6 +787,7 @@ def _mount_routes(app, deps):
                 tx_hash, expected_address=intent["pay_address"],
                 min_hours=required_nch, exact_amount=False,
                 not_before=intent["created_at"],
+                expected_chain_genesis_hash=intent["chain_genesis_hash"],
             )
         except ExplorerUnavailable as e:
             payload_fn = deps.get("_explorer_unavailable_payload")

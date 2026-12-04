@@ -256,6 +256,15 @@
     return invokeNative("registerCallAlertTransport", {});
   }
 
+
+  async function openBackgroundCallSettings() {
+    return invokeNative("openBackgroundCallSettings", {});
+  }
+
+  async function openCallNotificationSettings() {
+    return invokeNative("openCallNotificationSettings", {});
+  }
+
   async function startIncomingCallAlert(input) {
     const data = input || {};
     const now = Date.now();
@@ -302,22 +311,41 @@
     } catch (_) {
       return { supported: true, success: false, reason: "native_diagnostics_failed" };
     }
-    if (!isObject(raw) || raw.success !== true || !isObject(raw.diagnostics)) {
+    if (!isObject(raw) || raw.success !== true) {
       return { supported: true, success: false, reason: "native_diagnostics_not_confirmed" };
     }
-    const input = raw.diagnostics;
+    // Android protocol v1 returns diagnostics as top-level fields. Accept the
+    // older nested shape too, but normalize both through the same safe contract.
+    const input = isObject(raw.diagnostics) ? raw.diagnostics : raw;
     const enumOrUnknown = (key) => DIAGNOSTIC_ENUMS[key].has(input[key]) ? input[key] : "unknown";
+    const permission = typeof input.notificationPermission === "boolean"
+      ? (input.notificationPermission ? "granted" : "denied") : enumOrUnknown("notificationPermission");
+    const rawRinger = input.ringerMode;
+    const ringer = typeof rawRinger === "number"
+      ? (rawRinger === 2 ? "normal" : rawRinger === 1 ? "vibrate" : rawRinger === 0 ? "silent" : "unknown")
+      : enumOrUnknown("ringerMode");
+    const pushRegistration = DIAGNOSTIC_ENUMS.pushRegistration.has(input.pushRegistrationState)
+      ? input.pushRegistrationState : enumOrUnknown("pushRegistration");
     return {
       supported: true,
       success: true,
       diagnostics: {
-        notificationPermission: enumOrUnknown("notificationPermission"),
+        notificationPermission: permission,
         notificationChannelImportance: enumOrUnknown("notificationChannelImportance"),
-        ringerMode: enumOrUnknown("ringerMode"),
-        pushRegistration: enumOrUnknown("pushRegistration"),
+        notificationChannelSoundEnabled: typeof input.notificationChannelSoundEnabled === "boolean" ? input.notificationChannelSoundEnabled : null,
+        notificationChannelVibrationEnabled: typeof input.notificationChannelVibrationEnabled === "boolean" ? input.notificationChannelVibrationEnabled : null,
+        ringerMode: ringer,
+        pushRegistration: pushRegistration,
         keystoreSecurityLevel: enumOrUnknown("keystoreSecurityLevel"),
-        playerActive: typeof input.playerActive === "boolean" ? input.playerActive : null,
-        hardwareBackedKey: typeof input.hardwareBackedKey === "boolean" ? input.hardwareBackedKey : null
+        playerActive: typeof input.playerActive === "boolean" ? input.playerActive :
+          typeof input.ringtonePlayerActive === "boolean" ? input.ringtonePlayerActive : null,
+        hardwareBackedKey: typeof input.hardwareBackedKey === "boolean" ? input.hardwareBackedKey : null,
+        firebaseConfigured: typeof input.firebaseConfigured === "boolean" ? input.firebaseConfigured : null,
+        paired: typeof input.paired === "boolean" ? input.paired : null,
+        batteryOptimizationExempt: typeof input.batteryOptimizationExempt === "boolean" ? input.batteryOptimizationExempt : null,
+        powerSaveMode: typeof input.powerSaveMode === "boolean" ? input.powerSaveMode : null,
+        deviceIdleMode: typeof input.deviceIdleMode === "boolean" ? input.deviceIdleMode : null,
+        fullScreenIntentAllowed: typeof input.fullScreenIntentAllowed === "boolean" ? input.fullScreenIntentAllowed : null
       }
     };
   }
@@ -413,6 +441,7 @@
     startIncomingCallAlert,
     stopIncomingCallAlert,
     getCallAlertDiagnostics,
+    openBackgroundCallSettings,
     prepareCallMediaSession,
     startCallMediaSession,
     renewCallMediaSession,

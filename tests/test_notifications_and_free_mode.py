@@ -180,10 +180,11 @@ def test_test_notification_requires_exact_active_opted_in_endpoint(monkeypatch):
     endpoint = "https://fcm.googleapis.com/fcm/send/device-token"
     db.execute("INSERT INTO ness_push_subscriptions VALUES(?,?,?,?,NULL)",
                ("sub-1", device, endpoint, '["tempmail","pay"]'))
-    assert notifications.enqueue_test_notification(db, device, endpoint) is True
-    assert notifications.enqueue_test_notification(db, "bad", endpoint) is False
-    assert notifications.enqueue_test_notification(db, device, "https://attacker.example/push") is False
-    assert notifications.enqueue_test_notification(db, device, "https://fcm.googleapis.com/fcm/send/not-registered") is False
+    event_id = notifications.enqueue_test_notification(db, device, endpoint)
+    assert isinstance(event_id, str) and len(event_id) >= 20
+    assert notifications.enqueue_test_notification(db, "bad", endpoint) is None
+    assert notifications.enqueue_test_notification(db, device, "https://attacker.example/push") is None
+    assert notifications.enqueue_test_notification(db, device, "https://fcm.googleapis.com/fcm/send/not-registered") is None
     row = db.execute("SELECT service,event_type,target_subscription_id,expires_at,state FROM ness_notification_outbox").fetchone()
     assert row[0:2] == ("system", "test")
     assert row[2] == "sub-1"
@@ -214,8 +215,14 @@ def test_notification_schema_migrates_existing_outbox_for_subscription_scoped_te
     db = sqlite3.connect(str(db_path))
     columns = {row[1] for row in db.execute("PRAGMA table_info(ness_notification_outbox)")}
     index_names = {row[1] for row in db.execute("PRAGMA index_list(ness_notification_outbox)")}
+    client_receipt_columns = {row[1] for row in db.execute("PRAGMA table_info(ness_notification_client_receipts)")}
+    receipt_columns = {row[1] for row in db.execute("PRAGMA table_info(ness_native_suite_notification_receipts)")}
+    receipt_indexes = {row[1] for row in db.execute("PRAGMA index_list(ness_native_suite_notification_receipts)")}
     assert "target_subscription_id" in columns
     assert "idx_ness_notification_target" in index_names
+    assert {"event_id", "stage", "created_at"}.issubset(client_receipt_columns)
+    assert {"event_id", "device_id", "provider", "received_at", "opened_at", "updated_at"}.issubset(receipt_columns)
+    assert "idx_ness_native_suite_receipt_device" in receipt_indexes
     db.close()
 
 
@@ -247,7 +254,8 @@ def test_test_alert_dispatch_is_scoped_to_the_exact_requesting_subscription(monk
             (subscription_id,device_id,endpoint,p256dh,auth_secret,services_json,created_at,updated_at)
             VALUES(?,?,?,?,?,?,?,?)""",
             (sid, device, endpoint, "p256dh", "encrypted-auth", '["pay"]', now, now))
-    assert notifications.enqueue_test_notification(db, device, endpoints[0]) is True
+    test_event_id = notifications.enqueue_test_notification(db, device, endpoints[0])
+    assert isinstance(test_event_id, str) and len(test_event_id) >= 20
     db.commit(); db.close()
     notifications._dispatch_once()
     assert calls == [endpoints[0]]
@@ -370,6 +378,18 @@ def test_notification_test_api_queues_only_for_registered_selected_endpoint(monk
             attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at REAL NOT NULL,
             lease_until REAL, created_at REAL NOT NULL, last_error TEXT
         );
+        CREATE TABLE ness_notification_client_receipts (
+            event_id TEXT NOT NULL, stage TEXT NOT NULL,
+            created_at REAL NOT NULL, PRIMARY KEY(event_id,stage)
+        );
+        CREATE TABLE ness_notification_attempts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id TEXT NOT NULL,
+            subscription_id TEXT NOT NULL,
+            attempted_at REAL NOT NULL,
+            outcome TEXT NOT NULL,
+            http_status INTEGER
+        );
     """)
     device = "F" * 32
     endpoint = "https://fcm.googleapis.com/fcm/send/test-device"
@@ -377,9 +397,10 @@ def test_notification_test_api_queues_only_for_registered_selected_endpoint(monk
                ("sub-test", device, endpoint, "p256dh", "auth", '["pay"]', 1, 1))
     db.commit()
     app = FakeApp()
+    request_body = {"endpoint": endpoint}
     request = SimpleNamespace(
         headers={"X-Device-Id": device},
-        get_json=lambda silent=True: {"endpoint": endpoint},
+        get_json=lambda silent=True: request_body,
     )
     deps = {
         "request": request,
@@ -396,7 +417,26 @@ def test_notification_test_api_queues_only_for_registered_selected_endpoint(monk
     payload, status = handler()
     assert status == 202
     assert payload["success"] is True and payload["queued"] is True
+    assert isinstance(payload["event_id"], str) and len(payload["event_id"]) >= 20
     assert tuple(db.execute("SELECT service,event_type FROM ness_notification_outbox").fetchone()) == ("system", "test")
+
+    request_body.clear(); request_body.update({"event_id": payload["event_id"]})
+    status_handler = app.routes[("/api/notifications/test/status", ("POST",))]
+    status_payload = status_handler()
+    assert status_payload["success"] is True and status_payload["state"] == "pending"
+
+    receipt_handler = app.routes[("/api/notifications/test/receipt", ("POST",))]
+    request_body["stage"] = "notification_posted"
+    receipt_payload = receipt_handler()
+    assert receipt_payload["success"] is True and receipt_payload["recorded"] is True
+    status_payload = status_handler()
+    assert status_payload["client_receipt"] == "notification_posted"
+
+    request_body["stage"] = "untrusted_stage"
+    rejected_receipt = receipt_handler()
+    if isinstance(rejected_receipt, tuple):
+        rejected_receipt = rejected_receipt[0]
+    assert rejected_receipt["success"] is False
     db.close()
 
 
@@ -567,7 +607,7 @@ def _make_native_suite_dispatch_db(path):
             event_id TEXT PRIMARY KEY, dedupe_key TEXT NOT NULL, device_id TEXT NOT NULL,
             service TEXT NOT NULL, event_type TEXT NOT NULL, expires_at REAL NOT NULL,
             state TEXT NOT NULL, attempts INTEGER NOT NULL, next_attempt_at REAL NOT NULL,
-            lease_until REAL, created_at REAL NOT NULL, last_error TEXT
+            lease_until REAL, lease_token TEXT, created_at REAL NOT NULL, last_error TEXT
         );
         CREATE TABLE ness_native_suite_notification_attempts(
             id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL, device_id TEXT NOT NULL,
@@ -601,7 +641,7 @@ def test_native_suite_dispatch_records_provider_acceptance_not_device_delivery(m
          "opaque", "a" * 64, '["pay"]', "suite-alerts-v1", now, now, now, None, "active", None),
     )
     db.execute(
-        "INSERT INTO ness_native_suite_notification_outbox VALUES(?,?,?,?,?,?,'pending',0,?,NULL,?,NULL)",
+        "INSERT INTO ness_native_suite_notification_outbox VALUES(?,?,?,?,?,?,'pending',0,?,NULL,NULL,?,NULL)",
         ("evt-1", "pay:invoice:1", device, "pay", "payment_received", now + 600, now - 1, now),
     )
     db.commit()
@@ -650,7 +690,7 @@ def test_native_suite_dispatch_retries_transient_provider_failure(monkeypatch, t
          "opaque", "b" * 64, '["tempmail"]', "suite-alerts-v1", now, now, now, None, "active", None),
     )
     db.execute(
-        "INSERT INTO ness_native_suite_notification_outbox VALUES(?,?,?,?,?,?,'pending',0,?,NULL,?,NULL)",
+        "INSERT INTO ness_native_suite_notification_outbox VALUES(?,?,?,?,?,?,'pending',0,?,NULL,NULL,?,NULL)",
         ("evt-2", "tempmail:message:2", device, "tempmail", "new_message", now + 600, now - 1, now),
     )
     db.commit()
@@ -686,7 +726,7 @@ def test_native_suite_dispatch_suppresses_if_service_consent_was_removed(monkeyp
          "opaque", "c" * 64, '["tempmail"]', "suite-alerts-v1", now, now, now, None, "active", None),
     )
     db.execute(
-        "INSERT INTO ness_native_suite_notification_outbox VALUES(?,?,?,?,?,?,'pending',0,?,NULL,?,NULL)",
+        "INSERT INTO ness_native_suite_notification_outbox VALUES(?,?,?,?,?,?,'pending',0,?,NULL,NULL,?,NULL)",
         ("evt-3", "pay:invoice:3", device, "pay", "payment_received", now + 600, now - 1, now),
     )
     db.commit()
@@ -709,12 +749,13 @@ def test_revoking_native_device_also_revokes_suite_token_and_suppresses_queued_a
             device_id TEXT PRIMARY KEY, state TEXT NOT NULL, revoked_at REAL, updated_at REAL
         );
         CREATE TABLE ness_native_suite_notification_outbox(
-            event_id TEXT PRIMARY KEY, device_id TEXT NOT NULL, state TEXT NOT NULL, lease_until REAL
+            event_id TEXT PRIMARY KEY, device_id TEXT NOT NULL, state TEXT NOT NULL,
+            lease_until REAL, lease_token TEXT
         );
         INSERT INTO ness_native_suite_push_registrations VALUES('nd_test','active',NULL,1);
-        INSERT INTO ness_native_suite_notification_outbox VALUES('event-1','nd_test','pending',NULL);
-        INSERT INTO ness_native_suite_notification_outbox VALUES('event-2','nd_test','sending',99);
-        INSERT INTO ness_native_suite_notification_outbox VALUES('event-3','nd_test','provider_accepted',NULL);
+        INSERT INTO ness_native_suite_notification_outbox VALUES('event-1','nd_test','pending',NULL,NULL);
+        INSERT INTO ness_native_suite_notification_outbox VALUES('event-2','nd_test','sending',99,'old-claim');
+        INSERT INTO ness_native_suite_notification_outbox VALUES('event-3','nd_test','provider_accepted',NULL,NULL);
     """)
     voip._revoke_native_suite_push_registration(db, "nd_test", 1234.0)
     registration = db.execute("SELECT state,revoked_at,updated_at FROM ness_native_suite_push_registrations").fetchone()
@@ -753,13 +794,37 @@ def test_native_suite_registration_challenge_replay_and_revocation_end_to_end(mo
             PRIMARY KEY(device_id,nonce_hash)
         );
         CREATE TABLE ness_native_suite_notification_outbox(
-            event_id TEXT PRIMARY KEY, device_id TEXT NOT NULL, state TEXT NOT NULL, lease_until REAL
+                event_id TEXT PRIMARY KEY, device_id TEXT NOT NULL, state TEXT NOT NULL,
+                lease_until REAL, lease_token TEXT, service TEXT, event_type TEXT, last_error TEXT
         );
         INSERT INTO voip_native_devices VALUES(
             'nd_AAAAAAAAAAAAAAAAAAAAAAAAAAA','nv_BBBBBBBBBBBBBBBBBBBBBBBBBBB','android',
             'network.privateness.nesssuite','{"kty":"EC","crv":"P-256"}','active'
         );
     """)
+    # Existing grant deliberately includes Burn, which the next signed
+    # registration will withdraw. The pre-existing Burn event must remain
+    # suppressed even if the service is enabled again later.
+    old_token_hash = __import__("hashlib").sha256(b"old-fcm-token-1234567890").hexdigest()
+    stamp = time.time()
+    db.execute(
+        "INSERT INTO ness_native_suite_push_registrations VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("old-registration", "nd_" + "A" * 27, "nv_" + "B" * 27, "android",
+         "network.privateness.nesssuite", "fcm", "old-ciphertext", old_token_hash,
+         '["burn","tempmail"]', "suite-alerts-v1", stamp, stamp, stamp, None, "active", None),
+    )
+    db.execute(
+        "INSERT INTO ness_native_suite_notification_outbox "
+        "(event_id,device_id,state,lease_until,lease_token,service,event_type,last_error) "
+        "VALUES('old-burn-event',?,'pending',NULL,NULL,'burn','drop_accessed',NULL)",
+        ("nd_" + "A" * 27,),
+    )
+    db.execute(
+        "INSERT INTO ness_native_suite_notification_outbox "
+        "(event_id,device_id,state,lease_until,lease_token,service,event_type,last_error) "
+        "VALUES('old-mail-event',?,'pending',NULL,NULL,'tempmail','new_message',NULL)",
+        ("nd_" + "A" * 27,),
+    )
     db.commit(); db.close()
 
     class RequestStub:
@@ -822,11 +887,15 @@ def test_native_suite_registration_challenge_replay_and_revocation_end_to_end(mo
     assert registration_response["success"] is True
     assert registration_response["registered"] is True
     assert registration_response["services"] == ["pay", "tempmail"]
+    assert registration_response["suppressed_withdrawn_service_events"] == 1
     db = get_db()
+    assert db.execute("SELECT state FROM ness_native_suite_notification_outbox WHERE event_id='old-burn-event'").fetchone()[0] == "suppressed"
+    assert db.execute("SELECT state FROM ness_native_suite_notification_outbox WHERE event_id='old-mail-event'").fetchone()[0] == "pending"
     stored = db.execute("SELECT token_ciphertext,token_hash,state FROM ness_native_suite_push_registrations WHERE device_id=?", (device_id,)).fetchone()
     assert stored[0] != token and stored[1] == token_hash and stored[2] == "active"
     assert notifications._native_suite_decrypt_token(stored[0], device_id, "fcm") == token
     db.close()
+
 
     request_stub.body = registration_body
     replay_response, replay_status = register_route()
@@ -834,7 +903,9 @@ def test_native_suite_registration_challenge_replay_and_revocation_end_to_end(mo
     assert replay_response["success"] is False
 
     db = get_db()
-    db.execute("INSERT INTO ness_native_suite_notification_outbox VALUES('queued-event',?,'pending',NULL)", (device_id,))
+    db.execute("INSERT INTO ness_native_suite_notification_outbox "
+               "(event_id,device_id,state,lease_until,lease_token,service,event_type,last_error) "
+               "VALUES('queued-event',?,'pending',NULL,NULL,'pay','payment_received',NULL)", (device_id,))
     db.commit(); db.close()
     revoke_nonce = base64.urlsafe_b64encode(b"R" * 24).rstrip(b"=").decode("ascii")
     request_stub.body = {
@@ -849,6 +920,144 @@ def test_native_suite_registration_challenge_replay_and_revocation_end_to_end(mo
     assert db.execute("SELECT state FROM ness_native_suite_push_registrations WHERE device_id=?", (device_id,)).fetchone()[0] == "revoked"
     assert db.execute("SELECT state FROM ness_native_suite_notification_outbox WHERE event_id='queued-event'").fetchone()[0] == "suppressed"
     db.close()
+
+def test_native_suite_signed_device_acknowledgement_records_receipt_and_open(monkeypatch, tmp_path):
+    import base64
+    import time
+
+    path = tmp_path / "native-suite-ack.sqlite3"
+    device_id = "nd_" + "A" * 27
+    wallet_id = "nv_" + "B" * 27
+    event_id = "event_abcdefghijklmnop1234"
+    db = sqlite3.connect(path)
+    db.executescript("""
+        CREATE TABLE voip_native_devices(
+            device_id TEXT PRIMARY KEY, wallet_id TEXT NOT NULL, platform TEXT NOT NULL,
+            app_id TEXT NOT NULL, public_jwk TEXT NOT NULL, state TEXT NOT NULL
+        );
+        CREATE TABLE ness_native_suite_push_registrations(
+            registration_id TEXT PRIMARY KEY, device_id TEXT NOT NULL UNIQUE, wallet_id TEXT NOT NULL,
+            platform TEXT NOT NULL, app_id TEXT NOT NULL, provider TEXT NOT NULL,
+            token_ciphertext TEXT NOT NULL, token_hash TEXT NOT NULL, services_json TEXT NOT NULL,
+            consent_version TEXT NOT NULL, consented_at REAL NOT NULL, created_at REAL NOT NULL,
+            updated_at REAL NOT NULL, last_success_at REAL, state TEXT NOT NULL, revoked_at REAL
+        );
+        CREATE TABLE ness_native_suite_push_nonces(
+            device_id TEXT NOT NULL, nonce_hash TEXT NOT NULL, created_at REAL NOT NULL,
+            PRIMARY KEY(device_id,nonce_hash)
+        );
+        CREATE TABLE ness_native_suite_notification_outbox(
+            event_id TEXT PRIMARY KEY, device_id TEXT NOT NULL, service TEXT NOT NULL,
+            event_type TEXT NOT NULL, state TEXT NOT NULL, expires_at REAL NOT NULL
+        );
+        CREATE TABLE ness_native_suite_notification_receipts(
+            event_id TEXT NOT NULL, device_id TEXT NOT NULL, provider TEXT NOT NULL,
+            received_at REAL, opened_at REAL, updated_at REAL NOT NULL,
+            PRIMARY KEY(event_id,device_id,provider)
+        );
+    """)
+    now = time.time()
+    db.execute("INSERT INTO voip_native_devices VALUES(?,?,?,?,?,?)", (
+        device_id, wallet_id, "android", "network.privateness.nesssuite", '{"kty":"EC","crv":"P-256"}', "active"
+    ))
+    db.execute("INSERT INTO ness_native_suite_push_registrations VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+        "reg-1", device_id, wallet_id, "android", "network.privateness.nesssuite", "fcm",
+        "ciphertext", "a" * 64, '["burn"]', "suite-alerts-v1", now, now, now, now, "active", None
+    ))
+    db.execute("INSERT INTO ness_native_suite_notification_outbox VALUES(?,?,?,?,?,?)", (
+        event_id, device_id, "burn", "drop_accessed", "sending", now + 3600
+    ))
+    db.commit(); db.close()
+
+    class RequestStub:
+        body = None
+        def get_json(self, silent=False): return self.body
+    class AppStub:
+        def __init__(self): self.handlers = {}
+        def route(self, path, methods):
+            def decorate(fn):
+                self.handlers[(path, tuple(methods))] = fn
+                return fn
+            return decorate
+    request_stub = RequestStub()
+    app = AppStub()
+    def get_db():
+        conn = sqlite3.connect(path, timeout=3)
+        conn.row_factory = sqlite3.Row
+        return conn
+    verified_messages = []
+    deps = {
+        "request": request_stub, "jsonify": lambda payload: payload, "get_db": get_db,
+        "_native_verify_signature": lambda _jwk, message, _signature: verified_messages.append(message) or True,
+        "_rate_ok": lambda *_args, **_kwargs: True,
+        "_rate_key": lambda value: value,
+        "_rate_global": lambda *_args, **_kwargs: True,
+    }
+    monkeypatch.setattr(notifications, "_deps", deps)
+    notifications._mount_routes(app)
+    route = app.handlers[("/api/notifications/native/acknowledge", ("POST",))]
+
+    def body(ack_type, nonce_bytes):
+        nonce = base64.urlsafe_b64encode(nonce_bytes).rstrip(b"=").decode("ascii")
+        request_stub.body = {
+            "device_id": device_id, "event_id": event_id, "provider": "fcm",
+            "ack_type": ack_type, "nonce": nonce,
+            "device_timestamp": int(time.time()), "device_signature": "signed-device-proof",
+        }
+        return nonce
+
+    nonce_received = body("received", b"R" * 24)
+    response = route()
+    assert response["success"] is True and response["acknowledged"] is True
+    assert response["semantics"] == "application_callback_only"
+    assert verified_messages[-1].startswith(b"NESS-SUITE-NATIVE-PUSH-ACK-v1\n")
+
+    body("opened", b"O" * 24)
+    opened_response = route()
+    assert opened_response["ack_type"] == "opened"
+    db = get_db()
+    receipt = db.execute(
+        "SELECT received_at,opened_at FROM ness_native_suite_notification_receipts WHERE event_id=? AND device_id=?",
+        (event_id, device_id)
+    ).fetchone()
+    assert receipt["received_at"] is not None and receipt["opened_at"] is not None
+    # A device callback is telemetry only: it must never rewrite provider delivery
+    # state into a fabricated presentation/delivery state.
+    outbox_state = db.execute(
+        "SELECT state FROM ness_native_suite_notification_outbox WHERE event_id=?", (event_id,)
+    ).fetchone()[0]
+    assert outbox_state == "sending"
+    db.close()
+
+    body("opened", b"O" * 24)
+    replay_response, replay_status = route()
+    assert replay_status == 409 and replay_response["success"] is False
+
+    # Platform/provider binding and acknowledgement vocabulary are strict.
+    body("received", b"P" * 24)
+    request_stub.body["provider"] = "apns"
+    provider_mismatch, provider_status = route()
+    assert provider_status == 409 and provider_mismatch["success"] is False
+    body("presented", b"V" * 24)
+    invalid_ack, invalid_ack_status = route()
+    assert invalid_ack_status == 400 and invalid_ack["success"] is False
+
+    # A signed callback cannot revive an event that has left the sendable states.
+    db = get_db()
+    db.execute("UPDATE ness_native_suite_notification_outbox SET state='pending' WHERE event_id=?", (event_id,))
+    db.commit(); db.close()
+    body("received", b"N" * 24)
+    stale_event, stale_status = route()
+    assert stale_status == 409 and stale_event["success"] is False
+
+    # A valid device signature is not enough after the service consent is removed.
+    db = get_db()
+    db.execute("UPDATE ness_native_suite_push_registrations SET services_json='[]' WHERE device_id=?", (device_id,))
+    db.commit(); db.close()
+    body("received", b"X" * 24)
+    denied_response, denied_status = route()
+    assert denied_status == 409 and denied_response["success"] is False
+
 
 
 def test_apns_native_suite_readiness_requires_a_real_p256_key_and_http2(monkeypatch, tmp_path):
@@ -896,12 +1105,13 @@ def test_ordinary_apns_delivery_uses_alert_not_pushkit_and_generic_copy(monkeypa
 
     monkeypatch.setattr(httpx, "Client", FakeClient)
     monkeypatch.setattr(delivery, "_apns_jwt", lambda: "test-jwt")
+    monkeypatch.setattr(delivery.time, "time", lambda: 1_893_456_000)
     monkeypatch.setenv("NESS_APNS_USE_SANDBOX", "1")
     monkeypatch.setenv("NESS_APNS_ALERT_TOPIC", "network.privateness.nesssuite")
     outcome, status = delivery._apns_send(
         "ab" * 32, "network.privateness.nesssuite",
         {"type": "ness_suite_notification", "service": "burn", "event_type": "drop_accessed",
-         "event_id": "EVENT_123456789012", "expires_at": "1893456000"}, 600,
+         "event_id": "EVENT_123456789012", "expires_at": "1893456003"}, 3,
     )
     assert (outcome, status) == ("accepted", 200)
     assert captured["http2"] is True
@@ -909,6 +1119,8 @@ def test_ordinary_apns_delivery_uses_alert_not_pushkit_and_generic_copy(monkeypa
     assert captured["headers"]["apns-priority"] == "10"
     assert captured["headers"]["apns-topic"] == "network.privateness.nesssuite"
     assert captured["headers"]["apns-collapse-id"] == "EVENT_123456789012"
+    assert captured["headers"]["apns-expiration"] == "1893456003", \
+        "APNs expiration must preserve a short business TTL instead of clamping it to 60 seconds"
     assert captured["url"].startswith("https://api.sandbox.push.apple.com/3/device/")
     assert captured["json"]["aps"]["alert"] == {
         "title": "NESS SUITE", "body": "You have a new service alert."
@@ -926,7 +1138,7 @@ def test_apns_topic_override_is_exact_and_provider_scoped(monkeypatch):
 
 def test_apns_topic_mismatch_is_retried_not_misclassified_as_device_revocation():
     source = open("notifications.py", encoding="utf-8").read()
-    assert "elif not _native_suite_topic_matches(provider, str(reg[\"app_id\"] or \"\")):" in source
+    assert "elif not _native_suite_topic_matches(provider, str(live[\"app_id\"] or \"\")):" in source
     assert "outcome = \"retry\"" in source
     # Provider topic configuration is deliberately excluded from the device
     # identity predicate, so a corrected operator setting can recover delivery.
@@ -934,3 +1146,227 @@ def test_apns_topic_mismatch_is_retried_not_misclassified_as_device_revocation()
     end = source.index("                )", start) + len("                )")
     predicate = source[start:end]
     assert "_native_suite_topic_matches" not in predicate
+
+
+def _native_suite_dispatch_fixture(path, *, event_state="pending", attempts=0, lease_until=None, lease_token=None):
+    """Create a minimal real SQLite schema for Native Suite dispatch fencing tests."""
+    import time
+
+    db = sqlite3.connect(path)
+    db.execute("""
+        CREATE TABLE voip_native_devices(
+            device_id TEXT PRIMARY KEY, wallet_id TEXT NOT NULL, platform TEXT NOT NULL,
+            app_id TEXT NOT NULL, public_jwk TEXT NOT NULL, state TEXT NOT NULL
+        )
+    """)
+    db.commit()
+    db.close()
+    notifications.init_schema()
+
+    now = time.time()
+    device_id = "nd_" + "D" * 27
+    wallet_id = "nv_" + "W" * 27
+    db = sqlite3.connect(path)
+    db.execute("INSERT INTO voip_native_devices VALUES(?,?,?,?,?,?)", (
+        device_id, wallet_id, "android", "network.privateness.nesssuite",
+        '{"kty":"EC","crv":"P-256"}', "active"
+    ))
+    db.execute("""
+        INSERT INTO ness_native_suite_push_registrations(
+            registration_id,device_id,wallet_id,platform,app_id,provider,token_ciphertext,
+            token_hash,services_json,consent_version,consented_at,created_at,updated_at,
+            last_success_at,state,revoked_at
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    """, (
+        "reg-fence", device_id, wallet_id, "android", "network.privateness.nesssuite", "fcm",
+        "encrypted-token", "a" * 64, '["pay"]', "suite-alerts-v1", now, now, now,
+        None, "active", None
+    ))
+    db.execute("""
+        INSERT INTO ness_native_suite_notification_outbox(
+            event_id,dedupe_key,device_id,service,event_type,expires_at,state,attempts,
+            next_attempt_at,lease_until,lease_token,created_at,last_error
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+    """, (
+        "event_fence_abcdefghijklmnop", "pay:fence-test", device_id, "pay", "payment_received",
+        now + 3600, event_state, attempts, now - 1, lease_until, lease_token, now, None
+    ))
+    db.commit()
+    db.close()
+    return device_id
+
+
+def _configure_native_suite_fake_transport(monkeypatch, send):
+    import sys
+    import types
+
+    monkeypatch.setattr(notifications, "_native_suite_transport_configured", lambda _provider: True)
+    monkeypatch.setattr(notifications, "_native_suite_topic_matches", lambda _provider, _app_id: True)
+    monkeypatch.setattr(notifications, "_native_suite_decrypt_token", lambda *_args: "fcm-test-token")
+    monkeypatch.setitem(sys.modules, "native_suite_push_delivery", types.SimpleNamespace(send=send))
+
+
+def test_native_suite_dispatch_does_not_resurrect_event_after_revocation(monkeypatch, tmp_path):
+    import time
+
+    path = tmp_path / "native-suite-revoke-race.sqlite3"
+    monkeypatch.setattr(notifications, "DB_PATH", str(path))
+    device_id = _native_suite_dispatch_fixture(path)
+
+    def send(_provider, _token, _app_id, _payload, _ttl):
+        # Simulate the signed revoke transaction committing while the provider
+        # request is in flight. The external request cannot be recalled, but the
+        # late worker must never overwrite the durable suppressed state.
+        db = sqlite3.connect(path, timeout=3)
+        db.execute("BEGIN IMMEDIATE")
+        stamp = time.time()
+        db.execute(
+            "UPDATE ness_native_suite_push_registrations SET state='revoked',revoked_at=?,updated_at=? WHERE device_id=?",
+            (stamp, stamp, device_id),
+        )
+        db.execute(
+            "UPDATE ness_native_suite_notification_outbox SET state='suppressed',lease_until=NULL,lease_token=NULL "
+            "WHERE device_id=? AND state IN ('pending','sending')",
+            (device_id,),
+        )
+        db.commit()
+        db.close()
+        return "accepted", 200
+
+    _configure_native_suite_fake_transport(monkeypatch, send)
+    notifications._native_suite_dispatch_once()
+
+    db = sqlite3.connect(path)
+    state = db.execute(
+        "SELECT state,lease_token FROM ness_native_suite_notification_outbox WHERE event_id=?",
+        ("event_fence_abcdefghijklmnop",),
+    ).fetchone()
+    registration = db.execute(
+        "SELECT state,last_success_at FROM ness_native_suite_push_registrations WHERE device_id=?",
+        (device_id,),
+    ).fetchone()
+    attempt = db.execute(
+        "SELECT outcome FROM ness_native_suite_notification_attempts WHERE event_id=?",
+        ("event_fence_abcdefghijklmnop",),
+    ).fetchone()
+    db.close()
+    assert state == ("suppressed", None)
+    assert registration == ("revoked", None)
+    assert attempt == ("accepted_after_suppressed",)
+
+
+def test_native_suite_dispatch_late_worker_cannot_complete_a_newer_lease(monkeypatch, tmp_path):
+    import time
+
+    path = tmp_path / "native-suite-lease-fence.sqlite3"
+    monkeypatch.setattr(notifications, "DB_PATH", str(path))
+    _native_suite_dispatch_fixture(path)
+
+    def send(_provider, _token, _app_id, _payload, _ttl):
+        # Model a lease expiry + reclaim by a different worker before this
+        # provider call returns. A stale completion must be fenced by token.
+        db = sqlite3.connect(path, timeout=3)
+        db.execute(
+            "UPDATE ness_native_suite_notification_outbox SET lease_token=?,lease_until=? WHERE event_id=? AND state='sending'",
+            ("newer-worker-claim", time.time() + 120, "event_fence_abcdefghijklmnop"),
+        )
+        db.commit()
+        db.close()
+        return "accepted", 200
+
+    _configure_native_suite_fake_transport(monkeypatch, send)
+    notifications._native_suite_dispatch_once()
+
+    db = sqlite3.connect(path)
+    state = db.execute(
+        "SELECT state,lease_token FROM ness_native_suite_notification_outbox WHERE event_id=?",
+        ("event_fence_abcdefghijklmnop",),
+    ).fetchone()
+    last_success = db.execute(
+        "SELECT last_success_at FROM ness_native_suite_push_registrations"
+    ).fetchone()[0]
+    attempt = db.execute(
+        "SELECT outcome FROM ness_native_suite_notification_attempts WHERE event_id=?",
+        ("event_fence_abcdefghijklmnop",),
+    ).fetchone()
+    db.close()
+    assert state == ("sending", "newer-worker-claim")
+    assert last_success is None
+    assert attempt == ("accepted_after_lease_lost",)
+
+
+def test_native_suite_expired_dispatch_lease_cannot_exceed_retry_budget(monkeypatch, tmp_path):
+    import time
+
+    path = tmp_path / "native-suite-expired-lease.sqlite3"
+    monkeypatch.setattr(notifications, "DB_PATH", str(path))
+    _native_suite_dispatch_fixture(
+        path, event_state="sending", attempts=notifications._NATIVE_SUITE_MAX_ATTEMPTS,
+        lease_until=time.time() - 10, lease_token="abandoned-worker-claim",
+    )
+    calls = []
+    _configure_native_suite_fake_transport(
+        monkeypatch, lambda *_args: calls.append(True) or ("accepted", 200)
+    )
+
+    notifications._native_suite_dispatch_once()
+
+    db = sqlite3.connect(path)
+    state = db.execute(
+        "SELECT state,lease_until,lease_token,last_error FROM ness_native_suite_notification_outbox WHERE event_id=?",
+        ("event_fence_abcdefghijklmnop",),
+    ).fetchone()
+    db.close()
+    assert calls == []
+    assert state[0:3] == ("dead", None, None)
+    assert state[3] == "dispatcher lease retries exhausted"
+
+
+def test_native_suite_outbox_migrates_existing_schema_with_fenced_lease(monkeypatch, tmp_path):
+    path = tmp_path / "native-suite-additive-lease-migration.sqlite3"
+    monkeypatch.setattr(notifications, "DB_PATH", str(path))
+    db = sqlite3.connect(path)
+    db.execute("""
+        CREATE TABLE voip_native_devices(
+            device_id TEXT PRIMARY KEY, wallet_id TEXT NOT NULL, platform TEXT NOT NULL,
+            app_id TEXT NOT NULL, public_jwk TEXT NOT NULL, state TEXT NOT NULL
+        )
+    """)
+    # Simulate the M5.3.1.4C outbox before the fencing column existed.
+    db.execute("""
+        CREATE TABLE ness_native_suite_notification_outbox(
+            event_id TEXT PRIMARY KEY,dedupe_key TEXT NOT NULL,device_id TEXT NOT NULL,
+            service TEXT NOT NULL,event_type TEXT NOT NULL,expires_at REAL NOT NULL,
+            state TEXT NOT NULL DEFAULT 'pending',attempts INTEGER NOT NULL DEFAULT 0,
+            next_attempt_at REAL NOT NULL,lease_until REAL,created_at REAL NOT NULL,
+            last_error TEXT,UNIQUE(device_id,dedupe_key)
+        )
+    """)
+    db.commit()
+    db.close()
+
+    notifications.init_schema()
+
+    db = sqlite3.connect(path)
+    columns = {row[1] for row in db.execute("PRAGMA table_info(ness_native_suite_notification_outbox)")}
+    indexes = {row[1] for row in db.execute("PRAGMA index_list(ness_native_suite_notification_outbox)")}
+    db.close()
+    assert "lease_token" in columns
+    assert "idx_ness_native_suite_notification_lease" in indexes
+
+
+def test_suite_notification_test_surfaces_diagnostic_reason_not_generic_failure():
+    from pathlib import Path
+
+    runtime = Path(notifications.__file__).resolve().parent / "static/js/ness-suite-runtime.js"
+    source = runtime.read_text(encoding="utf-8")
+
+    # Keep the shared NESS SUITE notification tester diagnostically useful.
+    # A failed provider call, stale subscription, rate limit and missing
+    # service selection must not collapse into the old generic message.
+    assert "async function notificationTestRequest(" in source
+    assert "function describeNotificationProviderFailure(status)" in source
+    assert "The alert test could not be completed. Please try again." in source
+    assert "HTTP ' + response.status" not in source
+    assert "setStatus(error && error.message ? error.message" in source
+    assert "The test alert could not be sent. Please try again later." not in source

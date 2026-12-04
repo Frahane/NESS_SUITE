@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "project": "NESS SUITE",
+  "release": "M5.3.1.9",
+  "date": "2026-12-01",
+  "scope": "Burn Developer Platform: per-key analytics, signed outbound webhooks, isolated sandbox and portal lifecycle controls",
+  "status": "SOURCE_DELIVERED_PRODUCTION_BLOCKED",
+  "baseline": "M5.3.1.8-R1",
+  "checks": {
+    "python": {
+      "passed": 425,
+      "skipped": 9,
+      "subtests_passed": 79,
+      "command": "python -m pytest -q --ignore=tests/test_burn_download_quota.py"
+    },
+    "python_noncollectable_module": {
+      "path": "tests/test_burn_download_quota.py",
+      "reason": "werkzeug.test is not installed"
+    },
+    "flask_route_integration": {
+      "skipped": 7,
+      "reason": "Flask is not installed in this source-audit environment"
+    },
+    "browser_tests": {
+      "skipped": 2,
+      "reason": "Managed Chromium policy blocks local test pages"
+    },
+    "node": {
+      "test_files_passed": 5,
+      "failed": 0,
+      "command": "node --test tests/*.js"
+    },
+    "focused_developer_platform": {
+      "passed": 47
+    },
+    "python_compile": "PASS",
+    "javascript_syntax": "PASS",
+    "openapi_contract_sync": "PASS",
+    "sandbox_revoke_idempotence_and_isolation": "PASS",
+    "webhook_hmac_replay_and_header_binding": "PASS",
+    "package_secret_scan": "PASS",
+    "zip_integrity": "PASS"
+  },
+  "configuration": {
+    "BURN_API_WEBHOOKS_ENABLED": 0,
+    "BURN_API_SANDBOX_ENABLED": 0,
+    "webhook_key_and_sandbox_pepper": "must be independently provisioned in secret manager",
+    "sales": "remain governed by existing BURN_API_ENABLED and paid API readiness checks"
+  },
+  "production_preflight": {
+    "status": "BLOCKED",
+    "blocker_count": 23,
+    "degraded_count": 6,
+    "scope": "Local environment/config/dependency preflight only; no live external service claims"
+  },
+  "not_performed": [
+    "real NCH settlement",
+    "live public webhook delivery and TLS receiver qualification",
+    "production deployment or load testing",
+    "live multi-process shared rate-limit qualification",
+    "real sandbox integration against staging",
+    "Flask-dependent route integration tests"
+  ]
+}

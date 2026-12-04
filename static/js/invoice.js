@@ -89,6 +89,61 @@ function setPayBtnBusy($btn, busy, idleLabel) {
     }
   }
 
+
+  var invoiceQrRequestSequence = 0;
+
+  function renderInvoicePaymentQr(address) {
+    var image = $("pay-qr");
+    var status = $("pay-qr-status");
+    var sequence = ++invoiceQrRequestSequence;
+    var normalizedAddress = String(address || "").trim();
+    if (!image) return;
+    image.hidden = true;
+    image.removeAttribute("src");
+    image.removeAttribute("data-payment-address");
+    image.onload = null;
+    image.onerror = null;
+    if (!normalizedAddress || !window.QRCode || typeof window.QRCode.toDataURL !== "function") {
+      if (status) status.textContent = "QR unavailable here. Copy the payment address to continue.";
+      return;
+    }
+    if (status) status.textContent = "Preparing a private QR on this device…";
+    try {
+      Promise.resolve(window.QRCode.toDataURL(normalizedAddress, {
+        width: 260,
+        margin: 4,
+        errorCorrectionLevel: "Q",
+        color: { dark: "#10232b", light: "#ffffff" }
+      })).then(function (dataUrl) {
+        if (sequence !== invoiceQrRequestSequence) return;
+        if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:image/png;base64,")) {
+          throw new Error("payment_qr_data_url_invalid");
+        }
+        image.decoding = "async";
+        image.onload = function () {
+          if (sequence !== invoiceQrRequestSequence) return;
+          image.dataset.paymentAddress = normalizedAddress;
+          image.hidden = false;
+          if (status) status.textContent = "Scan this QR with your wallet. The address is encoded locally.";
+        };
+        image.onerror = function () {
+          if (sequence !== invoiceQrRequestSequence) return;
+          image.hidden = true;
+          image.removeAttribute("src");
+          if (status) status.textContent = "The QR image could not be displayed. Copy the payment address instead.";
+        };
+        image.src = dataUrl;
+      }).catch(function () {
+        if (sequence !== invoiceQrRequestSequence) return;
+        image.hidden = true;
+        image.removeAttribute("src");
+        if (status) status.textContent = "This address could not be encoded. Copy the payment address instead.";
+      });
+    } catch (_) {
+      if (status) status.textContent = "This address could not be encoded. Copy the payment address instead.";
+    }
+  }
+
   function pathToken() {
     var m = (location.pathname || "").match(/\/invoice\/i\/([A-Za-z0-9_\-]+)/);
     return m ? m[1] : null;
@@ -832,7 +887,7 @@ function setPayBtnBusy($btn, busy, idleLabel) {
         clearTimeout(timer);
         var data = pack.data;
         if (!data || !data.success) {
-          var msg = (data && data.error) || ("Create failed (" + pack.status + ")");
+          var msg = "We couldn't create your payment request right now. Please try again shortly.";
           if (data && data.existing && data.existing.token) {
             upsertLink(data.existing);
             toast(msg, "warn");
@@ -840,7 +895,7 @@ function setPayBtnBusy($btn, busy, idleLabel) {
             return;
           }
           toast(msg, "err");
-          console.warn("[invoice create]", pack.status, pack.text);
+          /* Detailed invoice diagnostics remain in protected server logs. */
           restoreMerchantHome();
           return;
         }
@@ -992,11 +1047,7 @@ function setPayBtnBusy($btn, busy, idleLabel) {
     if ($("pay-unpaid")) $("pay-unpaid").hidden = false;
     if ($("pay-paid")) $("pay-paid").hidden = true;
     startPayPoll(inv.token);
-    if ($("pay-qr")) {
-      $("pay-qr").src =
-        "https://api.qrserver.com/v1/create-qr-code/?size=160x160&margin=8&data=" +
-        encodeURIComponent(inv.pay_to_address || "");
-    }
+    renderInvoicePaymentQr(inv.pay_to_address || "");
     setStatus(true, "Awaiting payment");
   }
 

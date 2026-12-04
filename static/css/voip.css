@@ -102,6 +102,8 @@ button { -webkit-tap-highlight-color: transparent; }
   background: var(--panel-soft, var(--plan-bg));
 }
 .call-audio-settings > strong { color: var(--text); font-size: .94rem; }
+.call-ringtone-style-field { color: var(--muted); font-size: .82rem; font-weight: 650; }
+#call-ringtone-style { width: 100%; min-height: 42px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); font: inherit; }
 .call-audio-settings > .microcopy { margin: 0; }
 .call-audio-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .call-audio-actions .button { min-height: 40px; }
@@ -1383,6 +1385,17 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .push-settings-content{padding-top:12px;display:grid;gap:10px}
 .push-settings-content p{margin:0}
 .push-settings-content .button[hidden]{display:none}
+.device-alert-profile{display:grid;gap:9px;padding:12px;border:1px solid var(--line,rgba(140,160,175,.2));border-radius:12px;background:var(--surface-1,rgba(255,255,255,.02))}
+.device-alert-profile>strong{font-size:.94rem;color:var(--text)}
+.device-alert-detected{font-size:.68rem;color:var(--accent);font-weight:650;letter-spacing:.02em}
+.device-notification-guidance,.chrome-webapp-notice-guidance{padding:10px 12px;border:1px solid var(--line-hi);border-radius:10px;background:var(--accent-dim);color:var(--text);font-size:.69rem;line-height:1.55}
+.chrome-webapp-notice-guidance{border-style:dashed;color:var(--muted)}
+.device-notification-guidance[hidden],.chrome-webapp-notice-guidance[hidden],.pwa-install-explanation[hidden]{display:none}
+.device-alert-actions{display:flex;justify-content:flex-start;flex-wrap:wrap;gap:8px}
+.device-alert-test-status{padding:9px 11px;border-left:2px solid var(--line-hi);background:var(--surface-2,rgba(255,255,255,.025));border-radius:0 8px 8px 0}
+.device-alert-test-status[data-state="success"]{border-left-color:var(--success,var(--accent))}
+.device-alert-test-status[data-state="error"]{border-left-color:var(--danger,var(--warn))}
+.device-alert-test-status[data-state="pending"]{border-left-color:var(--accent)}
 
 
 /* Device installation and permission guidance */

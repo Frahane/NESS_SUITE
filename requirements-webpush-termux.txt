@@ -1,0 +1,5 @@
+# NESS Voice / Suite Web Push for Python 3.13 on Termux.
+# pywebpush sync delivery still imports aiohttp, so aiohttp is installed by pip.
+# The Termux installer selects documented pure-Python builds for aiohttp and
+# its optional C-accelerated support packages to avoid Android native builds.
+pywebpush==2.3.0

@@ -12,10 +12,160 @@ const SUITE_EVENTS = Object.freeze({
   'ssh:license_activated': { path: '/ssh-access', title: 'SSH access updated', body: 'Your NESS SSH access license is active.', tag: 'ness-ssh' },
   'storage:object_created': { path: '/storage', title: 'NESS Storage object created', body: 'A new private object was created in your NESS Storage workspace.', tag: 'ness-storage' },
   'wormhole:license_activated': { path: '/wormhole', title: 'NESS Wormhole access activated', body: 'A paid NESS Wormhole tool license was activated or extended.', tag: 'ness-wormhole' },
-  'system:test': { path: '/suite', title: 'NESS SUITE test alert', body: 'A test alert reached the NESS SUITE notification worker on this device.', tag: 'ness-suite-test' }
+  'system:test': { path: '/suite', title: 'NESS SUITE notification check', body: 'This installation received a notification test. Verify the selected sound and vibration.', tag: 'ness-suite-test' }
 });
 self.addEventListener('install', event => { event.waitUntil(self.skipWaiting()); });
 self.addEventListener('activate', event => { event.waitUntil(self.clients.claim()); });
+async function reportVoicePushReceipt(eventId, alertSeq, source, stage) {
+  try {
+    await fetch('/api/voip/push/client-receipt', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      cache: 'no-store',
+      body: JSON.stringify({ event_id: eventId, alert_seq: alertSeq, source, stage })
+    });
+  } catch (_) {
+    // Diagnostics must never prevent the user-facing alert.
+  }
+}
+async function reportSuiteTestReceipt(eventId, stage) {
+  try {
+    await fetch('/api/notifications/test/receipt', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      cache: 'no-store',
+      body: JSON.stringify({ event_id: eventId, stage })
+    });
+  } catch (_) {
+    // A missing diagnostic receipt must never suppress the actual alert.
+  }
+}
+async function reportVoipTestReceipt(eventId, stage) {
+  try {
+    await fetch('/api/voip/push/test/receipt', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      cache: 'no-store',
+      body: JSON.stringify({ event_id: eventId, stage })
+    });
+  } catch (_) {
+    // Diagnostic failure must never suppress or delay the notification.
+  }
+}
+
+async function showVoipBackgroundTest(data) {
+  const eventId = String(data.event_id || '');
+  const expiry = Number(data.expires_at);
+  if (!/^[A-Za-z0-9_-]{20,100}$/.test(eventId) || !Number.isFinite(expiry) ||
+      expiry * 1000 <= Date.now() || expiry * 1000 > Date.now() + 5 * 60 * 1000) return false;
+  try {
+    await self.registration.showNotification('NESS SUITE · Background call-alert test', {
+      body: 'This installation received a background call-alert test. No call was placed.',
+      icon: '/static/icons/ness-suite-network-mark-128.png',
+      badge: '/static/icons/ness-suite-badge.png',
+      tag: `ness-voice-background-test-${eventId}`,
+      renotify: false,
+      silent: false,
+      vibrate: [300, 120, 300, 120, 420],
+      timestamp: Date.now(),
+      data: { kind: 'voip_test', event_id: eventId, expires_at: expiry }
+    });
+    await reportVoipTestReceipt(eventId, 'posted');
+    return true;
+  } catch (_) {
+    await reportVoipTestReceipt(eventId, 'failed');
+    return false;
+  }
+}
+
+async function showVoiceCallNotification(data, source) {
+  const eventId = String(data.event_id || '');
+  const expiry = Number(data.expires_at);
+  const alertSeq = Number.isSafeInteger(data.alert_seq) ? data.alert_seq : 0;
+  const isPush = source === 'push';
+  const isReminder = data.reminder === true && alertSeq > 0;
+  if (!/^[A-Za-z0-9_-]{20,100}$/.test(eventId) || !Number.isFinite(expiry) ||
+      expiry * 1000 <= Date.now() || expiry * 1000 > Date.now() + 60000 ||
+      !Number.isSafeInteger(alertSeq) || alertSeq < 0 || alertSeq > 14) return false;
+
+  let existing = [];
+  try {
+    if (typeof self.registration.getNotifications === 'function') {
+      existing = await self.registration.getNotifications();
+    }
+  } catch (_) { existing = []; }
+  const related = existing.filter(notification => {
+    const prior = notification.data || {};
+    return prior.kind === 'voice_call' && prior.event_id === eventId;
+  });
+  // A Push provider retry and a foreground-to-background handoff can race.
+  // One event/sequence may be posted only once; an older delayed sequence may
+  // never replace a newer alert already visible in the notification tray.
+  if (related.some(notification => Number((notification.data || {}).alert_seq) >= alertSeq)) {
+    await reportVoicePushReceipt(eventId, alertSeq, source,
+      isPush ? 'duplicate_suppressed' : 'handoff_received');
+    return false;
+  }
+  for (const notification of related) notification.close();
+
+  const notificationOptions = {
+    body: isReminder
+      ? 'This call is still waiting. Open NESS Voice to answer or decline.'
+      : 'Open NESS Voice to review this invitation.',
+    icon: '/static/icons/ness-suite-network-mark-128.png',
+    badge: '/static/icons/ness-suite-badge.png',
+    tag: `ness-voice-incoming-${eventId}-${alertSeq}`,
+    // Every sequence is a fresh OS notification request. The same urgent
+    // vibration cadence is requested for the initial alert and every reminder.
+    // Sound remains controlled by the browser notification channel; Web Push
+    // cannot select a ringtone or override mute, DND or Android cooldown.
+    silent: false,
+    vibrate: [300, 110, 300, 110, 480],
+    renotify: false,
+    requireInteraction: true,
+    timestamp: Date.now(),
+    data: {
+      kind: 'voice_call', event_id: eventId, alert_seq: alertSeq,
+      expires_at: expiry
+    },
+    actions: [{ action: 'open', title: 'Open NESS Voice' }, { action: 'dismiss', title: 'Dismiss' }]
+  };
+
+  const postedStage = isPush ? 'notification_posted' : 'handoff_notification_posted';
+  const failedStage = isPush ? 'notification_failed' : 'handoff_notification_failed';
+  const receivedStage = isPush ? 'push_received' : 'handoff_received';
+  await reportVoicePushReceipt(eventId, alertSeq, source, receivedStage);
+  try {
+    await self.registration.showNotification(
+      isReminder ? 'NESS Voice — call still waiting' : 'Incoming NESS Voice call',
+      notificationOptions
+    );
+    await reportVoicePushReceipt(eventId, alertSeq, source, postedStage);
+    return true;
+  } catch (_) {
+    // Retry once without optional action/badge decoration, but preserve the
+    // vibration request: silently dropping haptics would defeat call alerting.
+    const fallback = { ...notificationOptions };
+    delete fallback.actions;
+    delete fallback.badge;
+    fallback.renotify = false;
+    try {
+      await self.registration.showNotification(
+        isReminder ? 'NESS Voice — call still waiting' : 'Incoming NESS Voice call',
+        fallback
+      );
+      await reportVoicePushReceipt(eventId, alertSeq, source, postedStage);
+      return true;
+    } catch (_) {
+      await reportVoicePushReceipt(eventId, alertSeq, source, failedStage);
+      return false;
+    }
+  }
+}
+
 self.addEventListener('push', event => {
   event.waitUntil((async () => {
     let data;
@@ -25,21 +175,12 @@ self.addEventListener('push', event => {
     if (!Number.isFinite(expiry) || expiry * 1000 <= Date.now()) return;
 
     if (data.type === 'incoming_call') {
-      if (typeof data.event_id !== 'string' || !/^[A-Za-z0-9_-]{20,100}$/.test(data.event_id)) return;
-      if (expiry * 1000 > Date.now() + 60000) return;
-      await self.registration.showNotification('Incoming NESS Voice call', {
-        body: 'Open NESS Voice to review this invitation.',
-        icon: '/static/icons/ness-voice-192.png',
-        badge: '/static/icons/ness-voice-badge.png',
-        tag: `ness-voice-incoming-${data.event_id}`,
-        // Ask the platform to use this browser/app notification channel's normal
-        // sound policy and vibration. The web platform exposes no hardware-played receipt.
-        silent: false,
-        vibrate: [450, 160, 450, 900, 450, 160, 450],
-        renotify: false, requireInteraction: true, timestamp: Date.now(),
-        data: { kind: 'voice_call', event_id: data.event_id, expires_at: expiry },
-        actions: [{ action: 'open', title: 'Open NESS Voice' }, { action: 'dismiss', title: 'Dismiss' }]
-      });
+      await showVoiceCallNotification(data, 'push');
+      return;
+    }
+
+    if (data.type === 'voip_test_alert') {
+      await showVoipBackgroundTest(data);
       return;
     }
 
@@ -47,17 +188,43 @@ self.addEventListener('push', event => {
     // Do not trust a path/title/body supplied by a remote push payload.
     const rule = SUITE_EVENTS[`${String(data.service || '')}:${String(data.event_type || '')}`];
     if (!rule || expiry * 1000 > Date.now() + 7 * 86400000) return;
-    await self.registration.showNotification(rule.title, {
-      body: rule.body,
-      icon: '/static/icons/ness-suite-192.png',
-      badge: '/static/icons/ness-suite-badge.png',
-      tag: `${rule.tag}-${data.event_id}`,
-      renotify: false,
-      timestamp: Date.now(),
-      data: { kind: 'suite_event', event_id: data.event_id, service: data.service, event_type: data.event_type, expires_at: expiry }
-    });
+    try {
+      await self.registration.showNotification(rule.title, {
+        body: rule.body,
+        icon: '/static/icons/ness-suite-192.png',
+        badge: '/static/icons/ness-suite-badge.png',
+        tag: `${rule.tag}-${data.event_id}`,
+        renotify: false,
+        silent: false,
+        timestamp: Date.now(),
+        data: { kind: 'suite_event', event_id: data.event_id, service: data.service, event_type: data.event_type, expires_at: expiry }
+      });
+      if (data.service === 'system' && data.event_type === 'test') {
+        await reportSuiteTestReceipt(data.event_id, 'notification_posted');
+      }
+    } catch (_) {
+      if (data.service === 'system' && data.event_type === 'test') {
+        await reportSuiteTestReceipt(data.event_id, 'notification_failed');
+      }
+    }
   })());
 });
+
+// If a call was already fetched by the visible page when the user locks the
+// screen, explicitly transfer that pending invitation to the system notification
+// surface before Android freezes the page. A later server Push follows the same
+// path above and is deduplicated by event_id + alert_seq.
+self.addEventListener('message', event => {
+  const data = event.data || {};
+  if (data.type !== 'NESS_VOICE_HANDOFF_ALERT') return;
+  event.waitUntil((async () => {
+    await showVoiceCallNotification({
+      type: 'incoming_call', event_id: data.event_id,
+      expires_at: data.expires_at, alert_seq: 0, reminder: false
+    }, 'page_handoff');
+  })());
+});
+
 self.addEventListener('notificationclick', event => {
   event.notification.close();
   if (event.action === 'dismiss') return;
@@ -65,7 +232,7 @@ self.addEventListener('notificationclick', event => {
   if (Number(data.expires_at) * 1000 <= Date.now()) return;
   event.waitUntil((async () => {
     let destination = '/suite';
-    if (data.kind === 'voice_call') destination = APP_URL;
+    if (data.kind === 'voice_call' || data.kind === 'voip_test') destination = APP_URL;
     else if (data.kind === 'suite_event') {
       const rule = SUITE_EVENTS[`${String(data.service || '')}:${String(data.event_type || '')}`];
       if (!rule) return;
@@ -107,7 +274,7 @@ self.addEventListener('notificationclick', event => {
         try { await client.navigate(target.href); } catch (_) { continue; }
       }
       if ('focus' in client) await client.focus();
-      if (isVoicePage) client.postMessage({ type: 'NESS_VOICE_WAKE', event_id: data.event_id });
+      if (isVoicePage && data.kind === 'voice_call') client.postMessage({ type: 'NESS_VOICE_WAKE', event_id: data.event_id });
       return;
     }
     if (self.clients.openWindow) await self.clients.openWindow(APP_URL);

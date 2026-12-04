@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "project": "NESS SUITE",
+  "release": "M5.3.1.11",
+  "release_date": "2026-12-01",
+  "baseline": "M5.3.1.10",
+  "scope": "NESS BURN Developer Platform UX hierarchy and progressive disclosure",
+  "status": "SOURCE_DELIVERED_BROWSER_SCREENSHOT_UNQUALIFIED_API_PRODUCTION_BLOCKED",
+  "changes": [
+    "Kept API Month purchase and renewal entry point immediately visible.",
+    "Moved plan limits/security, license management, per-key analytics, signed webhooks and sandbox into collapsed native details/summary disclosures.",
+    "Moved operator blocker details behind a focused setup-requirements disclosure while retaining the concise sale state in the first view.",
+    "Reduced visual noise and tightened spacing, feature labels and metric/principle presentation.",
+    "Added focus-visible and reduced-motion handling and tightened mobile layouts.",
+    "Fixed the webhook event fieldset ID mismatch expected by the event selection code."
+  ],
+  "verification": {
+    "python": {
+      "passed": 435,
+      "skipped": 9,
+      "subtests_passed": 79,
+      "command": "PYTHONPATH=. python -m pytest -q --ignore=tests/test_burn_download_quota.py"
+    },
+    "node": {
+      "passed": 5,
+      "failed": 0,
+      "command": "node --test tests/*.js"
+    },
+    "focused_ui": {
+      "passed": 20,
+      "command": "PYTHONPATH=. python -m pytest -q tests/test_burn_api_configuration_ui.py"
+    },
+    "jinja_compile": "PASS",
+    "javascript_syntax": "PASS",
+    "dom_id_uniqueness": "PASS",
+    "api_js_selector_ids": {
+      "checked": 45,
+      "missing": 0
+    },
+    "native_disclosure_semantics": "PASS",
+    "browser_visual_qa": {
+      "status": "NOT_COMPLETED",
+      "reason": "Managed runtime blocks local file and localhost browser navigation with ERR_BLOCKED_BY_ADMINISTRATOR; headless screenshot could not be produced."
+    }
+  },
+  "production_gate": {
+    "burn_api_sales": "BLOCKED",
+    "webhooks": "BLOCKED",
+    "sandbox": "BLOCKED",
+    "reason": "M5.3.1.10 real Flask/Werkzeug, NCH settlement, HTTPS receiver, DNS/TLS, backup/restore and deployment qualification gates remain outstanding."
+  },
+  "files_sha256": {
+    "templates/burn.html": "5e71163c2e11388051cc4a37409b771ed05b46dcb1eb47a61ed3e7b08579a239",
+    "static/css/burn.css": "8b57a92c5b4a0b12b6af94f22553c676f421d33ff2e38f598f710a01162a4f21",
+    "tests/test_burn_api_configuration_ui.py": "58d6c46a86c89b6865fed8c0b85216593a140c6cef8f248f252897b2c8ddde59",
+    "tests/test_frontend_contracts.py": "180655340fe194168aad94a0fd08f3dcf44aee43bf1737904bb3c273fee5f4e0",
+    "README.md": "c1452bdc47a95978d56299353c91e258db7bc1665cd8413107293fde345aeb9a",
+    "docs/NESS_SUITE_M5_3_1_11_BURN_API_DEVELOPER_UX_2026-12-01.md": "f31b7fe7fd0cac32de07db163690f65604c61d330fa31ad85bdb1c6184683ef0"
+  }
+}

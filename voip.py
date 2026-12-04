@@ -24,15 +24,18 @@ import secrets
 import sqlite3
 import time
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import socket
 import ipaddress
 from urllib.parse import urlparse
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 from config import DB_PATH
 from payment_security import payment_intent_is_live
-from payment_intents import create_payment_intent as persist_payment_intent, PaymentIntentError
+from payment_intents import (create_payment_intent as persist_payment_intent, PaymentIntentError,
+                              payment_intent_failure_response)
 
 try:
     from cryptography.hazmat.primitives import hashes
@@ -88,7 +91,7 @@ def _revoke_native_suite_push_registration(db, device_id: str, now: float) -> No
         "WHERE device_id=? AND state='active'", (now, now, device_id)
     )
     db.execute(
-        "UPDATE ness_native_suite_notification_outbox SET state='suppressed',lease_until=NULL "
+        "UPDATE ness_native_suite_notification_outbox SET state='suppressed',lease_until=NULL,lease_token=NULL "
         "WHERE device_id=? AND state IN ('pending','sending')", (device_id,)
     )
 
@@ -541,6 +544,36 @@ def _schema(conn: sqlite3.Connection) -> None:
         outcome TEXT NOT NULL,
         http_status INTEGER
     );
+    -- Browser receipts distinguish provider acceptance from actual Service Worker
+    -- execution and notification posting. They are diagnostics only: never call
+    -- authority, delivery proof, or an audible/human-hearing acknowledgement.
+    CREATE TABLE IF NOT EXISTS voip_push_client_receipts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_id TEXT NOT NULL REFERENCES voip_push_outbox(event_id) ON DELETE CASCADE,
+        alert_seq INTEGER NOT NULL CHECK(alert_seq BETWEEN 0 AND 14),
+        source TEXT NOT NULL CHECK(source IN ('push','page_handoff')),
+        stage TEXT NOT NULL CHECK(stage IN ('push_received','notification_posted','notification_failed','duplicate_suppressed','handoff_received','handoff_notification_posted','handoff_notification_failed')),
+        created_at REAL NOT NULL,
+        UNIQUE(event_id,alert_seq,source,stage)
+    );
+    CREATE INDEX IF NOT EXISTS idx_voip_push_receipts_event ON voip_push_client_receipts(event_id,created_at);
+    -- Explicit user-triggered background-push diagnostics are separate from
+    -- real calls and from the general NESS Suite product-notification outbox.
+    CREATE TABLE IF NOT EXISTS voip_push_test_events (
+        event_id TEXT PRIMARY KEY,
+        wallet_id TEXT NOT NULL REFERENCES voip_identities(wallet_id) ON DELETE CASCADE,
+        subscription_id TEXT NOT NULL,
+        provider_state TEXT NOT NULL CHECK(provider_state IN ('sending','accepted','rejected')),
+        provider_http_status INTEGER,
+        failure_code TEXT,
+        client_receipt TEXT CHECK(client_receipt IN ('posted','failed') OR client_receipt IS NULL),
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL,
+        expires_at REAL NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_voip_push_test_events_owner ON voip_push_test_events(wallet_id,created_at);
+    CREATE INDEX IF NOT EXISTS idx_voip_push_test_events_subscription ON voip_push_test_events(wallet_id,subscription_id,created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_voip_push_test_events_expiry ON voip_push_test_events(expires_at);
     CREATE TABLE IF NOT EXISTS voip_native_devices (
         device_id TEXT PRIMARY KEY,
         wallet_id TEXT NOT NULL REFERENCES voip_identities(wallet_id) ON DELETE CASCADE,
@@ -639,6 +672,19 @@ def _schema(conn: sqlite3.Connection) -> None:
     CREATE INDEX IF NOT EXISTS idx_voip_native_push_delivery_due
         ON voip_native_push_delivery(state,next_attempt_at,updated_at);
     """)
+    # Durable, bounded browser-notification reminders. These columns are additive
+    # so existing Termux/VPS SQLite databases upgrade in place without data loss.
+    push_cols = {r[1] for r in conn.execute("PRAGMA table_info(voip_push_outbox)").fetchall()}
+    for col, definition in (
+        ("reminder_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("reminder_next_at", "REAL"),
+    ):
+        if col not in push_cols:
+            conn.execute(f"ALTER TABLE voip_push_outbox ADD COLUMN {col} {definition}")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_voip_push_reminders_due "
+        "ON voip_push_outbox(state,reminder_next_at,expires_at)"
+    )
     # Forward-compatible schema migration for databases created by early builds.
     call_cols = {r[1] for r in conn.execute("PRAGMA table_info(voip_calls)").fetchall()}
     for col, definition in (
@@ -687,6 +733,44 @@ def _schema(conn: sqlite3.Connection) -> None:
     ledger_cols = {r[1] for r in conn.execute("PRAGMA table_info(voip_ledger)").fetchall()}
     if "elapsed_millis" not in ledger_cols:
         conn.execute("ALTER TABLE voip_ledger ADD COLUMN elapsed_millis INTEGER NOT NULL DEFAULT 0")
+    # M5.3.1.28 widens the bounded Web Push alert sequence from 0..4 to
+    # 0..14 (initial alert + up to fourteen 3-second reminders). SQLite cannot
+    # alter a CHECK constraint in place, so rebuild only this diagnostics table.
+    # The operation is savepoint-safe when _schema() is called inside an outer
+    # transaction and preserves every existing receipt and its uniqueness key.
+    receipt_schema_row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='voip_push_client_receipts'"
+    ).fetchone()
+    receipt_schema = " ".join(str(receipt_schema_row[0] or "").lower().split()) if receipt_schema_row else ""
+    if re.search(r"check\s*\(\s*alert_seq\s+between\s+0\s+and\s+4\s*\)", receipt_schema):
+        conn.execute("SAVEPOINT migrate_voip_push_receipt_sequence")
+        try:
+            conn.execute("DROP INDEX IF EXISTS idx_voip_push_receipts_event")
+            conn.execute("""CREATE TABLE voip_push_client_receipts_v2 (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_id TEXT NOT NULL REFERENCES voip_push_outbox(event_id) ON DELETE CASCADE,
+                alert_seq INTEGER NOT NULL CHECK(alert_seq BETWEEN 0 AND 14),
+                source TEXT NOT NULL CHECK(source IN ('push','page_handoff')),
+                stage TEXT NOT NULL CHECK(stage IN ('push_received','notification_posted','notification_failed','duplicate_suppressed','handoff_received','handoff_notification_posted','handoff_notification_failed')),
+                created_at REAL NOT NULL,
+                UNIQUE(event_id,alert_seq,source,stage)
+            )""")
+            conn.execute(
+                "INSERT OR IGNORE INTO voip_push_client_receipts_v2 "
+                "(id,event_id,alert_seq,source,stage,created_at) "
+                "SELECT id,event_id,alert_seq,source,stage,created_at FROM voip_push_client_receipts"
+            )
+            conn.execute("DROP TABLE voip_push_client_receipts")
+            conn.execute("ALTER TABLE voip_push_client_receipts_v2 RENAME TO voip_push_client_receipts")
+            conn.execute(
+                "CREATE INDEX idx_voip_push_receipts_event "
+                "ON voip_push_client_receipts(event_id,created_at)"
+            )
+            conn.execute("RELEASE SAVEPOINT migrate_voip_push_receipt_sequence")
+        except Exception:
+            conn.execute("ROLLBACK TO SAVEPOINT migrate_voip_push_receipt_sequence")
+            conn.execute("RELEASE SAVEPOINT migrate_voip_push_receipt_sequence")
+            raise
     conn.commit()
 
 
@@ -922,7 +1006,8 @@ def _end_call(db, call, state: str, reason: str, ended_by: str | None = None) ->
                        {"reason": reason[:80]})
     db.execute("UPDATE voip_call_audio_sessions SET stopped_at=? WHERE call_id=? AND stopped_at IS NULL",
                (time.time(), current["call_id"]))
-    db.execute("UPDATE voip_push_outbox SET state='expired' WHERE call_id=? AND state IN ('pending','sending')",
+    db.execute("UPDATE voip_push_outbox SET state='expired',reminder_next_at=NULL "
+               "WHERE call_id=? AND state IN ('pending','sending','sent')",
                (current["call_id"],))
     _enqueue_native_call_control(db, current, reason)
     now = time.time()
@@ -1134,17 +1219,79 @@ def _decrypt_push_secret(value: str) -> str:
 
 
 def _push_transport_configured() -> bool:
-    public_key = os.environ.get("NESS_VOIP_VAPID_PUBLIC_KEY", "").strip()
-    private_path = os.environ.get("NESS_VOIP_VAPID_PRIVATE_KEY", "").strip()
-    subject = os.environ.get("NESS_VOIP_VAPID_SUBJECT", "").strip()
+    """Return true only when the complete Web Push sender stack is usable."""
     try:
-        public_raw = _b64u_decode(public_key)
-        public_ok = len(public_raw) == 65 and public_raw[0] == 4
+        from webpush_runtime import webpush_ready
+        return webpush_ready()
     except Exception:
-        public_ok = False
-    return bool(public_ok and private_path and os.path.isfile(private_path)
-                and subject.startswith("mailto:") and "@" in subject[7:]
-                and not subject.endswith(".invalid") and _push_storage_key())
+        return False
+
+
+def _native_voip_transport_configured() -> bool:
+    """Check whether at least one native incoming-call delivery path can run."""
+    try:
+        _native_push_storage_keyring()
+    except Exception:
+        return False
+
+    # FCM uses Google ADC/service-account credentials at delivery time.
+    if os.environ.get("NESS_FCM_PROJECT_ID", "").strip():
+        try:
+            import google.auth  # noqa: F401
+            from google.auth.transport.requests import Request  # noqa: F401
+            return True
+        except Exception:
+            pass
+
+    # APNs VoIP requires a PushKit topic and an HTTP/2-capable client.
+    key_path = os.environ.get("NESS_APNS_AUTH_KEY_PATH", "").strip()
+    key_id = os.environ.get("NESS_APNS_KEY_ID", "").strip()
+    team_id = os.environ.get("NESS_APNS_TEAM_ID", "").strip()
+    topic = os.environ.get("NESS_APNS_VOIP_TOPIC", "").strip()
+    if not (key_path and key_id and team_id and topic.endswith(".voip")):
+        return False
+    try:
+        import httpx
+        import h2  # noqa: F401
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        path = Path(key_path).expanduser()
+        if not path.is_absolute() or path.is_symlink() or not path.is_file() or path.stat().st_size > 16_384:
+            return False
+        private = serialization.load_pem_private_key(path.read_bytes(), password=None)
+        return (isinstance(private, ec.EllipticCurvePrivateKey)
+                and isinstance(private.curve, ec.SECP256R1))
+    except Exception:
+        return False
+
+
+def _voip_push_poll_interval() -> float:
+    """Poll the durable outbox frequently enough for the 3-second call cadence."""
+    try:
+        value = float(os.environ.get("NESS_VOIP_PUSH_POLL_INTERVAL_SECONDS", "1"))
+    except (TypeError, ValueError):
+        value = 1.0
+    # Keep the maximum at one second: an older 2.5-second deployment setting
+    # must not silently stretch every 3-second alert into a 5.5-second cadence.
+    return max(0.5, min(1.0, value))
+
+
+def _voip_push_reminder_interval() -> float:
+    """Repeat unanswered-call notifications every three seconds by default."""
+    try:
+        value = float(os.environ.get("NESS_VOIP_PUSH_REMINDER_INTERVAL_SECONDS", "3"))
+    except (TypeError, ValueError):
+        value = 3.0
+    return max(3.0, min(15.0, value))
+
+
+def _voip_push_reminder_max() -> int:
+    """At most fourteen retries within the 45-second incoming-call lease."""
+    try:
+        value = int(os.environ.get("NESS_VOIP_PUSH_REMINDER_MAX", "14"))
+    except (TypeError, ValueError):
+        value = 14
+    return max(0, min(14, value))
 
 
 def _push_endpoint_is_allowed(endpoint: str) -> bool:
@@ -1168,106 +1315,310 @@ def _push_endpoint_is_allowed(endpoint: str) -> bool:
         return False
 
 
+def _deliver_voip_webpush_event(conn: sqlite3.Connection, row: sqlite3.Row, payload: dict,
+                                private_key: str, subject: str, now: float) -> tuple[bool, int]:
+    """Send to all registered devices concurrently, then persist outcomes on the DB thread."""
+    from pywebpush import webpush
+
+    subs = conn.execute(
+        "SELECT * FROM voip_push_subscriptions WHERE wallet_id=? AND revoked_at IS NULL",
+        (row["recipient_id"],),
+    ).fetchall()
+    if not subs:
+        conn.commit()
+        return True, 0
+
+    encoded_payload = _json(payload)
+    ttl = max(0, min(45, int(float(row["expires_at"]) - now)))
+
+    def send_one(sub):
+        """Perform network I/O only; never touch the shared SQLite connection here."""
+        try:
+            if not _push_endpoint_is_allowed(sub["endpoint"]):
+                raise ValueError("Push endpoint rejected by egress policy")
+            response = webpush(
+                subscription_info={
+                    "endpoint": sub["endpoint"],
+                    "keys": {
+                        "p256dh": sub["p256dh"],
+                        "auth": _decrypt_push_secret(sub["auth_secret"]),
+                    },
+                },
+                data=encoded_payload,
+                vapid_private_key=private_key,
+                vapid_claims={"sub": subject},
+                headers={"Urgency": "high"},
+                ttl=ttl,
+                timeout=5,
+            )
+            return sub["subscription_id"], "sent", getattr(response, "status_code", 201)
+        except Exception as exc:
+            response = getattr(exc, "response", None)
+            status = getattr(response, "status_code", None)
+            return sub["subscription_id"], ("gone" if status in (404, 410) else "failed"), status
+
+    # The subscribe endpoint caps identities at eight active devices. Parallel
+    # bounded delivery keeps the worst-case provider wait below the 15-second
+    # outbox lease; SQLite remains single-threaded and is never held over I/O.
+    with ThreadPoolExecutor(max_workers=min(8, len(subs)), thread_name_prefix="ness-voip-webpush") as pool:
+        results = list(pool.map(send_one, subs))
+
+    any_sent = False
+    any_failed = False
+    for subscription_id, outcome, status in results:
+        attempted_at = time.time()
+        if outcome == "sent":
+            any_sent = True
+            conn.execute(
+                "UPDATE voip_push_subscriptions SET last_success_at=?,updated_at=? WHERE subscription_id=?",
+                (attempted_at, attempted_at, subscription_id),
+            )
+        elif outcome == "gone":
+            conn.execute(
+                "UPDATE voip_push_subscriptions SET revoked_at=?,updated_at=? WHERE subscription_id=?",
+                (attempted_at, attempted_at, subscription_id),
+            )
+        else:
+            any_failed = True
+        conn.execute(
+            "INSERT INTO voip_push_attempts(event_id,subscription_id,attempted_at,outcome,http_status) "
+            "VALUES (?,?,?,?,?)",
+            (row["event_id"], subscription_id, attempted_at, outcome, status),
+        )
+
+    # Persist endpoint results only after network work is complete. No SQLite
+    # transaction or connection crosses the thread boundary.
+    conn.commit()
+    return ((any_sent and not any_failed) or not subs), len(subs)
+
+
 def _push_dispatch_once() -> None:
-    """Best-effort dispatcher; delivery never changes call authorization/state."""
+    """Dispatch initial pushes and bounded reminders; delivery never authorizes a call."""
     private_key = os.environ.get("NESS_VOIP_VAPID_PRIVATE_KEY", "").strip()
     subject = os.environ.get("NESS_VOIP_VAPID_SUBJECT", "").strip()
     # Native provider delivery has an independent durable per-device state
     # machine. It must run even when Web Push/VAPID is not configured.
-    try:
-        from native_push_delivery import dispatch_once as _dispatch_native_push
-        _dispatch_native_push(DB_PATH, _decrypt_native_push_token)
-    except Exception as exc:
-        print(f"[VOIP NATIVE PUSH] dispatcher error: {type(exc).__name__}")
+    if _native_voip_transport_configured():
+        try:
+            from native_push_delivery import dispatch_once as _dispatch_native_push
+            _dispatch_native_push(DB_PATH, _decrypt_native_push_token)
+        except Exception as exc:
+            print(f"[VOIP NATIVE PUSH] dispatcher error: {type(exc).__name__}")
     if not _push_transport_configured():
         return
     try:
-        from pywebpush import webpush, WebPushException
+        from pywebpush import webpush  # noqa: F401 - fail closed if optional transport is incomplete
     except Exception:
         return
+
     conn = sqlite3.connect(DB_PATH, timeout=3)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=3000")
     try:
         now = time.time()
+        # Claim initial delivery rows transactionally. The SQLite write lock makes
+        # this safe across multiple Flask/Gunicorn workers sharing one DB.
         conn.execute("BEGIN IMMEDIATE")
-        conn.execute("UPDATE voip_push_outbox SET state='pending' WHERE state='sending' AND next_attempt_at<=?", (now,))
-        rows = conn.execute("SELECT * FROM voip_push_outbox WHERE state='pending' AND next_attempt_at<=? AND expires_at>? ORDER BY created_at LIMIT 20", (now, now)).fetchall()
+        conn.execute(
+            "UPDATE voip_push_outbox SET state='pending' "
+            "WHERE state='sending' AND next_attempt_at<=?", (now,)
+        )
+        rows = conn.execute(
+            "SELECT * FROM voip_push_outbox WHERE state='pending' "
+            "AND next_attempt_at<=? AND expires_at>? ORDER BY created_at LIMIT 20",
+            (now, now),
+        ).fetchall()
         for row in rows:
-            conn.execute("UPDATE voip_push_outbox SET state='sending',attempts=attempts+1,next_attempt_at=? WHERE event_id=? AND state='pending'", (now+15,row['event_id']))
+            conn.execute(
+                "UPDATE voip_push_outbox SET state='sending',attempts=attempts+1,next_attempt_at=? "
+                "WHERE event_id=? AND state='pending'",
+                (now + 15, row["event_id"]),
+            )
         conn.commit()
+
         for row in rows:
-            live_call = conn.execute("SELECT state,ringing_until FROM voip_calls WHERE call_id=?", (row['call_id'],)).fetchone()
-            if not live_call or live_call['state'] != 'ringing' or datetime.fromisoformat(live_call['ringing_until']) <= _now():
-                conn.execute("UPDATE voip_push_outbox SET state='expired' WHERE event_id=?", (row['event_id'],))
+            live_call = conn.execute(
+                "SELECT state,ringing_until FROM voip_calls WHERE call_id=?",
+                (row["call_id"],),
+            ).fetchone()
+            if (not live_call or live_call["state"] != "ringing"
+                    or datetime.fromisoformat(live_call["ringing_until"]) <= _now()):
+                conn.execute(
+                    "UPDATE voip_push_outbox SET state='expired',reminder_next_at=NULL WHERE event_id=?",
+                    (row["event_id"],),
+                )
                 conn.commit()
                 continue
-            subs = conn.execute("SELECT * FROM voip_push_subscriptions WHERE wallet_id=? AND revoked_at IS NULL", (row['recipient_id'],)).fetchall()
-            any_sent = False
-            any_failed = False
-            for sub in subs:
-                outcome, status = "failed", None
-                try:
-                    if not _push_endpoint_is_allowed(sub['endpoint']):
-                        raise ValueError("Push endpoint rejected by egress policy")
-                    # A deployment firewall must additionally deny private/link-local
-                    # destinations; DNS validation alone cannot defeat rebinding.
-                    payload = _json({"type":"incoming_call", "event_id":row['event_id'], "expires_at":int(row['expires_at'])})
-                    response = webpush(
-                        subscription_info={"endpoint":sub['endpoint'],"keys":{"p256dh":sub['p256dh'],"auth":_decrypt_push_secret(sub['auth_secret'])}},
-                        data=payload, vapid_private_key=private_key,
-                        vapid_claims={"sub":subject},
-                        headers={"Urgency": "high"},
-                        ttl=max(0, min(45, int(row['expires_at']-now))),
-                    )
-                    status = getattr(response, "status_code", 201)
-                    outcome = "sent"
-                    any_sent = True
-                    conn.execute("UPDATE voip_push_subscriptions SET last_success_at=?,updated_at=? WHERE subscription_id=?", (time.time(),time.time(),sub['subscription_id']))
-                except Exception as exc:
-                    response = getattr(exc, "response", None)
-                    status = getattr(response, "status_code", None)
-                    if status in (404,410):
-                        conn.execute("UPDATE voip_push_subscriptions SET revoked_at=?,updated_at=? WHERE subscription_id=?", (time.time(),time.time(),sub['subscription_id']))
-                    outcome = "gone" if status in (404,410) else "failed"
-                    if outcome == "failed": any_failed = True
-                conn.execute("INSERT INTO voip_push_attempts(event_id,subscription_id,attempted_at,outcome,http_status) VALUES (?,?,?,?,?)", (row['event_id'],sub['subscription_id'],time.time(),outcome,status))
-            if (any_sent and not any_failed) or not subs:
-                conn.execute("UPDATE voip_push_outbox SET state='sent',last_error=NULL WHERE event_id=?", (row['event_id'],))
+
+            payload = {
+                "type": "incoming_call",
+                "event_id": str(row["event_id"]),
+                "expires_at": int(row["expires_at"]),
+                "alert_seq": 0,
+            }
+            delivered, subscription_count = _deliver_voip_webpush_event(
+                conn, row, payload, private_key, subject, time.time()
+            )
+            completed_at = time.time()
+            if delivered:
+                next_reminder = (
+                    completed_at + _voip_push_reminder_interval()
+                    if subscription_count and _voip_push_reminder_max() > 0
+                    and completed_at + _voip_push_reminder_interval() < float(row["expires_at"])
+                    else None
+                )
+                conn.execute(
+                    "UPDATE voip_push_outbox SET state='sent',last_error=NULL,reminder_count=0,reminder_next_at=? "
+                    "WHERE event_id=?",
+                    (next_reminder, row["event_id"]),
+                )
             else:
-                attempts = int(row['attempts']) + 1
+                attempts = int(row["attempts"]) + 1
                 if attempts >= 3:
-                    conn.execute("UPDATE voip_push_outbox SET state='dead',last_error='delivery attempts exhausted' WHERE event_id=?", (row['event_id'],))
+                    conn.execute(
+                        "UPDATE voip_push_outbox SET state='dead',last_error='delivery attempts exhausted',reminder_next_at=NULL "
+                        "WHERE event_id=?", (row["event_id"],)
+                    )
                 else:
-                    conn.execute("UPDATE voip_push_outbox SET state='pending',next_attempt_at=?,last_error='one or more delivery attempts failed' WHERE event_id=?", (time.time()+min(8,2**attempts),row['event_id']))
+                    conn.execute(
+                        "UPDATE voip_push_outbox SET state='pending',next_attempt_at=?,last_error='one or more delivery attempts failed' "
+                        "WHERE event_id=?",
+                        (completed_at + min(8, 2 ** attempts), row["event_id"]),
+                    )
             conn.commit()
+
+        # Re-alert only while the original call is still ringing. Reminder claims
+        # are durable and atomic; a process restart cannot create an unbounded loop.
+        reminder_limit = _voip_push_reminder_max()
+        if reminder_limit > 0:
+            reminder_now = time.time()
+            conn.execute("BEGIN IMMEDIATE")
+            due_reminders = conn.execute(
+                "SELECT * FROM voip_push_outbox WHERE state='sent' "
+                "AND reminder_count<? AND reminder_next_at IS NOT NULL "
+                "AND reminder_next_at<=? AND expires_at>? "
+                "ORDER BY reminder_next_at LIMIT 20",
+                (reminder_limit, reminder_now, reminder_now),
+            ).fetchall()
+            claimed = []
+            for row in due_reminders:
+                next_count = int(row["reminder_count"]) + 1
+                lease_until = reminder_now + 15.0
+                changed = conn.execute(
+                    "UPDATE voip_push_outbox SET reminder_count=?,reminder_next_at=? "
+                    "WHERE event_id=? AND state='sent' AND reminder_count=? AND reminder_next_at<=?",
+                    (next_count, lease_until, row["event_id"], row["reminder_count"], reminder_now),
+                ).rowcount
+                if changed == 1:
+                    claimed.append((row, next_count))
+            conn.commit()
+
+            for row, alert_seq in claimed:
+                reminder_time = time.time()
+                live_call = conn.execute(
+                    "SELECT state,ringing_until FROM voip_calls WHERE call_id=?",
+                    (row["call_id"],),
+                ).fetchone()
+                if (not live_call or live_call["state"] != "ringing"
+                        or datetime.fromisoformat(live_call["ringing_until"]) <= _now()
+                        or float(row["expires_at"]) <= reminder_time):
+                    conn.execute(
+                        "UPDATE voip_push_outbox SET reminder_next_at=NULL WHERE event_id=?",
+                        (row["event_id"],),
+                    )
+                    conn.commit()
+                    continue
+
+                payload = {
+                    "type": "incoming_call",
+                    "event_id": str(row["event_id"]),
+                    "expires_at": int(row["expires_at"]),
+                    "alert_seq": alert_seq,
+                    "reminder": True,
+                }
+                delivered, subscription_count = _deliver_voip_webpush_event(
+                    conn, row, payload, private_key, subject, reminder_time
+                )
+                completed_at = time.time()
+                if delivered and subscription_count:
+                    # Count only provider-accepted reminder fan-outs. If a
+                    # partial/total transient failure occurs, retry the same
+                    # alert sequence; the Service Worker deduplicates a push
+                    # that it already presented on a device.
+                    persisted_count = alert_seq
+                    next_delay = _voip_push_reminder_interval()
+                elif not delivered and subscription_count:
+                    persisted_count = alert_seq - 1
+                    next_delay = min(4.0, _voip_push_reminder_interval())
+                else:
+                    persisted_count = alert_seq
+                    next_delay = None
+                next_reminder = (
+                    completed_at + next_delay
+                    if next_delay is not None
+                    and persisted_count < reminder_limit
+                    and completed_at + next_delay < float(row["expires_at"])
+                    else None
+                )
+                conn.execute(
+                    "UPDATE voip_push_outbox SET reminder_count=?,reminder_next_at=? "
+                    "WHERE event_id=? AND state='sent'",
+                    (persisted_count, next_reminder, row["event_id"]),
+                )
+                conn.commit()
+
         cleanup_now = time.time()
-        conn.execute("UPDATE voip_push_outbox SET state='expired' WHERE state IN ('pending','sending') AND expires_at<=?", (cleanup_now,))
+        conn.execute(
+            "UPDATE voip_push_outbox SET state='expired',reminder_next_at=NULL "
+            "WHERE state IN ('pending','sending') AND expires_at<=?", (cleanup_now,)
+        )
+        conn.execute(
+            "UPDATE voip_push_outbox SET reminder_next_at=NULL "
+            "WHERE state='sent' AND expires_at<=?", (cleanup_now,)
+        )
         # Keep only a short operational trace; old terminal events and attempts
         # are not a user-facing call history and must not grow without bound.
-        conn.execute("DELETE FROM voip_push_outbox WHERE state IN ('sent','expired','dead') AND created_at<?", (cleanup_now - 7 * 86400,))
-        conn.execute("DELETE FROM voip_push_subscriptions WHERE revoked_at IS NOT NULL AND revoked_at<?", (cleanup_now - 30 * 86400,))
+        conn.execute(
+            "DELETE FROM voip_push_outbox WHERE state IN ('sent','expired','dead') AND created_at<?",
+            (cleanup_now - 7 * 86400,),
+        )
+        conn.execute(
+            "DELETE FROM voip_push_subscriptions WHERE revoked_at IS NOT NULL AND revoked_at<?",
+            (cleanup_now - 30 * 86400,),
+        )
         conn.commit()
     except Exception as exc:
-        try: conn.rollback()
-        except Exception: pass
+        try:
+            conn.rollback()
+        except Exception:
+            pass
         print(f"[VOIP PUSH] dispatcher error: {type(exc).__name__}")
     finally:
         conn.close()
 
 
-def _start_push_dispatcher() -> None:
+def _start_push_dispatcher() -> bool:
+    """Start one bounded worker only when a real delivery transport is ready."""
     global _PUSH_WORKER_STARTED
+    if not (_push_transport_configured() or _native_voip_transport_configured()):
+        return False
     with _PUSH_WORKER_LOCK:
         if _PUSH_WORKER_STARTED:
-            return
+            return True
         _PUSH_WORKER_STARTED = True
+
+    interval = _voip_push_poll_interval()
+
     def loop():
         while True:
-            try: _push_dispatch_once()
-            except Exception: pass
-            time.sleep(1.0)
+            try:
+                _push_dispatch_once()
+            except Exception as exc:
+                print(f"[VOIP PUSH] dispatcher error: {type(exc).__name__}")
+            time.sleep(interval)
+
     threading.Thread(target=loop, name="ness-voice-push", daemon=True).start()
+    return True
 
 
 def register(app, deps: dict) -> None:
@@ -1744,7 +2095,7 @@ def _mount_routes(app) -> None:
         try:
             encrypted = _encrypt_native_push_token(token,device_id,provider)
         except Exception:
-            return jsonify({"success": False, "error": "Native push token encryption is not configured by the operator."}), 503
+            return jsonify({"success": False, "error": "Call alerts are temporarily unavailable. Please try again later."}), 503
         try:
             db.execute("BEGIN IMMEDIATE")
             locked = db.execute("SELECT consumed_at,expires_at FROM voip_native_proof_challenges WHERE challenge_id=?",
@@ -1917,7 +2268,7 @@ def _mount_routes(app) -> None:
             return jsonify({"success": False, "error": "Too many device registration changes. Try again later."}), 429
         storage_key = _push_storage_key()
         if not storage_key:
-            return jsonify({"success": False, "error": "Device notification storage is not configured by the operator."}), 503
+            return jsonify({"success": False, "error": "Call alerts are temporarily unavailable. Please try again later."}), 503
         try:
             encrypted_auth_secret = _encrypt_push_secret(auth_secret)
         except Exception:
@@ -1967,6 +2318,310 @@ def _mount_routes(app) -> None:
             ).fetchone())
         return jsonify({"success": True, "registered": count > 0, "endpoint_registered": endpoint_registered,
                         "devices": count, "transport_configured": _push_transport_configured()})
+
+    @app.route("/api/voip/push/test", methods=["POST"])
+    def voip_push_test():
+        """Send one real Web Push to this identity's exact current installation.
+
+        This diagnostic does not create a call, write call history, fan out to
+        other devices, or treat provider acceptance as proof of user-visible
+        sound/vibration. The endpoint is matched against the signed identity's
+        own active subscription before any network request is made.
+        """
+        data = _body()
+        db = _db()
+        wallet_id = _auth(db, data)
+        if not wallet_id:
+            return jsonify({"success": False, "error_code": "IDENTITY_AUTH_FAILED",
+                            "error": "Unlock or restore your NESS Voice identity, then retry."}), 401
+
+        rate_global = _deps.get("_rate_global")
+        rate_ok = _deps.get("_rate_ok")
+        if callable(rate_global) and not rate_global("voip_push_test", limit=120, window=60):
+            return jsonify({"success": False, "error_code": "TEST_SERVICE_BUSY",
+                            "error": "The background-alert test service is busy. Try again shortly."}), 503
+        if callable(rate_ok) and not rate_ok(f"voip_push_test:{wallet_id}", limit=3, window=300):
+            return jsonify({"success": False, "error_code": "TEST_RATE_LIMITED",
+                            "error": "For safety, this identity can send only three background-alert tests every five minutes."}), 429
+
+        endpoint = str(data.get("endpoint") or "")
+        if not endpoint or len(endpoint) > 2048:
+            return jsonify({"success": False, "error_code": "INVALID_SUBSCRIPTION_ENDPOINT",
+                            "error": "The current installation has no valid browser push endpoint. Re-enable call notifications first."}), 400
+        if not _push_endpoint_is_allowed(endpoint):
+            return jsonify({"success": False, "error_code": "UNSUPPORTED_PUSH_ENDPOINT",
+                            "error": "This browser's push provider is not supported by the server configuration."}), 400
+        subscription = db.execute(
+            "SELECT subscription_id,endpoint,p256dh,auth_secret FROM voip_push_subscriptions "
+            "WHERE wallet_id=? AND endpoint=? AND revoked_at IS NULL LIMIT 1",
+            (wallet_id, endpoint),
+        ).fetchone()
+        if not subscription:
+            return jsonify({"success": False, "error_code": "PUSH_SUBSCRIPTION_NOT_REGISTERED",
+                            "error": "This NESS SUITE installation is not linked to the active NESS Voice identity. Enable call notifications or complete device registration first."}), 409
+
+        if not _push_transport_configured():
+            return jsonify({"success": False, "error_code": "PUSH_TRANSPORT_NOT_READY",
+                            "error": "The server's Web Push sender is not ready. Check VAPID configuration and the Web Push runtime on the server."}), 503
+
+        private_key = os.environ.get("NESS_VOIP_VAPID_PRIVATE_KEY", "").strip()
+        subject = os.environ.get("NESS_VOIP_VAPID_SUBJECT", "").strip()
+        if not private_key or not subject:
+            return jsonify({"success": False, "error_code": "PUSH_TRANSPORT_NOT_READY",
+                            "error": "The server's Web Push signing configuration is incomplete."}), 503
+
+        try:
+            auth_secret = _decrypt_push_secret(subscription["auth_secret"])
+        except Exception:
+            return jsonify({"success": False, "error_code": "PUSH_SUBSCRIPTION_CREDENTIALS_INVALID",
+                            "error": "The saved push credentials for this installation cannot be decrypted. Re-enable call notifications to register a fresh subscription."}), 503
+
+        try:
+            from pywebpush import webpush
+        except Exception:
+            return jsonify({"success": False, "error_code": "PUSH_SENDER_DEPENDENCY_MISSING",
+                            "error": "The server is missing its Web Push sender dependency. Install the project's Web Push requirements and restart NESS SUITE."}), 503
+
+        now = time.time()
+        event_id = secrets.token_urlsafe(24)
+        expires_at = now + 180
+        try:
+            db.execute("DELETE FROM voip_push_test_events WHERE created_at<?", (now - 7 * 86400,))
+            db.execute(
+                "INSERT INTO voip_push_test_events(event_id,wallet_id,subscription_id,provider_state,created_at,updated_at,expires_at) "
+                "VALUES(?,?,?,'sending',?,?,?)",
+                (event_id, wallet_id, subscription["subscription_id"], now, now, expires_at),
+            )
+            db.commit()
+        except sqlite3.Error:
+            db.rollback()
+            return jsonify({"success": False, "error_code": "TEST_EVENT_PERSIST_FAILED",
+                            "error": "The server could not create a secure background-alert test record."}), 503
+
+        payload = {
+            "type": "voip_test_alert",
+            "event_id": event_id,
+            "expires_at": int(expires_at),
+        }
+        try:
+            response = webpush(
+                subscription_info={
+                    "endpoint": subscription["endpoint"],
+                    "keys": {"p256dh": subscription["p256dh"], "auth": auth_secret},
+                },
+                data=_json(payload),
+                vapid_private_key=private_key,
+                vapid_claims={"sub": subject},
+                headers={"Urgency": "high"},
+                ttl=120,
+                timeout=6,
+            )
+            provider_status = int(getattr(response, "status_code", 201) or 201)
+            if not 200 <= provider_status < 300:
+                raise RuntimeError(f"Push provider returned HTTP {provider_status}")
+            db.execute(
+                "UPDATE voip_push_test_events SET provider_state='accepted',provider_http_status=?,updated_at=? WHERE event_id=?",
+                (provider_status, time.time(), event_id),
+            )
+            db.commit()
+            return jsonify({"success": True, "event_id": event_id, "provider_accepted": True,
+                            "provider_http_status": provider_status, "expires_at": int(expires_at)}), 202
+        except Exception as exc:
+            provider_response = getattr(exc, "response", None)
+            provider_status = getattr(provider_response, "status_code", None)
+            try:
+                provider_status = int(provider_status) if provider_status is not None else None
+            except (TypeError, ValueError):
+                provider_status = None
+            if provider_status in (404, 410):
+                failure_code = "PUSH_SUBSCRIPTION_EXPIRED"
+                db.execute(
+                    "UPDATE voip_push_subscriptions SET revoked_at=?,updated_at=? WHERE subscription_id=? AND revoked_at IS NULL",
+                    (time.time(), time.time(), subscription["subscription_id"]),
+                )
+                http_status = 410
+                message = "The push provider reports that this installation's subscription has expired. Re-enable call notifications to register a fresh one."
+            elif provider_status in (401, 403):
+                failure_code = "PUSH_VAPID_AUTH_REJECTED"
+                http_status = 502
+                message = "The push provider rejected the server's VAPID credentials. Check that the public/private VAPID keys match and that the configured subject is valid."
+            elif provider_status == 429:
+                failure_code = "PUSH_PROVIDER_RATE_LIMITED"
+                http_status = 429
+                message = "The push provider is rate-limiting requests. Wait before trying another test."
+            elif provider_status is not None and provider_status >= 500:
+                failure_code = "PUSH_PROVIDER_UNAVAILABLE"
+                http_status = 502
+                message = "The push provider is temporarily unavailable. Retry when the network service recovers."
+            elif isinstance(exc, (ValueError, TypeError)):
+                failure_code = "PUSH_PAYLOAD_OR_SUBSCRIPTION_INVALID"
+                http_status = 422
+                message = "The provider rejected the subscription or test payload. Re-enable call notifications to refresh this installation's subscription."
+            else:
+                failure_code = "PUSH_PROVIDER_REQUEST_FAILED"
+                http_status = 502
+                message = "The server could not complete the request to the push provider. Check server connectivity and Web Push logs."
+            # Keep an operator-visible diagnostic without logging the endpoint,
+            # subscription keys, VAPID material, request payload, or exception text.
+            logger = getattr(app, "logger", None)
+            if logger is not None and callable(getattr(logger, "warning", None)):
+                logger.warning(
+                    "NESS Voice background-push test failed: code=%s provider_http_status=%s exception_type=%s",
+                    failure_code, provider_status, type(exc).__name__,
+                )
+            db.execute(
+                "UPDATE voip_push_test_events SET provider_state='rejected',provider_http_status=?,failure_code=?,updated_at=? WHERE event_id=?",
+                (provider_status, failure_code, time.time(), event_id),
+            )
+            db.commit()
+            return jsonify({"success": False, "error_code": failure_code, "error": message,
+                            "provider_http_status": provider_status}), http_status
+
+    @app.route("/api/voip/push/test/latest", methods=["POST"])
+    def voip_push_test_latest():
+        """Restore the latest background-alert test for this exact subscription.
+
+        Results are scoped to the authenticated NESS Voice identity and active
+        subscription endpoint. This is durable diagnostic history, not proof of
+        audible or haptic output.
+        """
+        data = _body(); db = _db(); wallet_id = _auth(db, data)
+        if not wallet_id:
+            return jsonify({"success": False, "error_code": "IDENTITY_AUTH_FAILED",
+                            "error": "Unlock or restore your NESS Voice identity to view this installation's last alert check."}), 401
+        endpoint = str(data.get("endpoint") or "")
+        if not endpoint or len(endpoint) > 2048 or not _push_endpoint_is_allowed(endpoint):
+            return jsonify({"success": False, "error_code": "INVALID_SUBSCRIPTION_ENDPOINT",
+                            "error": "This installation's notification link could not be identified. Re-enable call notifications and try again."}), 400
+        rate_ok = _deps.get("_rate_ok")
+        if callable(rate_ok) and not rate_ok(f"voip_push_test_latest:{wallet_id}", limit=30, window=60):
+            return jsonify({"success": False, "error_code": "TEST_STATUS_RATE_LIMITED",
+                            "error": "The alert-check history is being requested too often. Try again shortly."}), 429
+        subscription = db.execute(
+            "SELECT subscription_id FROM voip_push_subscriptions "
+            "WHERE wallet_id=? AND endpoint=? AND revoked_at IS NULL LIMIT 1",
+            (wallet_id, endpoint),
+        ).fetchone()
+        if not subscription:
+            return jsonify({"success": True, "found": False, "state": "not_registered"})
+        event = db.execute(
+            "SELECT event_id,provider_state,provider_http_status,failure_code,client_receipt,created_at,updated_at,expires_at "
+            "FROM voip_push_test_events WHERE wallet_id=? AND subscription_id=? "
+            "ORDER BY created_at DESC,rowid DESC LIMIT 1",
+            (wallet_id, subscription["subscription_id"]),
+        ).fetchone()
+        if not event:
+            return jsonify({"success": True, "found": False, "state": "not_tested"})
+        now = time.time()
+        if event["client_receipt"] == "posted":
+            state = "received"
+        elif event["client_receipt"] == "failed":
+            state = "display_failed"
+        elif event["provider_state"] == "rejected":
+            state = "rejected"
+        elif event["provider_state"] == "sending":
+            state = "sending"
+        elif float(event["expires_at"]) <= now:
+            state = "no_receipt"
+        else:
+            state = "awaiting_receipt"
+        return jsonify({
+            "success": True, "found": True, "state": state,
+            "event_id": event["event_id"], "created_at": float(event["created_at"]),
+            "updated_at": float(event["updated_at"]),
+            "provider_http_status": event["provider_http_status"],
+            "failure_code": event["failure_code"],
+            "client_receipt": event["client_receipt"],
+        })
+
+    @app.route("/api/voip/push/test/status", methods=["POST"])
+    def voip_push_test_status():
+        data = _body(); db = _db(); wallet_id = _auth(db, data)
+        if not wallet_id:
+            return jsonify({"success": False, "error_code": "IDENTITY_AUTH_FAILED", "error": "Identity authentication failed."}), 401
+        event_id = str(data.get("event_id") or "")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{20,100}", event_id):
+            return jsonify({"success": False, "error_code": "INVALID_TEST_EVENT", "error": "Invalid test event identifier."}), 400
+        rate_ok = _deps.get("_rate_ok")
+        if callable(rate_ok) and not rate_ok(f"voip_push_test_status:{wallet_id}", limit=30, window=60):
+            return jsonify({"success": False, "error_code": "TEST_STATUS_RATE_LIMITED", "error": "Too many test status checks. Try again shortly."}), 429
+        event = db.execute(
+            "SELECT provider_state,provider_http_status,failure_code,client_receipt,created_at,expires_at "
+            "FROM voip_push_test_events WHERE event_id=? AND wallet_id=?",
+            (event_id, wallet_id),
+        ).fetchone()
+        if not event:
+            return jsonify({"success": False, "error_code": "TEST_EVENT_NOT_FOUND", "error": "Background-alert test event was not found."}), 404
+        if time.time() > float(event["expires_at"]):
+            return jsonify({"success": True, "state": "expired", "provider_accepted": event["provider_state"] == "accepted",
+                            "client_receipt": event["client_receipt"], "provider_http_status": event["provider_http_status"]})
+        return jsonify({"success": True, "state": event["provider_state"],
+                        "provider_accepted": event["provider_state"] == "accepted",
+                        "client_receipt": event["client_receipt"],
+                        "provider_http_status": event["provider_http_status"],
+                        "failure_code": event["failure_code"]})
+
+    @app.route("/api/voip/push/test/receipt", methods=["POST"])
+    def voip_push_test_receipt():
+        data = _body()
+        event_id = str(data.get("event_id") or "")
+        stage = str(data.get("stage") or "")
+        if (not re.fullmatch(r"[A-Za-z0-9_-]{20,100}", event_id)
+                or stage not in ("posted", "failed")):
+            return jsonify({"success": False, "error_code": "INVALID_TEST_RECEIPT", "error": "Invalid background-alert receipt."}), 400
+        rate_global = _deps.get("_rate_global")
+        if callable(rate_global) and not rate_global("voip_push_test_receipt", limit=600, window=60):
+            return jsonify({"success": False, "error_code": "TEST_RECEIPT_RATE_LIMITED", "error": "Test diagnostics are temporarily busy."}), 429
+        db = _db(); now = time.time()
+        changed = db.execute(
+            "UPDATE voip_push_test_events SET client_receipt=COALESCE(client_receipt,?),updated_at=? "
+            "WHERE event_id=? AND expires_at>?",
+            (stage, now, event_id, now),
+        ).rowcount
+        db.commit()
+        if not changed:
+            return jsonify({"success": False, "error_code": "TEST_EVENT_EXPIRED", "error": "The background-alert test event is unknown or has expired."}), 410
+        return jsonify({"success": True, "recorded": True})
+
+    @app.route("/api/voip/push/client-receipt", methods=["POST"])
+    def voip_push_client_receipt():
+        """Accept minimal SW execution receipts using the unguessable push event ID.
+
+        Receipts are telemetry only. They cannot accept/decline calls, change call
+        state, or prove that Android displayed a notification or emitted sound.
+        """
+        data = _body()
+        event_id = str(data.get("event_id") or "")
+        stage = str(data.get("stage") or "")
+        source = str(data.get("source") or "push")
+        alert_seq_raw = data.get("alert_seq", 0)
+        if isinstance(alert_seq_raw, bool) or not isinstance(alert_seq_raw, int):
+            return jsonify({"success": False, "error": "Invalid alert sequence."}), 400
+        alert_seq = alert_seq_raw
+        allowed = {
+            "push": {"push_received", "notification_posted", "notification_failed", "duplicate_suppressed"},
+            "page_handoff": {"handoff_received", "handoff_notification_posted", "handoff_notification_failed"},
+        }
+        if (not re.fullmatch(r"[A-Za-z0-9_-]{20,100}", event_id)
+                or source not in allowed or stage not in allowed[source]
+                or not 0 <= alert_seq <= 14):
+            return jsonify({"success": False, "error": "Invalid push receipt."}), 400
+        rate_global = _deps.get("_rate_global")
+        if callable(rate_global) and not rate_global("voip_push_client_receipt", limit=3600, window=60):
+            return jsonify({"success": False, "error": "Push diagnostics are temporarily busy."}), 429
+        db = _db()
+        row = db.execute("SELECT expires_at FROM voip_push_outbox WHERE event_id=?", (event_id,)).fetchone()
+        if not row:
+            return jsonify({"success": False, "error": "Push event not found."}), 404
+        now = time.time()
+        if now > float(row["expires_at"]) + 120:
+            return jsonify({"success": False, "error": "Push event has expired."}), 410
+        db.execute(
+            "INSERT OR IGNORE INTO voip_push_client_receipts(event_id,alert_seq,source,stage,created_at) VALUES(?,?,?,?,?)",
+            (event_id, alert_seq, source, stage, now),
+        )
+        db.commit()
+        return jsonify({"success": True, "recorded": True})
 
     @app.route("/service-worker.js", methods=["GET"])
     def voip_service_worker():
@@ -2112,8 +2767,8 @@ def _mount_routes(app) -> None:
             db.commit()
         except (sqlite3.Error, PaymentIntentError) as exc:
             db.rollback()
-            print(f"[VOIP] payment intent creation refused: {exc}")
-            return jsonify({"success": False, "error": "Could not safely create payment intent"}), 503
+            payload, status = payment_intent_failure_response("voip_checkout", exc)
+            return jsonify(payload), status
         return jsonify({"success": True, "intent_id": intent_id, "amount_nch": package["price_nch"],
                         "pay_address": created_intent["pay_address"], "expires_at": expires.isoformat(),
                         "package": package})
@@ -2130,7 +2785,7 @@ def _mount_routes(app) -> None:
         if not _deps["_is_plausible_txid"](tx_hash):
             return jsonify({"success": False, "error": "Invalid transaction hash"}), 400
         intent = db.execute("""SELECT v.*,p.status AS core_status,p.expires_at AS core_expires,
-            p.created_at AS suite_created_at
+            p.created_at AS suite_created_at, p.chain_genesis_hash AS suite_chain_genesis_hash
             FROM voip_payment_intents v JOIN payment_intents p ON p.intent_id=v.intent_id
             WHERE v.intent_id=? AND v.wallet_id=? AND p.product='voip'""", (intent_id,wallet_id)).fetchone()
         if not intent:
@@ -2145,7 +2800,8 @@ def _mount_routes(app) -> None:
             chain = _deps["verify_nch_payment_on_chain"](
                 tx_hash, expected_address=intent["pay_address"],
                 min_hours=int(intent["amount_nch"]), exact_amount=True,
-                not_before=intent["suite_created_at"])
+                not_before=intent["suite_created_at"],
+                expected_chain_genesis_hash=intent["suite_chain_genesis_hash"])
         except _deps["ExplorerUnavailable"] as exc:
             return jsonify(_deps["_explorer_unavailable_payload"](exc)), 503
         except _deps["PaymentVerificationError"] as exc:
@@ -2260,7 +2916,7 @@ def _mount_routes(app) -> None:
             push_event_id = secrets.token_urlsafe(24)
             push_now = time.time()
             db.execute("INSERT INTO voip_push_outbox(event_id,call_id,recipient_id,payload_json,expires_at,state,attempts,next_attempt_at,created_at) VALUES(?,?,?,?,?,'pending',0,?,?)",
-                       (push_event_id,call_id,callee,_json({"type":"incoming_call","event_id":push_event_id}),push_now+min(30,_RING_TIMEOUT_SEC),push_now,push_now))
+                       (push_event_id,call_id,callee,_json({"type":"incoming_call","event_id":push_event_id}),push_now+min(45,_RING_TIMEOUT_SEC),push_now,push_now))
             db.commit()
         except sqlite3.IntegrityError as exc:
             db.rollback()
@@ -2277,8 +2933,16 @@ def _mount_routes(app) -> None:
         data = _body(); db = _db(); wallet_id = _auth(db, data)
         if not wallet_id:
             return jsonify({"success": False, "error": "Authentication failed"}), 401
-        rows = db.execute("""SELECT c.call_id,c.caller_id,c.state,c.created_at,c.ringing_until,i.public_jwk,i.fingerprint
+        rows = db.execute("""SELECT c.call_id,c.caller_id,c.state,c.created_at,c.ringing_until,
+                   i.public_jwk,i.fingerprint,po.event_id AS push_event_id,
+                   CAST(po.expires_at AS INTEGER) AS push_expires_at,
+                   (SELECT MAX(r.created_at) FROM voip_push_client_receipts r
+                    WHERE r.event_id=po.event_id AND (
+                      (r.source='push' AND r.stage='notification_posted') OR
+                      (r.source='page_handoff' AND r.stage='handoff_notification_posted')
+                    )) AS push_alert_posted_at
             FROM voip_calls c JOIN voip_identities i ON i.wallet_id=c.caller_id
+            LEFT JOIN voip_push_outbox po ON po.call_id=c.call_id AND po.recipient_id=c.callee_id
             WHERE c.callee_id=? AND c.state='ringing' AND c.ringing_until>?
             ORDER BY c.created_at DESC LIMIT 10""", (wallet_id, _iso())).fetchall()
         return jsonify({"success": True, "calls": [dict(r) for r in rows]})
@@ -2348,11 +3012,20 @@ def _mount_routes(app) -> None:
             db.rollback()
             return jsonify({"success": False, "error": "Call not found"}), 404
         path = request.path.rsplit("/", 1)[-1]
-        if path in ("cancel", "end") and not _require_call_device(
+        # A caller's signed identity is sufficient authority to cancel its own
+        # pending invitation from a replacement tab/device. Unlike media
+        # signaling, cancellation is an account-level safety action; requiring
+        # the original tab binding can strand a call after a tab crash/reload.
+        # Connected-call termination remains bound to the active device/tab.
+        if path == "end" and not _require_call_device(
             call, wallet_id, _device_for_request(data), _tab_for_request(data)
         ):
             db.rollback()
             return jsonify({"success": False, "error": "This call is controlled by another device or tab for this identity."}), 409
+        if (path == "cancel" and call["caller_id"] == wallet_id
+                and call["state"] in ("cancelled", "rejected", "missed", "failed", "ended")):
+            db.rollback()
+            return jsonify({"success": True, "state": call["state"], "deduplicated": True})
         if path == "reject" and call["callee_id"] == wallet_id and call["state"] == "ringing":
             state, reason = "rejected", "recipient_rejected"
         elif path == "cancel" and call["caller_id"] == wallet_id and call["state"] in ("ringing", "accepted"):

@@ -1,0 +1,404 @@
+{
+  "schemaVersion": 1,
+  "qualification": "M5.3.1.6",
+  "status": "NOT_RUN",
+  "createdAt": "2026-11-30",
+  "privacy": {
+    "containsDeviceIdentifiers": false,
+    "containsWalletIdentifiers": false,
+    "containsPushTokens": false
+  },
+  "artifacts": {
+    "android": {
+      "applicationId": null,
+      "apkSha256": null,
+      "aabSha256": null,
+      "signatureVerified": false
+    },
+    "ios": {
+      "bundleIdentifier": null,
+      "ipaSha256": null,
+      "signatureVerified": false,
+      "apsEnvironment": null
+    }
+  },
+  "devices": [
+    {
+      "role": "android10",
+      "platform": "android",
+      "physical": false,
+      "apiLevel": null,
+      "osVersion": null,
+      "deviceLabel": "Primary Android 10 qualification device"
+    },
+    {
+      "role": "android13plus",
+      "platform": "android",
+      "physical": false,
+      "apiLevel": null,
+      "osVersion": null,
+      "deviceLabel": "Android 13+ notification-permission qualification device or emulator"
+    },
+    {
+      "role": "ios",
+      "platform": "ios",
+      "physical": false,
+      "apiLevel": null,
+      "osVersion": null,
+      "deviceLabel": "Physical iPhone running iOS 15 or later"
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "android10.consent.tempmail",
+      "platform": "android",
+      "description": "Independently verify android10 consent tempmail on the target platform.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "android10.consent.burn",
+      "platform": "android",
+      "description": "Independently verify android10 consent burn on the target platform.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "android10.consent.pay",
+      "platform": "android",
+      "description": "Independently verify android10 consent pay on the target platform.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "android10.consent.ssh",
+      "platform": "android",
+      "description": "Independently verify android10 consent ssh on the target platform.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "android10.consent.storage",
+      "platform": "android",
+      "description": "Independently verify android10 consent storage on the target platform.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "android10.consent.wormhole",
+      "platform": "android",
+      "description": "Independently verify android10 consent wormhole on the target platform.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "android10.install_pairing_restart",
+      "platform": "android",
+      "description": "Install, launch, pair, restart and restore native state without duplicate registration.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "android10.permission_model",
+      "platform": "android",
+      "description": "Android 10 permission behavior and notification channel settings are correct.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "android10.foreground_delivery",
+      "platform": "android",
+      "description": "A data-only FCM event is validated and presented while the app is foregrounded.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "android10.background_delivery",
+      "platform": "android",
+      "description": "A data-only FCM event is validated and presented while the app is backgrounded.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "android10.process_recovery",
+      "platform": "android",
+      "description": "Process death and device restart preserve registration and safely recover pending acknowledgement work.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "android10.token_rotation",
+      "platform": "android",
+      "description": "FCM token rotation refreshes Voice and Suite registrations without changing consent.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "android10.offline_recovery",
+      "platform": "android",
+      "description": "Temporary network loss retries acknowledgements without duplication or event resurrection.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "android10.withdrawal_race",
+      "platform": "android",
+      "description": "Consent withdrawal concurrent with dispatch remains authoritative; late worker cannot resurrect event.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "android10.unpair_revocation",
+      "platform": "android",
+      "description": "Device unpair revokes Suite registration and suppresses queued events.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "android10.receipt_semantics",
+      "platform": "android",
+      "description": "received and opened are independently signed and never synthesize OS presentation or human attention.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "android10.replay_and_expiry",
+      "platform": "android",
+      "description": "Replay, expired event, invalid service and forged destination are rejected.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "android13.notification_permission_grant",
+      "platform": "android",
+      "description": "Android 13+: POST_NOTIFICATIONS grant enables local display only after service consent.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "android13.notification_permission_denial",
+      "platform": "android",
+      "description": "Android 13+: denied POST_NOTIFICATIONS prevents presentation and remains distinguishable from service consent.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "ios15.consent.tempmail",
+      "platform": "ios",
+      "description": "Independently verify ios15 consent tempmail on the target platform.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "ios15.consent.burn",
+      "platform": "ios",
+      "description": "Independently verify ios15 consent burn on the target platform.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "ios15.consent.pay",
+      "platform": "ios",
+      "description": "Independently verify ios15 consent pay on the target platform.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "ios15.consent.ssh",
+      "platform": "ios",
+      "description": "Independently verify ios15 consent ssh on the target platform.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "ios15.consent.storage",
+      "platform": "ios",
+      "description": "Independently verify ios15 consent storage on the target platform.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "ios15.consent.wormhole",
+      "platform": "ios",
+      "description": "Independently verify ios15 consent wormhole on the target platform.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "ios15.install_pairing_restart",
+      "platform": "ios",
+      "description": "Install, launch, pair, restart and restore native state without duplicate registration.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "ios15.apns_registration",
+      "platform": "ios",
+      "description": "Ordinary APNs token registration is independent of PushKit token registration.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "ios15.foreground_alert",
+      "platform": "ios",
+      "description": "Foreground ordinary APNs alert follows consent and local presentation policy.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "ios15.background_alert",
+      "platform": "ios",
+      "description": "Background ordinary APNs alert behavior is observed without claiming an app callback that did not run.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "ios15.token_rotation",
+      "platform": "ios",
+      "description": "APNs token invalidation and replacement are reconciled without changing consent.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "ios15.offline_recovery",
+      "platform": "ios",
+      "description": "Temporary network loss retries app callbacks safely and preserves queue bounds.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "ios15.withdrawal_race",
+      "platform": "ios",
+      "description": "Consent withdrawal and queued APNs alert behavior are recorded, including limits on already-submitted alerts.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "ios15.unpair_revocation",
+      "platform": "ios",
+      "description": "Device unpair revokes ordinary APNs Suite registration; PushKit call lifecycle remains independent.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "ios15.receipt_semantics",
+      "platform": "ios",
+      "description": "received/opened acknowledgements reflect callbacks only, not OS presentation or human attention.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "ios15.pushkit_voice_isolation",
+      "platform": "ios",
+      "description": "PushKit delivers only genuine NESS Voice calls and ordinary Suite alerts use APNs alert transport.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "crossplatform.service_isolation",
+      "platform": "shared",
+      "description": "No service receives another service notification or opens an untrusted external URL.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "crossplatform.financial_regression",
+      "platform": "shared",
+      "description": "NCH, xPub, payment intents and payment security regressions are absent.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "crossplatform.webrtc_lock",
+      "platform": "shared",
+      "description": "Production media remains WebView-owned and nativeWebRTCMedia remains disabled.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    },
+    {
+      "id": "crossplatform.git_secret_hygiene",
+      "platform": "shared",
+      "description": "Actual release repository index and artifact secret audit are clean; tracked historical secrets are rotated.",
+      "required": true,
+      "status": "NOT_RUN",
+      "evidenceRef": null,
+      "evidenceSha256": null
+    }
+  ]
+}

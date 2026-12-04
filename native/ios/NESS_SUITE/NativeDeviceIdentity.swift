@@ -325,6 +325,34 @@ final class NativeDeviceIdentity {
                 "device_signature": try key.sign(Data(message.utf8)).base64URLEncodedString()]
     }
 
+    /// Signs a device-app callback only. It cannot attest that iOS displayed an alert.
+    static func signSuitePushAcknowledgement(walletID: String, deviceID: String, eventID: String,
+                                             provider: String, ackType: String, nonce: String,
+                                             timestamp: Int64) throws -> [String: Any] {
+        guard walletID.range(of: "^nv_[A-Za-z0-9_-]{27}$", options: .regularExpression) != nil,
+              deviceID.range(of: "^nd_[A-Za-z0-9_-]{27}$", options: .regularExpression) != nil,
+              eventID.range(of: "^[A-Za-z0-9_-]{16,96}$", options: .regularExpression) != nil,
+              provider == "apns", ["received", "opened"].contains(ackType),
+              let nonceData = Data(base64URL: nonce), nonceData.count == 24 else {
+            throw NSError(domain: "NESSNativeIdentity", code: 36)
+        }
+        let now = Int64(Date().timeIntervalSince1970)
+        guard timestamp >= now - 120 && timestamp <= now + 120,
+              prefsWalletID == walletID,
+              let current = try existingIdentity(), current.deviceID == deviceID,
+              let key = try loadExistingKey() else {
+            throw NSError(domain: "NESSNativeIdentity", code: 37)
+        }
+        let message = "NESS-SUITE-NATIVE-PUSH-ACK-v1\n\(walletID)\n\(deviceID)\n" +
+            "\(eventID)\n\(provider)\n\(ackType)\n\(nonce)\n\(timestamp)"
+        return ["success": true, "device_id": deviceID,
+                "device_signature": try key.sign(Data(message.utf8)).base64URLEncodedString()]
+    }
+
+    private static var prefsWalletID: String {
+        UserDefaults.standard.string(forKey: "ness_native_paired_wallet_id") ?? ""
+    }
+
     private static func loadExistingKey() throws -> KeyMaterial? {
         lock.lock()
         defer { lock.unlock() }

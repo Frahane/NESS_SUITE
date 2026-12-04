@@ -33,9 +33,13 @@ class RedTeamMergeSecurityHeaderContracts(unittest.TestCase):
         self.assertIn('Enable includeSubDomains only after confirming every subdomain is HTTPS-only.', ENV)
 
     def test_public_metadata_never_uses_an_arbitrary_remote_host_as_its_origin(self):
-        self.assertIn('if _PBU:', APP)
-        self.assertIn('if has_request_context() and _is_loopback_host(_req.host):', APP)
-        self.assertIn('return ""', APP[APP.index('def public_base_url()'):APP.index('def build_og_meta(')])
+        self.assertIn('configured = _validated_public_origin(_PBU) if _PBU else ""', APP)
+        origin_fn = APP[APP.index('def _validated_public_origin'):APP.index('def public_base_url(')]
+        public_fn = APP[APP.index('def public_base_url()'):APP.index('def build_og_meta(')]
+        self.assertIn('parsed.scheme.lower() == "http" and not loopback', origin_fn)
+        self.assertIn('peer not in _TRUSTED or not _request_is_https()', public_fn)
+        self.assertIn('X-Forwarded-Host', public_fn)
+        self.assertIn('PUBLIC_BASE_URL=', ENV)
 
 
 if __name__ == "__main__":

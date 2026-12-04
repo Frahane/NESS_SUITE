@@ -63,10 +63,11 @@ In xPub mode, `payment_intents.py` derives `/0/index` from the configured depth-
 ### 2.2 Explorer list
 
 ```bash
-NESS_EXPLORER_URLS=https://ness-explorer.magnetosphere.net,https://explorer.privateness.network
+NESS_EXPLORER_URLS=https://ness-explorer.magnetosphere.net
+NCH_NODE_URL=
 ```
 
-Transaction lookup may walk the list in order and use the first base returning **HTTP 200 + valid JSON**. Once a TXID is obtained, the verification sequence is pinned to that exact base for `/api/health` and `/api/block`. It must never combine a transaction from one node with a block or head from another node. If the selected node cannot provide the required block/head JSON, verification fails closed; it does not manufacture a cross-mirror proof. **There is no simulated success.**
+`NCH_NODE_URL` is an optional preferred PrivateNess Fiber API origin (remote or local; it does not mean a local daemon must be installed). When it is configured, runtime lookup tries its direct `/api/v1/*` contract first and falls back to `NESS_EXPLORER_URLS` if that source is unavailable or does not expose the expected direct API. When it is blank, public Explorers are the normal source. `NESS_EXPLORER_URLS` may contain multiple HTTPS JSON API origins in priority order. Each source must return the required Skycoin/Fiber JSON transaction, block and head contract. No static coin name, ticker or genesis match is required. Once a transaction is found, the verification sequence is pinned to that exact base for the transaction, canonical inclusion block and chain-head proof; it never combines a transaction from one server with a block or head from another. If the selected source cannot provide the required proof, settlement fails closed. **There is no simulated success.**
 
 ---
 
@@ -81,9 +82,10 @@ The previous project audit recorded this live probe on 2026-10-31. It was **not 
 
 Implications:
 
-- Failover is **implemented in code**, but the second URL **does not currently expose** the same `/api/*` JSON surface.
-- If magnetosphere is down, payment verification will correctly return **503 / explorer is down**, not a fake confirmation.
-- Operators should treat `explorer.privateness.network` as a **placeholder** until a second host serves Skycoin-compatible explorer JSON (or remove it from `NESS_EXPLORER_URLS` to avoid wasted timeouts).
+- Failover across configured API origins is implemented, but the second URL **does not currently expose** the same `/api/*` JSON surface.
+- If all compatible PrivateNess APIs are down, payment verification returns **503 / explorer is down**, not a fake confirmation.
+- Do not put `explorer.privateness.network` in `NESS_EXPLORER_URLS` unless a live probe confirms that its API paths return the required Skycoin-compatible JSON. Its HTML web frontend is not an API failover endpoint.
+- `python scripts/inspect_nch_chain.py` remains an optional operator metadata-inspection utility. Its coin labels and genesis output are not prerequisites for payment checkout or settlement. This does not require `NCH_NODE_URL` or a local daemon.
 
 Primary health payload shape (relevant fields):
 
@@ -108,17 +110,17 @@ Accept: application/json
 
 The Skycoin/Fiber explorer schema separates `status.height` (reported confirmation depth) from `status.block_seq` (the inclusion block sequence). The verifier independently computes `head.seq - block_seq + 1` from the same node. Because a new block can be appended between API requests, the computed depth may be greater than `status.height`; a reported depth greater than the independently computed depth is rejected. The inclusion block is fetched twice and its hash/timestamp must remain identical. The chain head may advance, but it cannot move backwards or change hash without advancing sequence.
 
-The TXID must be exactly 64 hexadecimal characters (32 bytes). The returned TXID must match; confirmation flags must be explicit and consistent; the TXID must actually appear in the verbose block body; and output addresses/hours must parse strictly. Missing flags, unknown status, malformed outputs, non-integral hours, or malformed block/head metadata fail closed.
+The TXID must be exactly 64 hexadecimal characters (32 bytes). The returned TXID must match; confirmation flags must be explicit and consistent; the TXID must actually appear in the verbose block body; and output addresses plus the selected asset amount must parse strictly. Missing flags, unknown status, malformed outputs, fractional coin-hours, invalid base-coin precision, or malformed block/head metadata fail closed. Chain identity is source-bound: no static genesis/name/ticker comparison is performed.
 
-Implemented in `verify_nch_payment_on_chain()`:
+Implemented in `verify_fiber_asset_payment_on_chain()`; `verify_nch_payment_on_chain()` remains the legacy NCH wrapper:
 
 1. **Txid format** — normalized lowercase hex; reject implausible lengths early.
 2. **Fetch** — `fetch_transaction(txid)` via `_explorer_get`.
 3. **Confirmed** — `confirmed=true`, `unconfirmed=false`, `unknown=false`; all three flags must be explicit.
 4. **Canonical inclusion and confirmations (mandatory)** — TXID must appear in the canonical verbose block at `status.block_seq`. The same explorer is queried for chain head and the block is fetched a second time to detect a block replacement during verification. The calculated depth is `head.seq - block_seq + 1`. Default minimum is 6; zero-confirmation settlement is forbidden.
 5. **Intent binding and freshness (mandatory)** — the inclusion block must expose a valid timestamp. That timestamp must be within `PAYMENT_TX_MAX_AGE_SEC` (30 minutes in the supplied example/deployment configuration) and must not precede the server-created payment intent; invoices use their own server-created invoice timestamp. A previously mined transaction cannot be attached to a newly created intent.
-6. **Outputs** — parse outputs; sum **`hours`** (coin hours / NCH) where `dst` equals the server-selected payment address.
-7. **Amount** — ordinary product flows require `matched_hours >= server_required_nch`; the Voice purchase path requires exact amount.
+6. **Outputs** — parse the intent's explicitly selected Fiber asset field: `hours` for coin-hours or `coins` for base coin, where `dst` equals the server-selected payment address.
+7. **Amount** — compare integer atomic units only. Coin-hours are whole integer hours; base coins use six decimal places. The current product catalogue and intents remain NCH/coin-hours-only until an asset code and fixed-point price are persisted on each intent.
 8. **Anti-replay and atomic entitlement** — bind each TXID permanently in `used_transactions` to one allowed product and a mandatory payment-intent ID. Claims require a valid block hash, positive inclusion sequence, positive confirmation depth and positive NCH amount. The TXID claim and the entitlement write are committed together in SQLite. A narrow `provisioning_failed` → `provisioning` compare-and-set exists for Storage recovery; a second concurrent retry cannot claim it.
 9. **Intent lifetime** — every paid product's server-side intent must have valid creation/expiry timestamps and must still be unexpired at verification time. Missing, malformed, inverted or expired timestamps are rejected; parsing errors no longer silently bypass expiry checks.
 10. **Durability** — SQLite connections use WAL with `synchronous=FULL` so a committed payment claim and entitlement are not traded for the lower write latency of `NORMAL` durability.

@@ -238,3 +238,97 @@ iOS displayed a notification or that a user saw it. Device receipt/presentation
 receipts remain a separate future milestone. The source must still pass Xcode
 build, Apple entitlement/profile checks, APNs sandbox and production sends, and
 physical-device lifecycle qualification before a production release claim. Restart the server process after changing APNs or Native Suite token-storage environment variables; the dispatcher worker is started during application registration and must be active for queued events to drain.
+
+## Native release qualification (M5.3.1.6)
+
+Release builds are routed through the fail-closed qualifier; do not invoke Gradle or
+`xcodebuild` directly for a production release:
+
+```bash
+npm run qualify:release
+npm run build:android:release
+npm run build:ios:release
+```
+
+`qualify:release` is inspection-only. A production build requires the platform's
+actual toolchain, production application identifier, approved canonical HTTPS
+origin, provider configuration and protected signing inputs. Android release
+signing also requires `NESS_ANDROID_SIGNING_CERT_SHA256`, pinned to the approved
+certificate digest; the generated APK and AAB must both match that pin. The
+qualifier never prints credentials or device identifiers. A build is not
+runtime-qualified merely because an APK/AAB/IPA was signed. The build gate also
+requires a clean Git worktree and a healthy current-index secret audit; archive
+extracts without `.git` metadata are intentionally blocked from release builds.
+
+After both artifacts are built and signatures verified, complete a copy of
+`docs/qualification/M5_3_1_6_DEVICE_RUNTIME_MATRIX_TEMPLATE.json`. Record only
+OS/API versions, artifact hashes, scenario outcomes and relative evidence
+references. Each required PASS scenario must reference a unique `evidence/*.md`
+or `evidence/*.json` file with its SHA-256 digest in `evidenceSha256`; the gate
+verifies the file exists, remains inside the matrix directory, is not a symlink,
+contains no detected credential material, and matches the pinned digest. Never
+place push tokens, wallet IDs, device serials/UDIDs or raw notification payloads
+in the matrix or evidence. Evidence hashes establish integrity, not reviewer
+identity or truthfulness; a human release owner must still review the evidence.
+Validate it with:
+
+```bash
+npm run qualify:device-matrix -- /path/to/completed-device-matrix.json
+node ./scripts/qualify-native-release.mjs --platform all \
+  --matrix /path/to/completed-device-matrix.json \
+  --report build/qualification/M5_3_1_6-runtime.json
+```
+
+The runtime matrix requires a physical Android 10 / API 29 device, an Android 13+
+permission test target, and a physical iPhone running iOS 15 or later. All 39
+required scenarios need passing, reviewable evidence. The gate intentionally
+remains BLOCKED until actual device runs have been recorded. It does not send
+unsolicited FCM/APNs probes, grant consent, or claim OS presentation from a server
+provider-acceptance receipt.
+
+On Xcode 16 hosts, the qualifier searches the current provisioning-profile
+location (`~/Library/Developer/Xcode/UserData/Provisioning Profiles`) first and
+then the legacy `~/Library/MobileDevice/Provisioning Profiles` directory. Keep
+Apple signing identities and provisioning profiles on the trusted macOS build
+host; do not copy them into the source archive or commit them to Git.
+
+
+## Android incoming-call wake-up requirements (mandatory for Doze/background ringing)
+
+The Android shell source contains an FCM receiver, but **an APK built without the matching `android/app/google-services.json` cannot receive FCM messages**. A WebView/PWA install by itself cannot run the native FCM service or the native call foreground service. Do not treat a shell build without Firebase configuration as a background-call-capable release.
+
+For the Android build variant, place the Firebase Console `google-services.json` at `native/android/app/google-services.json`. Its Android client package must exactly match the selected variant (`NESS_APP_ID.debug` for debug; `NESS_APP_ID` for release). Keep the file out of source archives and version control. Run `node scripts/preflight.mjs --require-android-push` before building. For a debug APK that is explicitly required to support FCM wake-up, use `npm run build:android:debug:push`; this command fails closed if the correct Firebase client configuration is absent.
+
+The server that dispatches incoming calls must also be configured with the same Firebase project and a server-side credential:
+
+- `NESS_FCM_PROJECT_ID` — the exact Firebase project ID.
+- `GOOGLE_APPLICATION_CREDENTIALS` — absolute path to a service-account credential readable only by the server account (or an explicitly configured workload identity).
+- `NESS_NATIVE_ANDROID_APP_IDS` — exact production/debug Android package IDs allowed for pairing.
+- `NESS_NATIVE_SUITE_PUSH_STORAGE_KEY` — dedicated 32-byte key for encrypting stored FCM tokens.
+
+The service account needs permission to send FCM messages for that Firebase project. Never place service-account JSON or private credentials in the Android APK or the project archive.
+
+High-priority data-only FCM is used for a genuine incoming call. Android can wake a sleeping device for high-priority messages and permits the corresponding foreground-service start as an exemption; FCM may downgrade abusive or non-user-visible traffic. The receiver immediately posts a call notification and starts a bounded `mediaPlayback` foreground service. A partial wake lock is held only until the incoming call invitation expires (maximum 90 seconds). A validated full-screen call intent turns the display on and shows the call UI over the keyguard. User notification/channel settings, battery policy, OEM autostart controls and Do Not Disturb remain authoritative.
+
+In NESS Voice > Call notifications & device availability, use **Check background call readiness**. If Android battery optimization is enabled, use **Open Android battery settings** and explicitly allow unrestricted background use for NESS SUITE. This opens the OS-managed allowlist; it does not silently grant the exemption. On some OEM builds (including some Infinix/XOS versions), the user may also need to allow Auto-start/background activity in the vendor-specific app settings.
+
+FCM provider acceptance is not recipient delivery. Physical-device Doze testing must verify: server dispatch accepted; FCM callback received; notification posted; ringtone player active; full-screen activity shown; and call status reconciled with the server.
+
+
+## Android locked-screen / Doze incoming-call acceptance
+
+The Android WebView shell is a native APK only when it is built from `native/android`. A Chrome/Chromium “Install app” PWA does not contain `IncomingCallMessagingService`, the native foreground alert service, or the native full-screen call intent. Browser Web Push (`pywebpush` + VAPID) and native Android call wake-up (FCM) are separate transports; installing `pywebpush` does not configure FCM.
+
+For an incoming call to wake an Android device while the app is backgrounded or the screen is off, all of the following must be true:
+
+1. The installed APK was built with `android/app/google-services.json` from the correct Firebase project. Its `package_name` must exactly match the selected Gradle variant: `NESS_APP_ID.debug` for debug, or `NESS_APP_ID` for release. The app build version for this wake path is `0.2.1` / versionCode `2`. Updating Flask/PWA files alone does not update this native receiver; rebuild and update the APK with the same package ID and signing key.
+2. The native installation is paired in NESS Voice and its FCM token state is `registered`.
+3. The server has `NESS_FCM_PROJECT_ID` set to the same Firebase project, `GOOGLE_APPLICATION_CREDENTIALS` pointing to a protected service-account credential (or a supported workload identity), `NESS_NATIVE_ANDROID_APP_IDS` containing the exact installed app ID, and `NESS_VOIP_NATIVE_PUSH_STORAGE_KEY` containing the dedicated 32-byte base64url token-encryption key. `google-services.json` is a client configuration; it is not a server credential. Never exchange or substitute these two files.
+4. Android notifications are enabled. The `NESS Voice calls` notification channel must remain enabled at high importance with sound and vibration allowed. On Android versions that restrict full-screen intents, allow NESS SUITE to present full-screen call alerts.
+5. Allow unrestricted battery/background use. Some OEM builds (including some Infinix/XOS releases) additionally require Auto-start and background activity to be enabled in vendor-specific app settings. Do Not Disturb, silent/vibrate mode and OEM power controls still apply.
+
+The server sends data-only FCM messages with Android priority `HIGH`. FCM high priority is intended for urgent, user-visible events and can wake a device from Doze; Firebase may downgrade high-priority traffic if it repeatedly fails to produce visible user notifications. The receiver immediately posts a call notification, starts the bounded native alert service when the delivered priority permits it, and uses a one-use expiring full-screen intent. It does not treat provider acceptance as device delivery.
+
+Use **NESS Voice → Device settings → Check background call readiness** after installing the new APK. The diagnostics must show Firebase configured, device paired, push registration registered, notification permission granted, call channel importance high, channel sound/vibration enabled, and full-screen call presentation allowed where supported. A successful readiness check proves configuration only. Real acceptance requires a two-device test with the receiving phone locked and in Doze, then confirmation that the FCM callback was received, the call notification was posted, the ringtone player became active and the call state reconciled.
+
+Official platform references: [Firebase Android message priority](https://firebase.google.com/docs/cloud-messaging/android-message-priority), [Android Doze and App Standby](https://developer.android.com/training/monitoring-device-state/doze-standby), [Android full-screen notification intents](https://developer.android.com/develop/ui/compose/notifications/create-notification#full-screen-intent).

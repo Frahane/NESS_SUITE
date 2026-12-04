@@ -9,6 +9,7 @@ import android.app.Person;
 import android.app.Service;
 import android.app.ServiceInfo;
 import android.content.Context;
+import android.graphics.BitmapFactory;
 import android.content.Intent;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
@@ -20,9 +21,11 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.Manifest;
 import android.content.pm.PackageManager;
+import java.util.UUID;
 
 /** Repeating native incoming-call alert. It never accepts/rejects or bills a call. */
 public final class NativeCallAlertService extends Service {
@@ -41,6 +44,7 @@ public final class NativeCallAlertService extends Service {
     private boolean mediaPrepared;
     private Runnable expiryRunnable;
     private long activeExpiryMs;
+    private PowerManager.WakeLock callWakeLock;
     private final AudioManager.OnAudioFocusChangeListener focusChangeListener = this::onAudioFocusChanged;
 
     static void ensureChannel(Context context) {
@@ -75,6 +79,20 @@ public final class NativeCallAlertService extends Service {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return true;
         NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         return manager != null && manager.canUseFullScreenIntent();
+    }
+
+    static boolean channelSoundEnabled(Context context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true;
+        NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        NotificationChannel channel = manager == null ? null : manager.getNotificationChannel(CHANNEL_ID);
+        return channel != null && channel.getImportance() != NotificationManager.IMPORTANCE_NONE && channel.getSound() != null;
+    }
+
+    static boolean channelVibrationEnabled(Context context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true;
+        NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        NotificationChannel channel = manager == null ? null : manager.getNotificationChannel(CHANNEL_ID);
+        return channel != null && channel.getImportance() != NotificationManager.IMPORTANCE_NONE && channel.shouldVibrate();
     }
 
     static String channelImportance(Context context) {
@@ -152,7 +170,8 @@ public final class NativeCallAlertService extends Service {
         Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
             ? new Notification.Builder(context, CHANNEL_ID) : new Notification.Builder(context);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && silentServiceNotification) builder.setSilent(true);
-        builder.setSmallIcon(R.drawable.ness_suite_mark)
+        builder.setSmallIcon(R.drawable.ness_voice_notification_small)
+            .setLargeIcon(BitmapFactory.decodeResource(context.getResources(), R.drawable.ness_voice_notification_large))
             .setContentTitle("Incoming NESS Voice call")
             .setContentText("Open NESS Voice to verify and answer this private invitation.")
             .setCategory(Notification.CATEGORY_CALL)
@@ -173,8 +192,8 @@ public final class NativeCallAlertService extends Service {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) builder.setColor(0xff176b52);
             builder.setPriority(Notification.PRIORITY_MAX);
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            builder.setFullScreenIntent(fullScreenIntent(context, callId, eventId, expiresMs), canUseFullScreenIntent(context));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && canUseFullScreenIntent(context)) {
+            builder.setFullScreenIntent(fullScreenIntent(context, callId, eventId, expiresMs), true);
         } else if (!silentServiceNotification) {
             // On pre-O Android the fallback notification owns the one-shot
             // channel sound. The foreground-service notification remains
@@ -199,12 +218,32 @@ public final class NativeCallAlertService extends Service {
     }
 
     private static PendingIntent fullScreenIntent(Context context, String callId, String eventId, long expiresMs) {
+        String nonce = UUID.randomUUID().toString().replace("-", "");
+        String record = eventId + "|" + expiresMs + "|" + nonce;
+        context.getSharedPreferences("ness_native_fullscreen_wake_v1", Context.MODE_PRIVATE)
+            .edit().putString("call_" + callId, record).commit();
         Intent intent = new Intent(context, MainActivity.class)
             .putExtra("native_action", "open").putExtra("call_id", callId)
             .putExtra("event_id", eventId).putExtra("expires_at", expiresMs / 1000L)
+            .putExtra("native_wake_nonce", nonce)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         return PendingIntent.getActivity(context, requestCode(callId, 4), intent,
-            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT);
+    }
+
+    static boolean consumeFullScreenWakeIntent(Context context, Intent intent) {
+        if (intent == null) return false;
+        String callId = intent.getStringExtra("call_id");
+        String eventId = intent.getStringExtra("event_id");
+        String nonce = intent.getStringExtra("native_wake_nonce");
+        long expiresMs = intent.getLongExtra("expires_at", 0L) * 1000L;
+        if (callId == null || eventId == null || nonce == null || !nonce.matches("^[a-f0-9]{32}$") ||
+            expiresMs <= System.currentTimeMillis() || expiresMs > System.currentTimeMillis() + 90_000L) return false;
+        android.content.SharedPreferences prefs = context.getSharedPreferences("ness_native_fullscreen_wake_v1", Context.MODE_PRIVATE);
+        String expected = eventId + "|" + expiresMs + "|" + nonce;
+        String stored = prefs.getString("call_" + callId, null);
+        if (!expected.equals(stored)) return false;
+        return prefs.edit().remove("call_" + callId).commit();
     }
 
     private static int requestCode(String callId, int action) { return 31 * callId.hashCode() + action; }
@@ -243,6 +282,10 @@ public final class NativeCallAlertService extends Service {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
             } else startForeground(NOTIFICATION_ID, notification);
+            // FCM's high-priority delivery wakes the process briefly. Hold a
+            // bounded partial wake lock only for this short incoming-call alert
+            // window so audio preparation and notification actions can finish.
+            acquireCallWakeLock(expiresMs);
         } catch (RuntimeException denied) {
             activeCallId = null;
             stopSelf(startId);
@@ -390,6 +433,28 @@ public final class NativeCallAlertService extends Service {
         return false;
     }
 
+    private void acquireCallWakeLock(long expiresMs) {
+        releaseCallWakeLock();
+        PowerManager power = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        if (power == null) return;
+        long timeout = Math.max(1000L, Math.min(90_000L, expiresMs - System.currentTimeMillis()));
+        try {
+            callWakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,
+                getPackageName() + ":IncomingCallAlert");
+            callWakeLock.setReferenceCounted(false);
+            callWakeLock.acquire(timeout);
+        } catch (RuntimeException denied) {
+            releaseCallWakeLock();
+        }
+    }
+
+    private void releaseCallWakeLock() {
+        if (callWakeLock == null) return;
+        try { if (callWakeLock.isHeld()) callWakeLock.release(); }
+        catch (RuntimeException ignored) { }
+        callWakeLock = null;
+    }
+
     private void stopPlayer() {
         playerActive = false;
         mediaPrepared = false;
@@ -416,6 +481,7 @@ public final class NativeCallAlertService extends Service {
         if (expiryRunnable != null) HANDLER.removeCallbacks(expiryRunnable);
         expiryRunnable = null;
         stopPlayer();
+        releaseCallWakeLock();
         activeCallId = null;
         activeExpiryMs = 0L;
         NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
@@ -427,6 +493,7 @@ public final class NativeCallAlertService extends Service {
     @Override public void onDestroy() {
         if (expiryRunnable != null) HANDLER.removeCallbacks(expiryRunnable);
         stopPlayer();
+        releaseCallWakeLock();
         activeCallId = null;
         super.onDestroy();
     }

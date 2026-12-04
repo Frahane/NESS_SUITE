@@ -44,6 +44,7 @@
   const DISCLOSURE_PREFS_KEY = "ness_voice_disclosures_v1";
   const POLL_INCOMING_MS = 2600;
   const CALL_RING_PREF_KEY = "ness_voice_ringtone_enabled_v1";
+  const CALL_RING_STYLE_KEY = "ness_voice_ringtone_style_v1";
   const CALL_RING_HEARTBEAT_MS = 2200;
   const PRESENCE_HEARTBEAT_MS = 25000;
   const PRESENCE_LOOKUP_MS = 30000;
@@ -104,6 +105,8 @@
   let contacts = {};
   let blockedIds = new Set();
   let currentCall = null;
+  const callCancelInFlight = new Set();
+  let statusPollInFlightCallId = null;
   let pendingIncomingCall = null;
   const incomingAlertAckedCalls = new Set();
   const incomingAlertAckInFlight = new Set();
@@ -176,10 +179,13 @@
   let pwaInstallationConfirmed = false;
   let voicePushPublicKey = null;
   let voicePushSetupReady = false;
+  let voicePushEndpointRegistered = false;
   let callRingtoneEnabled = false;
+  let callRingtoneStyle = "classic";
   let callRingtoneContext = null;
-  let callRingtoneBuffer = null;
+  const callRingtoneBuffers = Object.create(null);
   let activeIncomingRing = null;
+  let activeOutgoingRingback = null;
   let callRingHeartbeatTimer = null;
   let callRingSignalChain = Promise.resolve();
   let callRingAudioControlsBound = false;
@@ -857,108 +863,48 @@
     return url.href;
   }
 
-  function loadIdentityQrLogo() {
-    return new Promise(resolve => {
-      const image = new Image();
-      image.onload = () => resolve(image);
-      image.onerror = () => resolve(null);
-      image.src = "/static/brand/ness-mark.png?v=2";
-    });
-  }
-
-  function visibleIdentityLogoBounds(logo) {
-    const width = Number(logo.naturalWidth || logo.width);
-    const height = Number(logo.naturalHeight || logo.height);
-    if (!width || !height) throw new Error("The NESS logo has invalid image dimensions. The QR was not published.");
-
-    // Remove only transparent padding around the brand mark. This makes the
-    // logo use its plaque cleanly while preserving the original pixel geometry.
-    const probe = document.createElement("canvas");
-    probe.width = width;
-    probe.height = height;
-    const probeContext = probe.getContext("2d", { willReadFrequently: true });
-    if (!probeContext) throw new Error("The NESS logo could not be inspected safely.");
-    probeContext.drawImage(logo, 0, 0, width, height);
-    const rgba = probeContext.getImageData(0, 0, width, height).data;
-    let left = width, top = height, right = -1, bottom = -1;
-    for (let y = 0; y < height; y += 1) {
-      for (let x = 0; x < width; x += 1) {
-        if (rgba[(y * width + x) * 4 + 3] < 24) continue;
-        if (x < left) left = x;
-        if (x > right) right = x;
-        if (y < top) top = y;
-        if (y > bottom) bottom = y;
-      }
-    }
-    if (right < left || bottom < top) throw new Error("The NESS logo is visually empty. The branded QR was not published.");
-    const insetX = Math.max(1, Math.round(width * 0.012));
-    const insetY = Math.max(1, Math.round(height * 0.012));
-    left = Math.max(0, left - insetX);
-    top = Math.max(0, top - insetY);
-    right = Math.min(width - 1, right + insetX);
-    bottom = Math.min(height - 1, bottom + insetY);
-    return { sx: left, sy: top, sw: right - left + 1, sh: bottom - top + 1 };
-  }
-
-  async function renderIdentityQr(inviteUrl) {
+  async function renderIdentityQr(identityCode) {
     identityQrReady = false;
     const canvas = $("identity-qr-code");
     if (!canvas || !window.QRCode || typeof window.QRCode.toCanvas !== "function") {
-      throw new Error("The local QR generator is unavailable. Copy the invitation link instead.");
+      throw new Error("The local QR generator is unavailable. Copy the public identity code instead.");
     }
-    await window.QRCode.toCanvas(canvas, inviteUrl, {
-      errorCorrectionLevel: "H",
-      margin: 4,
-      width: 360,
+    const code = String(identityCode || "").trim();
+    if (!code.startsWith("NESSVOICE1:") || code.length > 24000) {
+      throw new Error("The public identity code is incomplete. Generate it again before sharing.");
+    }
+    // Encode the portable identity itself. Use Q correction and a deliberately
+    // small, white-backed brand mark; the previous oversized plaque obscured
+    // too many data modules. The mark is decorative only and never carries data.
+    await window.QRCode.toCanvas(canvas, code, {
+      errorCorrectionLevel: "Q",
+      margin: 6,
+      width: 480,
       color: { dark: "#10232b", light: "#ffffff" }
     });
-    const logo = await loadIdentityQrLogo();
-    if (!logo) throw new Error("The NESS logo could not be loaded. The branded QR was not published; copy the invitation link instead.");
-    const context = canvas.getContext("2d");
-    if (!context) throw new Error("Canvas rendering is unavailable. Copy the invitation link instead.");
-
-    const bounds = visibleIdentityLogoBounds(logo);
-    const logoMaxSize = Math.round(Math.min(canvas.width, canvas.height) * 0.145);
-    const scale = logoMaxSize / Math.max(bounds.sw, bounds.sh);
-    const logoWidth = Math.max(1, Math.round(bounds.sw * scale));
-    const logoHeight = Math.max(1, Math.round(bounds.sh * scale));
-    const paddingX = Math.max(9, Math.round(logoMaxSize * 0.20));
-    const paddingY = Math.max(9, Math.round(logoMaxSize * 0.20));
-    const boxWidth = logoWidth + paddingX * 2;
-    const boxHeight = logoHeight + paddingY * 2;
-    const x = Math.round((canvas.width - boxWidth) / 2);
-    const y = Math.round((canvas.height - boxHeight) / 2);
-    const radius = Math.min(13, Math.round(Math.min(boxWidth, boxHeight) * 0.19));
-
-    context.save();
-    context.shadowColor = "rgba(8, 25, 35, 0.18)";
-    context.shadowBlur = 10;
-    context.shadowOffsetY = 2;
-    context.fillStyle = "#ffffff";
-    context.beginPath();
-    context.moveTo(x + radius, y);
-    context.lineTo(x + boxWidth - radius, y);
-    context.quadraticCurveTo(x + boxWidth, y, x + boxWidth, y + radius);
-    context.lineTo(x + boxWidth, y + boxHeight - radius);
-    context.quadraticCurveTo(x + boxWidth, y + boxHeight, x + boxWidth - radius, y + boxHeight);
-    context.lineTo(x + radius, y + boxHeight);
-    context.quadraticCurveTo(x, y + boxHeight, x, y + boxHeight - radius);
-    context.lineTo(x, y + radius);
-    context.quadraticCurveTo(x, y, x + radius, y);
-    context.closePath();
-    context.fill();
-    context.shadowColor = "transparent";
-    context.shadowBlur = 0;
-    context.shadowOffsetY = 0;
-    context.strokeStyle = "#dce8ee";
-    context.lineWidth = 1.5;
-    context.stroke();
-    context.drawImage(
-      logo,
-      bounds.sx, bounds.sy, bounds.sw, bounds.sh,
-      x + paddingX, y + paddingY, logoWidth, logoHeight
-    );
-    context.restore();
+    const ctx = canvas.getContext("2d", { alpha: false });
+    if (!ctx) throw new Error("The branded QR canvas is unavailable.");
+    const mark = new Image();
+    mark.decoding = "async";
+    mark.src = "/static/icons/ness-suite-mark-96.png?v=2";
+    await new Promise((resolve, reject) => {
+      mark.onload = resolve;
+      mark.onerror = () => reject(new Error("The NESS brand mark could not be loaded."));
+      if (mark.complete && mark.naturalWidth > 0) resolve();
+    });
+    const plate = 40;
+    const center = canvas.width / 2;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(center, center, plate / 2, 0, Math.PI * 2);
+    ctx.fillStyle = "#ffffff";
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#25a45a";
+    ctx.stroke();
+    const markSize = 26;
+    ctx.drawImage(mark, center - markSize / 2, center - markSize / 2, markSize, markSize);
+    ctx.restore();
     identityQrReady = true;
     return canvas;
   }
@@ -1109,9 +1055,10 @@
     const nativeShell = window.NessNativeShellContext === true;
     if (name === "NotAllowedError" || name === "PermissionDeniedError" || permissionState === "denied") {
       if (nativeShell) {
-        return "Android did not grant camera access. Tap Request camera access to try again. If you previously selected “Don't ask again”, open Android Settings → Apps → NESS SUITE → Permissions → Camera and choose Allow.";
+        return "Your device did not grant camera access. Tap Request camera access to try again. If access was blocked earlier, open the system app-permission settings for NESS SUITE, allow Camera, then retry. Available controls depend on the operating system.";
       }
-      return "Chrome did not grant camera access. The first scan should show a camera permission prompt. If the site was blocked earlier, open Chrome → Site settings → Camera, allow the NESS SUITE address, then retry.";
+      const browser = getDeviceNotificationContext().browser;
+      return browser + " did not grant camera access. The first scan should show a permission prompt. If access was blocked earlier, open this browser’s site permissions for NESS SUITE, allow camera access, then retry.";
     }
     if (name === "NotFoundError" || name === "DevicesNotFoundError") {
       return "No usable camera was found on this device. Choose a saved QR image or enter the public identity code instead.";
@@ -1287,9 +1234,9 @@
     }
     status.textContent = "Generating your public identity QR code locally…";
     try {
-      await renderIdentityQr(buildIdentityInviteUrl());
+      await renderIdentityQr(buildPublicIdentityCode());
       $("download-identity-qr").disabled = !identityQrReady;
-      status.textContent = "Ready. Scan this QR in person, or copy the invitation link and send it yourself.";
+      status.textContent = "Ready. This QR contains your portable public identity code; it is not tied to this domain or tunnel URL.";
       if (!dialog.open) dialog.showModal();
       $("close-identity-share").focus();
     } catch (err) {
@@ -1641,19 +1588,49 @@
     payload.signature = await signObject(identity.privateKey, payload);
     return payload;
   }
-  async function postSigned(url, extra) {
+  async function postSigned(url, extra, options) {
     const target = new URL(url, location.origin);
     if (target.origin !== location.origin) throw new Error("Refusing cross-origin signed request");
     const payload = await signedPayload(extra, target.pathname);
-    const response = await fetch(target.pathname, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), cache: "no-store", credentials: "same-origin" });
-    let body;
-    try { body = await response.json(); } catch (_) { throw new Error("Invalid server response"); }
-    if (!response.ok || !body.success) {
-      const error = new Error(body.error || "Request failed");
-      error.status = response.status;
-      throw error;
+    const timeoutMs = Number(options && options.timeoutMs);
+    const controller = timeoutMs > 0 && typeof AbortController === "function"
+      ? new AbortController() : null;
+    const request = (async () => {
+      const response = await fetch(target.pathname, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        cache: "no-store",
+        credentials: "same-origin",
+        ...(controller ? { signal: controller.signal } : {})
+      });
+      let body;
+      try { body = await response.json(); } catch (_) { throw new Error("Invalid server response"); }
+      if (!response.ok || !body.success) {
+        const error = new Error(body.error || "Request failed");
+        error.status = response.status;
+        error.code = body.error_code || body.code || null;
+        error.retryAfter = body.retry_after || response.headers.get("Retry-After") || null;
+        throw error;
+      }
+      return body;
+    })();
+    if (!(timeoutMs > 0)) return request;
+    let timeoutHandle;
+    const timeout = new Promise((_, reject) => {
+      timeoutHandle = setTimeout(() => {
+        if (controller) controller.abort();
+        const error = new Error("The server did not confirm the request before the timeout.");
+        error.code = "NESS_REQUEST_TIMEOUT";
+        error.status = 0;
+        reject(error);
+      }, timeoutMs);
+    });
+    try {
+      return await Promise.race([request, timeout]);
+    } finally {
+      clearTimeout(timeoutHandle);
     }
-    return body;
   }
 
   function setCallAudioStatus(message, state) {
@@ -1668,12 +1645,13 @@
       if (callRingtoneEnabled) localStorage.setItem(CALL_RING_PREF_KEY, "1");
       else localStorage.removeItem(CALL_RING_PREF_KEY);
     } catch (_) {
-      if (callRingtoneEnabled) setCallAudioStatus("The browser could not save this preference. Keep NESS Voice open and test the ringtone again after each reload.", "warning");
+      if (callRingtoneEnabled) setCallAudioStatus("This installation could not save the in-app ringtone preference. Test the ringtone again after reloading.", "warning");
     }
     refreshCallAudioControls();
   }
   function refreshCallAudioControls() {
-    const enable = $("enable-call-audio"), disable = $("disable-call-audio"), testAlert = $("test-android-alert");
+    const enable = $("enable-call-audio"), disable = $("disable-call-audio"), testAlert = $("test-device-alert");
+    const backgroundTest = $("test-background-call-delivery");
     if (enable) {
       enable.hidden = callRingtoneEnabled;
       enable.disabled = !(window.AudioContext || window.webkitAudioContext);
@@ -1682,42 +1660,134 @@
     if (testAlert) {
       const canNotify = Boolean(voiceServiceWorkerRegistration && "Notification" in window && Notification.permission === "granted");
       testAlert.disabled = !canNotify;
-      testAlert.title = canNotify ? "Post a test notification using Android/browser notification defaults" : "Enable call notifications first";
+      testAlert.title = canNotify ? "Preview the local notification presentation on this device" : "Allow notifications for NESS SUITE first";
+    }
+    if (backgroundTest) {
+      const canTestRemote = Boolean(voicePushSetupReady && voicePushEndpointRegistered &&
+        "Notification" in window && Notification.permission === "granted" && identity);
+      backgroundTest.disabled = !canTestRemote;
+      backgroundTest.title = canTestRemote
+        ? "Send one background alert to this NESS SUITE installation"
+        : "Complete call-notification setup on this installation first";
     }
   }
-  function buildCallRingtoneBuffer(context) {
-    if (callRingtoneBuffer && callRingtoneBuffer.sampleRate === context.sampleRate) return callRingtoneBuffer;
+  function buildCallRingtoneBuffer(context, style) {
+    const selected = ["classic", "bright", "soft"].includes(style) ? style : "classic";
+    const cached = callRingtoneBuffers[selected];
+    if (cached && cached.sampleRate === context.sampleRate) return cached;
     const duration = 3.6;
     const frameCount = Math.max(1, Math.floor(context.sampleRate * duration));
     const buffer = context.createBuffer(1, frameCount, context.sampleRate);
     const samples = buffer.getChannelData(0);
-    const bursts = [[0.04, 0.43], [0.60, 0.99]];
+    const profiles = {
+      classic: { bursts: [[0.04, 0.43], [0.60, 0.99]], frequencies: [440, 480], amplitude: 0.34 },
+      bright: { bursts: [[0.04, 0.20], [0.27, 0.43], [0.62, 0.78], [0.85, 1.01]], frequencies: [660, 880], amplitude: 0.30 },
+      soft: { bursts: [[0.04, 0.32], [0.44, 0.74]], frequencies: [523.25, 659.25], amplitude: 0.30 }
+    };
+    const profile = profiles[selected];
+    for (let i = 0; i < frameCount; i += 1) {
+      const time = i / context.sampleRate;
+      let envelope = 0;
+      for (const burst of profile.bursts) {
+        if (time >= burst[0] && time <= burst[1]) {
+          const attack = Math.min(1, (time - burst[0]) / 0.025);
+          const release = Math.min(1, (burst[1] - time) / 0.055);
+          envelope = Math.max(envelope, Math.max(0, Math.min(attack, release)));
+        }
+      }
+      const tone = (Math.sin(2 * Math.PI * profile.frequencies[0] * time) +
+        Math.sin(2 * Math.PI * profile.frequencies[1] * time)) * 0.5;
+      samples[i] = envelope * profile.amplitude * tone;
+    }
+    callRingtoneBuffers[selected] = buffer;
+    return buffer;
+  }
+
+  function buildOutgoingRingbackBuffer(context, phase) {
+    const mode = phase === "ringing" ? "ringing" : phase === "alerted" ? "alerted" : "calling";
+    const duration = 6;
+    const frameCount = Math.max(1, Math.floor(context.sampleRate * duration));
+    const buffer = context.createBuffer(1, frameCount, context.sampleRate);
+    const samples = buffer.getChannelData(0);
+    const bursts = mode === "ringing"
+      ? [[0.08, 1.55]]
+      : mode === "alerted"
+        ? [[0.06, 0.27], [0.39, 0.60], [3.06, 3.27], [3.39, 3.60]]
+        : [[0.06, 0.34], [0.57, 0.85], [3.06, 3.34], [3.57, 3.85]];
+    const frequencies = mode === "ringing" ? [440, 480] : mode === "alerted" ? [660, 740] : [480, 0];
     for (let i = 0; i < frameCount; i += 1) {
       const time = i / context.sampleRate;
       let envelope = 0;
       for (const burst of bursts) {
-        if (time >= burst[0] && time <= burst[1]) {
-          const attack = Math.min(1, (time - burst[0]) / 0.025);
-          const release = Math.min(1, (burst[1] - time) / 0.045);
+        // Repeat short call/alert pulses every 6 seconds; real ringback uses a
+        // longer cadence so the caller hears the recipient-confirmed state.
+        const local = time % duration;
+        if (local >= burst[0] && local <= burst[1]) {
+          const attack = Math.min(1, (local - burst[0]) / 0.018);
+          const release = Math.min(1, (burst[1] - local) / 0.035);
           envelope = Math.max(envelope, Math.max(0, Math.min(attack, release)));
         }
       }
-      // A restrained dual-tone ring; final loudness remains under OS/media volume.
-      samples[i] = envelope * 0.22 * (Math.sin(2 * Math.PI * 440 * time) + Math.sin(2 * Math.PI * 480 * time)) * 0.5;
+      const first = Math.sin(2 * Math.PI * frequencies[0] * time);
+      const second = frequencies[1] ? Math.sin(2 * Math.PI * frequencies[1] * time) : 0;
+      samples[i] = envelope * (mode === "ringing" ? 0.24 : 0.19) * (first + second) * (frequencies[1] ? 0.5 : 0.75);
     }
-    callRingtoneBuffer = buffer;
     return buffer;
   }
+
+  async function stopOutgoingRingback() {
+    const active = activeOutgoingRingback;
+    if (!active) return false;
+    activeOutgoingRingback = null;
+    try { active.source.stop(); } catch (_) {}
+    try { active.source.disconnect(); active.gain.disconnect(); } catch (_) {}
+    return true;
+  }
+
+  async function setOutgoingRingback(phase, suppliedContext) {
+    if (!currentCall || currentCall.role !== "caller") return false;
+    if (!phase) return stopOutgoingRingback();
+    const normalized = ["calling", "alerted", "ringing"].includes(phase) ? phase : "calling";
+    if (activeOutgoingRingback && activeOutgoingRingback.phase === normalized) return true;
+    await stopOutgoingRingback();
+    let context = suppliedContext || callRingtoneContext;
+    if (!context || context.state !== "running") return false;
+    const source = context.createBufferSource();
+    const gain = context.createGain();
+    source.buffer = buildOutgoingRingbackBuffer(context, normalized);
+    source.loop = true;
+    gain.gain.value = 0.72;
+    source.connect(gain);
+    gain.connect(context.destination);
+    try { source.start(); } catch (_) {
+      try { source.disconnect(); gain.disconnect(); } catch (_) {}
+      return false;
+    }
+    activeOutgoingRingback = { callId: String(currentCall.id), phase: normalized, source, gain };
+    currentCall.ringbackPhase = normalized;
+    return true;
+  }
+
   function getCallRingtoneContext() {
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     if (!AudioContextClass) throw new Error("This browser does not support the Web Audio API required for an in-app ringtone.");
     if (!callRingtoneContext || callRingtoneContext.state === "closed") {
       callRingtoneContext = new AudioContextClass({ latencyHint: "interactive" });
-      callRingtoneBuffer = null;
+      Object.keys(callRingtoneBuffers).forEach(key => delete callRingtoneBuffers[key]);
       callRingtoneContext.addEventListener("statechange", () => {
-        if (activeIncomingRing && callRingtoneContext && callRingtoneContext.state !== "running") {
-          stopIncomingRingtone(activeIncomingRing.callId, { notifyServer: true, reason: "audio_context_suspended" });
-          setCallAudioStatus("The browser suspended audio. Ringtone confirmation was withdrawn; tap the page or test the ringtone to re-enable it.", "warning");
+        if (!callRingtoneContext || callRingtoneContext.state === "running") return;
+        if (activeIncomingRing) {
+          const interruptedCallId = activeIncomingRing.callId;
+          stopIncomingRingtone(interruptedCallId, { notifyServer: true, reason: "audio_context_suspended" });
+          const pending = pendingIncomingCall;
+          if (pending && pending.callId === interruptedCallId) {
+            handoffPendingCallToSystemNotification(pending).catch(() => {});
+          }
+          setCallAudioStatus("The system suspended in-app audio. NESS Voice requested a background alert fallback; return to the app and interact with it to restore the in-app ringtone.", "warning");
+        }
+        if (activeOutgoingRingback) {
+          stopOutgoingRingback();
+          setCallAudioStatus("Call audio was paused by the host environment. Return to NESS Voice and interact with it to resume the caller tone.", "warning");
         }
       });
     }
@@ -1732,9 +1802,9 @@
   async function playCallRingtonePreview(context) {
     const source = context.createBufferSource();
     const gain = context.createGain();
-    source.buffer = buildCallRingtoneBuffer(context);
+    source.buffer = buildCallRingtoneBuffer(context, callRingtoneStyle);
     source.loop = false;
-    gain.gain.value = 0.72;
+    gain.gain.value = 0.88;
     source.connect(gain);
     gain.connect(context.destination);
     const startAt = context.currentTime;
@@ -1798,9 +1868,9 @@
       const context = await resumeCallRingtoneContext();
       await playCallRingtonePreview(context);
       persistCallRingtonePreference(true);
-      setCallAudioStatus("Ringtone test played. In-page audible alerts are enabled for this browser profile. Android volume and silent-mode rules still apply.", "success");
+      setCallAudioStatus("Ringtone test played. In-app audible alerts are enabled for this installation. Device volume and silent-mode rules still apply.", "success");
       if (pendingIncomingCall && !document.hidden) await startIncomingRingtone(pendingIncomingCall.callId);
-      toast("NESS Voice ringtone enabled on this device.", "success");
+      toast("NESS Voice ringtone enabled on this installation.", "success");
     } catch (err) {
       setCallAudioStatus(err.message || "Could not start browser audio.", "error");
       toast(err.message || "Could not enable ringtone.", "error");
@@ -1809,69 +1879,222 @@
       refreshCallAudioControls();
     }
   }
-  async function testAndroidNotificationAlert() {
-    const button = $("test-android-alert");
-    if (!voiceServiceWorkerRegistration || !("Notification" in window) || Notification.permission !== "granted") {
-      setCallAudioStatus("Allow browser notifications before testing the Android notification alert.", "warning");
+  async function testDeviceNotificationAlert() {
+    const button = $("test-device-alert");
+    if (!("Notification" in window) || Notification.permission !== "granted") {
+      setCallAudioStatus("Allow notifications for the NESS SUITE installation in device settings before previewing its alert profile.", "warning");
       return;
     }
     if (button) button.disabled = true;
     try {
-      await voiceServiceWorkerRegistration.showNotification("NESS Voice alert test", {
-        body: "Check whether Android displayed this alert and played its configured sound or vibration.",
-        icon: "/static/icons/ness-voice-192.png",
-        badge: "/static/icons/ness-voice-badge.png",
-        tag: "ness-voice-alert-test",
-        renotify: true,
+      const registration = voiceServiceWorkerRegistration || await navigator.serviceWorker.ready;
+      if (!registration || typeof registration.showNotification !== "function") {
+        throw new Error("This installation’s notification service is not ready. Reload NESS SUITE and try again.");
+      }
+      if (typeof registration.update === "function") await registration.update().catch(() => {});
+      const existing = typeof registration.getNotifications === "function"
+        ? await registration.getNotifications({ tag: "ness-voice-device-alert-preview" }).catch(() => [])
+        : [];
+      for (const notification of existing) notification.close();
+      const fullOptions = {
+        body: "Check the sound, vibration and lock-screen presentation selected for NESS SUITE.",
+        icon: "/static/icons/ness-suite-network-mark-128.png",
+        badge: "/static/icons/ness-suite-badge.png",
+        tag: "ness-voice-device-alert-preview",
+        renotify: false,
         requireInteraction: false,
         silent: false,
         vibrate: [450, 160, 450, 900, 450, 160, 450],
         timestamp: Date.now(),
-        data: { kind: "voice_alert_test", expires_at: Math.floor(Date.now() / 1000) + 60 }
-      });
-      setCallAudioStatus("Test notification posted. Sound and vibration are controlled by Android/browser notification settings; the web app cannot verify that hardware played them.", "success");
+        data: { kind: "voice_alert_preview", expires_at: Math.floor(Date.now() / 1000) + 60 }
+      };
+      try {
+        await registration.showNotification("NESS SUITE · Call alert preview", fullOptions);
+      } catch (primaryError) {
+        // Older browser/OS combinations may reject optional icon/badge details.
+        // Retry with the essential notification and haptic request intact.
+        await registration.showNotification("NESS SUITE · Call alert preview", {
+          body: fullOptions.body,
+          tag: fullOptions.tag,
+          renotify: false,
+          silent: false,
+          vibrate: fullOptions.vibrate,
+          timestamp: fullOptions.timestamp,
+          data: fullOptions.data
+        });
+      }
+      setCallAudioStatus("Preview submitted to the NESS SUITE notification service. Verify the selected sound and vibration on this device; the operating system does not return an acoustic or haptic receipt.", "success");
     } catch (err) {
-      setCallAudioStatus("Notification test failed: " + (err.message || "browser rejected the request"), "error");
+      const message = err && err.name === "NotAllowedError"
+        ? "The device rejected this notification. Re-enable notifications for NESS SUITE in system settings."
+        : err && err.name === "InvalidStateError"
+          ? "The notification service is not active yet. Reload NESS SUITE and run the preview again."
+          : (err.message || "The device could not present the notification preview.");
+      setCallAudioStatus(message, "error");
     } finally {
       refreshCallAudioControls();
     }
   }
+  function setBackgroundDeliveryStatus(message, state) {
+    const node = $("background-delivery-status");
+    if (!node) return;
+    node.textContent = String(message || "");
+    node.dataset.state = state || "notice";
+  }
+  function backgroundPushTestErrorMessage(error) {
+    const code = String(error && error.code || "");
+    if (code === "IDENTITY_AUTH_FAILED") return "Your NESS Voice identity is not ready to run this test. Unlock or restore it, then try again.";
+    if (code === "PUSH_TRANSPORT_NOT_READY" || code === "PUSH_SENDER_DEPENDENCY_MISSING") return "Background alerts are temporarily unavailable. The NESS SUITE service operator needs to check notification setup.";
+    if (code === "PUSH_SUBSCRIPTION_NOT_REGISTERED") return "This installation is not connected to your NESS Voice identity. Enable call notifications first.";
+    if (code === "PUSH_SUBSCRIPTION_EXPIRED") return "This installation’s notification connection has expired. Turn call notifications off and on again to reconnect it.";
+    if (code === "PUSH_VAPID_AUTH_REJECTED") return "The NESS SUITE notification service could not authenticate with its delivery provider. This is a server-side issue; your device settings are not the cause.";
+    if (code === "PUSH_PROVIDER_RATE_LIMITED" || code === "TEST_RATE_LIMITED") return "Too many tests were requested in a short time. Wait briefly, then try again.";
+    if (code === "PUSH_PROVIDER_UNAVAILABLE" || code === "PUSH_PROVIDER_REQUEST_FAILED") return "NESS SUITE could not send the alert. Check your connection and try again shortly. If this continues, contact support.";
+    if (error && error.name === "AbortError") return "The server did not respond in time. Check the connection and the last alert status before trying again.";
+    if (error && error.status === 0) return "NESS SUITE could not reach the service. Check this device’s connection and try again.";
+    return error && error.message ? error.message : "The alert test could not be completed. Please try again or contact support.";
+  }
+  async function testBackgroundCallDelivery() {
+    const button = $("test-background-call-delivery");
+    if (backgroundDeliveryTestBusy) return;
+    let testEndpoint = "";
+    backgroundDeliveryHistoryLoaded = false;
+    backgroundDeliveryHistoryState = "";
+    backgroundDeliveryTestBusy = true;
+    if (button) button.disabled = true;
+    try {
+      if (!identity) throw Object.assign(new Error("Your NESS Voice identity is not ready."), { code: "IDENTITY_AUTH_FAILED" });
+      if (!("Notification" in window) || Notification.permission !== "granted") {
+        throw Object.assign(new Error("Allow notifications for NESS SUITE in the device settings before testing background delivery."), { code: "PUSH_PERMISSION_REQUIRED" });
+      }
+      const registration = voiceServiceWorkerRegistration || await navigator.serviceWorker.ready;
+      if (!registration || !registration.pushManager) throw new Error("The background notification service is unavailable in this installation.");
+      const subscription = await registration.pushManager.getSubscription();
+      if (!subscription) throw Object.assign(new Error("This installation has no active background-alert connection. Enable call notifications first."), { code: "PUSH_SUBSCRIPTION_NOT_REGISTERED" });
+      testEndpoint = subscription.endpoint;
+
+      setBackgroundDeliveryStatus("Sending one test alert to this device…", "pending");
+      const accepted = await postSigned("/api/voip/push/test", { endpoint: subscription.endpoint }, { timeoutMs: 10000 });
+      if (!accepted || !accepted.event_id || accepted.provider_accepted !== true) {
+        throw Object.assign(new Error("The server did not confirm acceptance by the push provider."), { code: "PUSH_PROVIDER_REQUEST_FAILED" });
+      }
+
+      setBackgroundDeliveryStatus("The alert was sent. Waiting for this device to confirm it…", "pending");
+      let finalState = null;
+      for (let attempt = 0; attempt < 9; attempt += 1) {
+        await new Promise(resolve => setTimeout(resolve, 650));
+        const status = await postSigned("/api/voip/push/test/status", { event_id: accepted.event_id }, { timeoutMs: 5000 });
+        if (status.client_receipt === "posted") { finalState = "posted"; break; }
+        if (status.client_receipt === "failed") { finalState = "failed"; break; }
+      }
+      if (finalState === "posted") {
+        setBackgroundDeliveryStatus("Alert received. NESS SUITE asked your device to display it. Check the selected sound and vibration; the device cannot tell us whether they were heard or felt.", "success");
+      } else if (finalState === "failed") {
+        setBackgroundDeliveryStatus("The alert reached this device, but it could not be displayed. Check notification permission for NESS SUITE in device settings.", "error");
+      } else {
+        setBackgroundDeliveryStatus("The alert was sent, but this device has not confirmed receiving it. It may be offline or delaying background alerts. Check the connection before trying again.", "warning");
+      }
+    } catch (error) {
+      setBackgroundDeliveryStatus(backgroundPushTestErrorMessage(error), "error");
+      if (error && error.status === 409) refreshPushControls().catch(() => {});
+    } finally {
+      backgroundDeliveryTestBusy = false;
+      if (button) button.disabled = false;
+      refreshPushControls().catch(() => {});
+    }
+  }
+
   function setupCallAudioControls() {
     if (callRingAudioControlsBound) return;
     callRingAudioControlsBound = true;
-    try { callRingtoneEnabled = localStorage.getItem(CALL_RING_PREF_KEY) === "1"; } catch (_) { callRingtoneEnabled = false; }
-    const enable = $("enable-call-audio"), disable = $("disable-call-audio"), testAlert = $("test-android-alert");
+    try {
+      callRingtoneEnabled = localStorage.getItem(CALL_RING_PREF_KEY) === "1";
+      const savedStyle = localStorage.getItem(CALL_RING_STYLE_KEY);
+      callRingtoneStyle = ["classic", "bright", "soft"].includes(savedStyle) ? savedStyle : "classic";
+    } catch (_) { callRingtoneEnabled = false; callRingtoneStyle = "classic"; }
+    const enable = $("enable-call-audio"), disable = $("disable-call-audio"), testAlert = $("test-device-alert");
+    const backgroundTest = $("test-background-call-delivery");
+    refreshDeviceNotificationGuidance();
+    if (backgroundTest && backgroundTest.dataset.bound !== "1") {
+      backgroundTest.dataset.bound = "1";
+      backgroundTest.addEventListener("click", testBackgroundCallDelivery);
+    }
+    const styleSelect = $("call-ringtone-style");
+    if (styleSelect) {
+      styleSelect.value = callRingtoneStyle;
+      styleSelect.addEventListener("change", () => {
+        const value = ["classic", "bright", "soft"].includes(styleSelect.value) ? styleSelect.value : "classic";
+        callRingtoneStyle = value;
+        Object.keys(callRingtoneBuffers).forEach(key => delete callRingtoneBuffers[key]);
+        try { localStorage.setItem(CALL_RING_STYLE_KEY, value); } catch (_) {}
+        setCallAudioStatus("In-app ringtone style saved for this installation. Use Enable & test ringtone to preview it.", "success");
+      });
+    }
     if (enable) enable.addEventListener("click", enableCallRingtone);
     if (disable) disable.addEventListener("click", async () => {
       const callId = activeIncomingRing && activeIncomingRing.callId;
       await stopIncomingRingtone(callId, { notifyServer: true, reason: "user_disabled" });
       persistCallRingtonePreference(false);
-      setCallAudioStatus("In-page audible ringtone is disabled. Android notification alerts remain controlled separately.", "notice");
+      setCallAudioStatus("In-app ringtone is disabled. Background notification alerts remain controlled by this device's settings.", "notice");
     });
-    if (testAlert) testAlert.addEventListener("click", testAndroidNotificationAlert);
+    if (testAlert) testAlert.addEventListener("click", testDeviceNotificationAlert);
     // A fresh page load needs a new user activation before Web Audio can be resumed.
     // Create the context here when the saved preference is enabled: after reload it
     // is intentionally null, so merely checking an existing context would never unlock it.
     document.addEventListener("pointerdown", () => {
-      if (!callRingtoneEnabled || document.hidden) return;
-      resumeCallRingtoneContext().catch(() => {});
+      if (document.hidden) return;
+      if (callRingtoneEnabled || (currentCall && currentCall.role === "caller" && currentCall.ringbackPhase)) {
+        resumeCallRingtoneContext().then(context => {
+          if (currentCall && currentCall.role === "caller" && currentCall.ringbackPhase) {
+            setOutgoingRingback(currentCall.ringbackPhase, context).catch(() => {});
+          } else if (pendingIncomingCall && callRingtoneEnabled) {
+            startIncomingRingtone(pendingIncomingCall.callId).catch(() => {});
+          }
+        }).catch(() => {});
+      }
     }, { capture: true, passive: true });
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden && activeIncomingRing) {
-        stopIncomingRingtone(activeIncomingRing.callId, { notifyServer: true, reason: "page_hidden" });
-      } else if (!document.hidden && pendingIncomingCall) {
-        startIncomingRingtone(pendingIncomingCall.callId).catch(() => {});
+      if (document.hidden) {
+        // Transfer a call already discovered by foreground polling to the OS
+        // notification surface before Android freezes this document. The server
+        // Push remains the path for calls that arrive after the page is hidden.
+        if (pendingIncomingCall) handoffPendingCallToSystemNotification(pendingIncomingCall).catch(() => {});
+        if (activeIncomingRing) stopIncomingRingtone(activeIncomingRing.callId, { notifyServer: true, reason: "page_hidden" });
+        if (activeOutgoingRingback) stopOutgoingRingback();
+      } else {
+        if (currentCall && currentCall.role === "caller" && currentCall.ringbackPhase) {
+          resumeCallRingtoneContext().then(context => setOutgoingRingback(currentCall.ringbackPhase, context)).catch(() => {});
+        } else if (pendingIncomingCall) {
+          startIncomingRingtone(pendingIncomingCall.callId).catch(() => {});
+        }
       }
     });
-    window.addEventListener("pagehide", () => {
-      if (activeIncomingRing) stopIncomingRingtone(activeIncomingRing.callId, { notifyServer: true, reason: "pagehide" });
-    });
+    const handoffBeforePageSuspension = () => {
+      if (pendingIncomingCall) handoffPendingCallToSystemNotification(pendingIncomingCall).catch(() => {});
+      if (activeIncomingRing) stopIncomingRingtone(activeIncomingRing.callId, { notifyServer: true, reason: "page_suspended" });
+      if (activeOutgoingRingback) stopOutgoingRingback();
+    };
+    window.addEventListener("pagehide", handoffBeforePageSuspension);
+    // Chromium may freeze a hidden document after visibilitychange/pagehide. The
+    // extra lifecycle edge is idempotent in the Service Worker and closes OEM
+    // lifecycle-order differences without keeping JavaScript alive in the background.
+    document.addEventListener("freeze", handoffBeforePageSuspension);
     if (callRingtoneEnabled) {
-      setCallAudioStatus("Audible ringtone is enabled. After a reload, interact with this page once so the browser can unlock audio again.", "notice");
+      setCallAudioStatus("Audible in-app ringtone is enabled. After a reload, interact with NESS Voice once to unlock audio again.", "notice");
     } else {
-      setCallAudioStatus("Audible ringtone is not enabled. Use Enable & test ringtone on this device.", "notice");
+      setCallAudioStatus("Audible in-app ringtone is not enabled. Use Enable & test ringtone on this installation.", "notice");
     }
     refreshCallAudioControls();
+  }
+  async function handoffPendingCallToSystemNotification(call) {
+    const eventId = String(call && call.pushEventId || "");
+    const expiresAt = Number(call && call.pushExpiresAt);
+    if (!eventId || !/^[A-Za-z0-9_-]{20,100}$/.test(eventId) ||
+        !Number.isSafeInteger(expiresAt) || expiresAt * 1000 <= Date.now()) return false;
+    const worker = (voiceServiceWorkerRegistration && voiceServiceWorkerRegistration.active) || navigator.serviceWorker.controller;
+    if (!worker || typeof worker.postMessage !== "function") return false;
+    worker.postMessage({ type: "NESS_VOICE_HANDOFF_ALERT", event_id: eventId, expires_at: expiresAt });
+    return true;
   }
   async function startIncomingRingtone(callId) {
     const id = String(callId || "");
@@ -1889,9 +2112,9 @@
     }
     const source = context.createBufferSource();
     const gain = context.createGain();
-    source.buffer = buildCallRingtoneBuffer(context);
+    source.buffer = buildCallRingtoneBuffer(context, callRingtoneStyle);
     source.loop = true;
-    gain.gain.value = 0.76;
+    gain.gain.value = 0.92;
     source.connect(gain);
     gain.connect(context.destination);
     const before = context.currentTime;
@@ -1911,8 +2134,7 @@
       setCallAudioStatus("The browser did not confirm progress through its audio output pipeline. No RINGING confirmation was sent.", "warning");
       return false;
     }
-    if ($("call-state-text")) $("call-state-text").textContent = "NESS Voice ringtone playback is active in this foreground browser. Device volume, silent mode and Do Not Disturb remain under Android control.";
-    setCallPresentationPhase("incoming-ringing-audio", "RINGING · PWA", "NESS Voice is rendering the ringtone through the foreground browser output pipeline. Android volume, silent mode and Do Not Disturb can still suppress physical sound.");
+    markIncomingAlertRinging("audio");
     const updateLeaseStatus = () => {
       if (activeIncomingRing !== ringSession) return;
       if (ringSession.serverActive) {
@@ -2012,6 +2234,95 @@
     const ua = navigator.userAgent || "";
     return /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
   }
+  function getDeviceNotificationContext() {
+    const ua = String(navigator.userAgent || "");
+    const uaPlatform = String((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "");
+    let platform = "Other device";
+    if (isIOSPlatform()) platform = "iOS / iPadOS";
+    else if (/Android/i.test(ua) || /Android/i.test(uaPlatform)) platform = "Android";
+    else if (/CrOS/i.test(ua) || /Chrome OS/i.test(uaPlatform)) platform = "ChromeOS";
+    else if (/Windows/i.test(ua) || /Windows/i.test(uaPlatform)) platform = "Windows";
+    else if (/Macintosh|Mac OS X/i.test(ua) || /macOS|MacIntel/i.test(uaPlatform)) platform = "macOS";
+    else if (/Linux/i.test(ua) || /Linux/i.test(uaPlatform)) platform = "Linux";
+
+    let browser = "the current browser";
+    if (/SamsungBrowser\//i.test(ua)) browser = "Samsung Internet";
+    else if (/EdgA?\//i.test(ua) || /EdgiOS\//i.test(ua)) browser = "Microsoft Edge";
+    else if (/OPR\//i.test(ua)) browser = "Opera";
+    else if (/Firefox\//i.test(ua) || /FxiOS\//i.test(ua)) browser = "Firefox";
+    else if (/CriOS\//i.test(ua) || /Chrome\//i.test(ua)) browser = "Chrome";
+    else if (/Safari\//i.test(ua)) browser = "Safari";
+
+    return {
+      platform,
+      browser,
+      installed: isStandaloneDisplayMode(),
+      notificationPermission: ("Notification" in window) ? Notification.permission : "unsupported"
+    };
+  }
+  function notificationPermissionLabel(permission) {
+    if (permission === "granted") return "allowed for this website";
+    if (permission === "denied") return "blocked for this website";
+    if (permission === "default") return "not yet allowed for this website";
+    return "not available in this browser";
+  }
+  function notificationPermissionRecoveryGuidance(context) {
+    const current = context || getDeviceNotificationContext();
+    if (current.platform === "Android") {
+      return "Allow notifications for the NESS SUITE website in " + current.browser + " → Site settings → Notifications. Then send a test alert and check the sender shown by Android: if it says " + current.browser + " with the website address, manage that alert in the browser’s site settings; if it says NESS SUITE, manage it under device Settings → Apps → NESS SUITE → Notifications. These are separate controls, and the sender tells you which one owns the alert. Return to NESS SUITE and test again. Menu names vary by device.";
+    }
+    if (current.platform === "iOS / iPadOS" && current.installed) {
+      return "Open Settings → Notifications → NESS SUITE and allow notifications, Lock Screen, Notification Center, Banners and Sounds. Then return to NESS SUITE. Focus settings may also affect alerts.";
+    }
+    if (current.installed) {
+      return "Allow notifications for the NESS SUITE website in the browser used to install it. If your device also lists NESS SUITE as a separate app, allow its system notifications as well. Both controls may apply.";
+    }
+    return "Allow notifications for NESS SUITE in " + current.browser + " site settings, then allow notifications for that browser in your device or desktop settings.";
+  }
+  function refreshDeviceNotificationGuidance() {
+    const detected = $("device-alert-detected");
+    const guidance = $("device-notification-guidance");
+    const context = getDeviceNotificationContext();
+    const platform = context.platform;
+    const permissionLabel = notificationPermissionLabel(context.notificationPermission);
+    if (detected) {
+      detected.textContent = context.installed
+        ? "Device profile: " + platform + " · installed NESS SUITE · website notifications " + permissionLabel + " · " + context.browser
+        : "Device profile: " + platform + " · " + context.browser + " · website notifications " + permissionLabel;
+    }
+    if (!guidance) return;
+
+    let message = context.installed
+      ? "NESS SUITE is installed on this device, but background web alerts still use the permission for the NESS SUITE website. Allow it in " + context.browser + " site settings. Check the sender name on a test alert to identify any additional device-level control."
+      : "Allow notifications for the NESS SUITE website in " + context.browser + ", then allow notifications for that browser in your device or desktop settings.";
+
+    if (platform === "Android") {
+      message = context.installed
+        ? "NESS SUITE is installed, but this alert may still be delivered by " + context.browser + " on behalf of the website. Allow NESS SUITE in " + context.browser + " → Site settings → Notifications. Then send a test alert and check the sender shown by Android. If it says " + context.browser + " with the website address, use the browser’s site settings and allow browser notifications in Android. If it says NESS SUITE, use device Settings → Apps → NESS SUITE → Notifications. Do not assume the NESS SUITE app switch controls an alert sent by " + context.browser + ". Enable sound, vibration, banners and lock-screen display for the sender that Android actually shows; choose a distinctive longer tone if offered."
+        : "Allow notifications for the NESS SUITE website in " + context.browser + " → Site settings → Notifications. Also allow notifications for " + context.browser + " in device Settings → Apps → " + context.browser + " → Notifications. Send a test alert and check which sender Android displays; configure sound, vibration, banners and lock-screen display for that sender.";
+    } else if (platform === "iOS / iPadOS") {
+      message = context.installed
+        ? "Open Settings → Notifications → NESS SUITE. Turn on Allow Notifications and enable Lock Screen, Notification Center, Banners and Sounds. Also make sure the notification permission was granted from this installed app. Review Focus settings. iOS chooses the alert sound and does not let a web app select a custom ringtone or vibration pattern."
+        : "For background web alerts, add NESS SUITE to the Home Screen and launch it from that icon. Then open Settings → Notifications → NESS SUITE, allow notifications and enable the alert surfaces offered by the device. Review Focus settings.";
+    } else if (platform === "macOS") {
+      message = context.installed
+        ? "Open System Settings → Notifications → NESS SUITE. Allow notifications, choose an alert style and enable notification sounds. Also allow notifications for NESS SUITE in the browser’s website settings if requested. Review Focus settings."
+        : "Open System Settings → Notifications → " + context.browser + ". Allow notifications and sound, then confirm that NESS SUITE is permitted in the browser’s website notification settings. Review Focus settings.";
+    } else if (platform === "Windows") {
+      message = context.installed
+        ? "Allow notifications for the NESS SUITE website in the browser that installed it. If Windows also lists NESS SUITE separately under Settings → System → Notifications, allow that app entry too. Enable banners and sound, then review Do not disturb and Focus settings."
+        : "Open Settings → System → Notifications → " + context.browser + ". Allow notifications, banners and sound, then confirm that NESS SUITE is permitted in the browser’s site notification settings. Review Do not disturb and Focus settings.";
+    } else if (platform === "ChromeOS") {
+      message = context.installed
+        ? "Open Settings → Apps → Manage your apps → NESS SUITE if it is listed, and allow notifications. Also make sure NESS SUITE is allowed in the browser’s website notification settings. Enable available alert options and review Do Not Disturb."
+        : "Open Settings → Apps → Notifications and allow " + context.browser + ". Then allow NESS SUITE in the browser’s site notification settings. Review Do Not Disturb.";
+    } else if (platform === "Linux") {
+      message = context.installed
+        ? "Allow notifications for the NESS SUITE website in the browser that installed it. If your desktop also lists NESS SUITE as a separate app, allow it there too. Enable banners and sound, then review Do Not Disturb."
+        : "Allow notifications for NESS SUITE in " + context.browser + ". Then open your desktop environment’s notification settings and enable browser banners and sound. Review Do Not Disturb.";
+    }
+    guidance.textContent = message;
+  }
   function isStandaloneDisplayMode() {
     // Native WebViews use storage isolated from Chrome/Safari even when the
     // app origin is identical. Treat a native host as an
@@ -2040,23 +2351,26 @@
   }
   function refreshInstallControls() {
     const button = $("install-app"), status = $("install-device-status"), guidance = $("install-app-guidance");
+    const installExplanation = $("pwa-install-explanation");
     if (!button || !status || !guidance) return;
     if (isStandaloneDisplayMode() || pwaInstallationConfirmed) {
       button.hidden = true;
       guidance.hidden = true;
+      if (installExplanation) installExplanation.hidden = true;
       status.textContent = isStandaloneDisplayMode()
-        ? "NESS Voice is running as an installed app on this device."
-        : "NESS Voice has been installed. Launch it from your device home screen.";
+        ? "NESS SUITE is running as an installed app. Continue here; you do not need to open it in a browser."
+        : "NESS SUITE has been installed. Launch it from your device home screen.";
       return;
     }
+    if (installExplanation) installExplanation.hidden = false;
     button.hidden = false;
     if (deferredInstallPrompt) {
       button.disabled = false;
       const label = button.querySelector("span");
       if (label) label.textContent = "Install";
       else button.textContent = "Install";
-      button.setAttribute("aria-label", "Install NESS Voice on this device");
-      status.textContent = "Install NESS Voice for a focused, app-style launch from your device home screen.";
+      button.setAttribute("aria-label", "Install NESS SUITE on this device");
+      status.textContent = "Install NESS SUITE for a focused, app-style launch from your device home screen.";
       guidance.hidden = true;
       return;
     }
@@ -2064,10 +2378,10 @@
     const label = button.querySelector("span");
     if (label) label.textContent = "Add";
     else button.textContent = "Add";
-    button.setAttribute("aria-label", "Show instructions to add NESS Voice to this device");
+    button.setAttribute("aria-label", "Show instructions to add NESS SUITE to this device");
     if (isIOSPlatform()) {
-      status.textContent = "On iPhone or iPad, add NESS Voice to your Home Screen from the browser's Share menu.";
-      guidance.textContent = "Open the Share menu → Add to Home Screen. Choose “Open as Web App” if offered. If your current browser does not provide this action, open the page in Safari and use its Share menu. Launch NESS Voice from the Home Screen icon. Web Push requires a Home Screen web app on iOS/iPadOS 16.4 or later.";
+      status.textContent = "On iPhone or iPad, add NESS SUITE to your Home Screen from the browser's Share menu.";
+      guidance.textContent = "Open the Share menu → Add to Home Screen. Choose “Open as Web App” if offered. If your current browser does not provide this action, open the page in Safari and use its Share menu. Launch NESS SUITE from the Home Screen icon. Web Push requires a Home Screen web app on iOS/iPadOS 16.4 or later.";
     } else {
       status.textContent = "Use your browser's install or home-screen command.";
       guidance.textContent = "Open the browser menu and choose “Install app” or “Add to Home screen”. If that option is unavailable, check that NESS Voice is served from HTTPS and that your browser supports PWA installation.";
@@ -2079,7 +2393,7 @@
     if (!button || !guidance) return;
     if (!installUiListenersBound) {
       installUiListenersBound = true;
-      button.addEventListener("click", async () => {
+    button.addEventListener("click", async () => {
         if (isStandaloneDisplayMode()) {
           refreshInstallControls();
           return;
@@ -2094,7 +2408,7 @@
             if (choice && choice.outcome === "accepted") {
               pwaInstallationConfirmed = true;
               button.hidden = true;
-              $("install-device-status").textContent = "Installation accepted. Launch NESS Voice from your device home screen. Your existing identity is not intentionally replaced.";
+              $("install-device-status").textContent = "Installation accepted. Launch NESS SUITE from your device home screen. Your existing identity is not intentionally replaced.";
               guidance.hidden = true;
             } else {
               $("install-device-status").textContent = "Installation was not completed. You can install later from the browser menu.";
@@ -2123,11 +2437,74 @@
     help.hidden = !message;
   }
   let pushControlsRefreshPromise = null;
+  let backgroundDeliveryTestBusy = false;
+  let backgroundDeliveryHistoryLoaded = false;
+  let backgroundDeliveryHistoryEndpoint = "";
+  let backgroundDeliveryHistoryState = "";
+  let backgroundDeliveryHistoryLoadedAt = 0;
+  function formatBackgroundTestTime(epochSeconds) {
+    const timestamp = Number(epochSeconds) * 1000;
+    if (!Number.isFinite(timestamp) || timestamp <= 0) return "";
+    try { return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(timestamp)); }
+    catch (_) { return new Date(timestamp).toLocaleString(); }
+  }
+  function renderRestoredBackgroundTest(result) {
+    if (!result || result.found !== true) {
+      if (result && result.state === "not_registered") {
+        setBackgroundDeliveryStatus("This installation is not yet connected to your NESS Voice identity. Enable call notifications to finish setup.", "notice");
+      } else {
+        setBackgroundDeliveryStatus("No alert test has been run from this device yet.", "notice");
+      }
+      return;
+    }
+    const when = formatBackgroundTestTime(result.created_at);
+    const prefix = when ? `Last check · ${when}: ` : "Last check: ";
+    if (result.state === "received") {
+      setBackgroundDeliveryStatus(prefix + "The alert reached this device and was presented. Sound and vibration follow the notification settings chosen for NESS SUITE.", "success");
+    } else if (result.state === "display_failed") {
+      setBackgroundDeliveryStatus(prefix + "The background alert reached this installation, but the device did not accept the notification. Review NESS SUITE notification permissions.", "error");
+    } else if (result.state === "rejected") {
+      const error = { code: result.failure_code || "PUSH_PROVIDER_REQUEST_FAILED" };
+      setBackgroundDeliveryStatus(prefix + backgroundPushTestErrorMessage(error), "error");
+    } else if (result.state === "awaiting_receipt" || result.state === "no_receipt") {
+      setBackgroundDeliveryStatus(prefix + "The alert was sent, but this device has not confirmed receiving it. It may be offline or delaying background alerts.", "warning");
+    } else if (result.state === "sending") {
+      setBackgroundDeliveryStatus(prefix + "NESS SUITE was still checking this alert when it last updated.", "pending");
+    } else if (result.state === "not_registered") {
+      setBackgroundDeliveryStatus("This installation is not yet linked to your NESS Voice identity. Enable call notifications to finish setup.", "notice");
+    } else {
+      setBackgroundDeliveryStatus("No background-alert test has been run from this installation yet.", "notice");
+    }
+  }
+  async function restoreLatestBackgroundTest(endpoint) {
+    if (!identity || !voicePushSetupReady || !endpoint || backgroundDeliveryTestBusy) return;
+    const sameEndpoint = backgroundDeliveryHistoryEndpoint === endpoint;
+    const unresolved = ["sending", "awaiting_receipt"].includes(backgroundDeliveryHistoryState);
+    if (backgroundDeliveryHistoryLoaded && sameEndpoint && !unresolved) return;
+    if (backgroundDeliveryHistoryLoaded && sameEndpoint && unresolved && Date.now() - backgroundDeliveryHistoryLoadedAt < 4000) return;
+    try {
+      const result = await postSigned("/api/voip/push/test/latest", { endpoint }, { timeoutMs: 6500 });
+      if (backgroundDeliveryTestBusy) return;
+      renderRestoredBackgroundTest(result);
+      backgroundDeliveryHistoryEndpoint = endpoint;
+      backgroundDeliveryHistoryState = result && result.found === true ? String(result.state || "unknown") : String(result && result.state || "not_tested");
+      backgroundDeliveryHistoryLoadedAt = Date.now();
+      backgroundDeliveryHistoryLoaded = true;
+    } catch (_) {
+      // Do not leave a permanent loading state when the history service is
+      // temporarily unavailable. A later focus/pageshow retries this lookup.
+      if (!backgroundDeliveryTestBusy) {
+        setBackgroundDeliveryStatus("NESS SUITE could not retrieve the previous alert check. Check your connection or run the test again.", "warning");
+      }
+    }
+  }
   async function refreshPushControlsNow() {
     const status = $("push-device-status"), enable = $("enable-push"), disable = $("disable-push");
+    voicePushEndpointRegistered = false;
     if (!status || !enable || !disable) return;
     if (!window.isSecureContext || !("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
-      status.textContent = "Background notifications are unavailable in this browser context. Calls still work while NESS Voice is open.";
+      status.textContent = "Background call alerts are not available in this browser or app environment. Calls remain available while NESS Voice is open.";
+      setBackgroundDeliveryStatus("This device cannot run a background-alert test in the current app or browser. You can still use NESS Voice while it is open.", "warning");
       enable.disabled = true; enable.hidden = false; disable.hidden = true;
       return;
     }
@@ -2138,9 +2515,10 @@
       subscription = await reg.pushManager.getSubscription();
     } catch (_) { /* keep the permission state visible even if subscription lookup fails */ }
     if (isIOSPlatform() && !isStandaloneDisplayMode()) {
-      status.textContent = "Install NESS Voice on your Home Screen before enabling new notifications on iPhone or iPad.";
+      status.textContent = "Add NESS SUITE to your Home Screen before enabling notifications on iPhone or iPad.";
+      setBackgroundDeliveryStatus("Add NESS SUITE to your Home Screen, open it from its icon, then run the background-alert test here.", "notice");
       enable.disabled = true; enable.hidden = true; disable.hidden = !subscription;
-      showPushPermissionGuidance("After adding NESS Voice to the Home Screen, launch it from its icon, then return here and enable call notifications.");
+      showPushPermissionGuidance("After adding NESS SUITE to the Home Screen, launch it from its icon, then return here and enable call notifications.");
       return;
     }
     if (subscription) {
@@ -2150,51 +2528,59 @@
         try {
           const serverState = await postSigned("/api/voip/push/status", { endpoint: subscription.endpoint });
           endpointRegistered = serverState.endpoint_registered === true;
+          voicePushEndpointRegistered = endpointRegistered;
           serverStatusKnown = true;
         } catch (_) { /* show a recoverable registration state instead of assuming server ownership */ }
       }
+      if (endpointRegistered) await restoreLatestBackgroundTest(subscription.endpoint);
       if (permission === "granted" && endpointRegistered) {
-        status.textContent = "This device is registered for call notifications. Delivery is best-effort, not a presence guarantee.";
+        status.textContent = "Background call alerts are enabled for this NESS SUITE installation. Delivery and interruption still depend on network availability and this device’s notification settings.";
         enable.hidden = true;
         disable.hidden = false;
         showPushPermissionGuidance("");
       } else {
         status.textContent = permission === "denied"
-          ? "A local Push subscription exists, but browser notification permission is blocked."
+          ? "Notifications for the NESS SUITE website are blocked in this browser. Allow the website permission; device app settings may be an additional control."
           : serverStatusKnown
-            ? "A browser subscription exists but is not registered to this NESS Voice identity yet. Complete setup to finish linking this device."
-            : "A browser subscription exists, but its server registration could not be confirmed. Complete setup to reconcile it.";
+            ? "This installation still needs to be connected to your NESS Voice identity. Complete notification setup to finish."
+            : "NESS SUITE could not confirm this installation’s notification setup. Check the connection and try again.";
+        if (!endpointRegistered && !backgroundDeliveryHistoryLoaded) {
+          setBackgroundDeliveryStatus("Background call alerts are not connected to this NESS Voice identity yet. Complete notification setup before testing.", "notice");
+        }
         enable.hidden = false;
         enable.textContent = permission === "denied" ? "How to re-enable notifications" : "Complete notification setup";
         enable.disabled = permission !== "denied" && (!voicePushSetupReady || !voicePushPublicKey);
         disable.hidden = false;
         showPushPermissionGuidance(permission === "denied"
-          ? "Notifications are blocked for this site. Change this origin's notification permission in the browser or device settings, then return and refresh this page."
-          : "Completing setup signs the existing subscription with your NESS Voice identity. No new browser subscription is created if one is already present.");
+          ? notificationPermissionRecoveryGuidance(getDeviceNotificationContext())
+          : "Complete setup to connect this installation to your NESS Voice identity. Your existing notification permission will be kept; no new permission prompt is needed when it is already allowed.");
       }
       return;
     }
     disable.hidden = true;
     enable.hidden = false;
     if (permission === "denied") {
-      status.textContent = "Notifications are blocked for this site. NESS Voice cannot display the browser permission prompt again until you change the site setting.";
+      status.textContent = "Notifications for the NESS SUITE website are blocked. Re-enable the website permission before using background call alerts.";
+      setBackgroundDeliveryStatus("Allow notifications for the NESS SUITE website before testing background delivery. Device app settings may also need to allow alerts.", "notice");
       enable.textContent = "How to re-enable notifications";
       enable.disabled = false;
-      showPushPermissionGuidance("Open your browser's Site settings for this origin → Notifications → Allow. On Android, also check system notification settings for your browser. Then return to NESS Voice and refresh this section.");
+      showPushPermissionGuidance(notificationPermissionRecoveryGuidance(getDeviceNotificationContext()));
     } else if (permission === "granted") {
       status.textContent = voicePushPublicKey
-        ? "Browser permission is granted. Complete device registration to receive call alerts."
-        : "Browser permission is granted, but the NESS Voice Push transport is not configured by the server.";
-      enable.textContent = "Complete notification setup";
+        ? "Notifications are allowed. Complete setup to connect this installation to your NESS Voice identity."
+        : "Background call alerts are temporarily unavailable. NESS Voice remains available while open.";
+      setBackgroundDeliveryStatus("Complete notification setup on this installation before running a background-alert test.", "notice");
+      enable.textContent = voicePushPublicKey ? "Complete notification setup" : "Call alerts unavailable";
       enable.disabled = !voicePushSetupReady || !voicePushPublicKey;
       showPushPermissionGuidance("");
     } else {
       status.textContent = voicePushPublicKey
-        ? "Notifications have not been authorized for this site yet. Tap the button to request browser permission."
-        : "The NESS Voice Push transport is not configured by the server. Calls continue to work while the app is open.";
-      enable.textContent = voicePushSetupReady && voicePushPublicKey ? "Allow call notifications" : "Server setup required";
+        ? "Notifications have not been enabled for this installation. Select the button to allow them."
+        : "Background call alerts are temporarily unavailable. NESS Voice remains available while open.";
+      setBackgroundDeliveryStatus("Allow notifications for NESS SUITE and complete setup before testing background delivery.", "notice");
+      enable.textContent = voicePushSetupReady && voicePushPublicKey ? "Allow call notifications" : "Call alerts unavailable";
       enable.disabled = !voicePushSetupReady || !voicePushPublicKey;
-      showPushPermissionGuidance(voicePushPublicKey ? "" : "No browser permission prompt will appear until the server operator configures NESS_VOIP_VAPID_PUBLIC_KEY, NESS_VOIP_VAPID_PRIVATE_KEY, NESS_VOIP_VAPID_SUBJECT and NESS_VOIP_PUSH_STORAGE_KEY.");
+      showPushPermissionGuidance(voicePushPublicKey ? "" : "Call alerts are temporarily unavailable. Please try again later.");
     }
   }
   function refreshPushControls() {
@@ -2202,6 +2588,7 @@
     const running = refreshPushControlsNow();
     pushControlsRefreshPromise = running.finally(() => {
       if (pushControlsRefreshPromise === wrapped) pushControlsRefreshPromise = null;
+      refreshCallAudioControls();
     });
     const wrapped = pushControlsRefreshPromise;
     return wrapped;
@@ -2211,19 +2598,19 @@
     try {
       const permission = await permissionPromise;
       if (permission === "default") {
-        status.textContent = "The browser did not record a permission choice. Its quieter prompt may have timed out or been dismissed.";
+        status.textContent = "No notification permission decision was recorded. The system prompt may have been dismissed or timed out.";
         enable.textContent = "Try notification permission again";
-        showPushPermissionGuidance("Check the site controls beside the address bar or your browser's site notification settings. Set Notifications to Allow, then return and try again. No permission has been assumed.");
+        showPushPermissionGuidance("No decision was recorded for NESS SUITE notifications. Use the Allow call notifications button again. If the permission was previously blocked, allow the NESS SUITE website in the browser’s site settings first.");
         return;
       }
       if (permission === "denied") {
-        status.textContent = "Notifications are blocked for this site.";
+        status.textContent = "Notifications for the NESS SUITE website are blocked. NESS Voice cannot override this choice.";
         enable.textContent = "How to re-enable notifications";
-        showPushPermissionGuidance("Open browser Site settings for this origin → Notifications → Allow. NESS Voice cannot override a denied browser permission.");
+        showPushPermissionGuidance(notificationPermissionRecoveryGuidance(getDeviceNotificationContext()));
         return;
       }
       if (permission !== "granted") throw new Error("The browser returned an unknown notification permission state.");
-      if (!voiceServiceWorkerRegistration || !voicePushPublicKey) throw new Error("The notification service is not ready. Check the server Push configuration and reload.");
+      if (!voiceServiceWorkerRegistration || !voicePushPublicKey) throw new Error("Call alerts are temporarily unavailable.");
       if (!identity) throw new Error("Your NESS Voice identity is not ready.");
       let subscription = await voiceServiceWorkerRegistration.pushManager.getSubscription();
       if (!subscription) {
@@ -2233,14 +2620,18 @@
         });
       }
       await postSigned("/api/voip/push/subscribe", { subscription: subscription.toJSON() });
-      status.textContent = "Call notifications are registered for this browser profile. Delivery remains best-effort.";
+      voicePushEndpointRegistered = true;
+      status.textContent = "Background call alerts are enabled for this NESS SUITE installation. Delivery and interruptions still depend on the network and the notification settings chosen on this device.";
       enable.hidden = true;
       disable.hidden = false;
       showPushPermissionGuidance("");
-      toast("Call notifications enabled on this device.", "success");
+      refreshCallAudioControls();
+      toast("Background call alerts enabled for this NESS SUITE installation.", "success");
     } catch (err) {
-      status.textContent = err.message || "Could not enable notifications.";
-      toast(status.textContent, "error");
+      status.textContent = err && err.message
+        ? "Background call alerts could not be enabled: " + err.message
+        : "Background call alerts could not be enabled. Review notification permission and connection, then retry.";
+      toast("Background call-alert setup was not completed.", "error");
       await refreshPushControls();
     } finally {
       enable.disabled = false;
@@ -2249,22 +2640,27 @@
   async function setupPushControls() {
     const status = $("push-device-status"), enable = $("enable-push"), disable = $("disable-push");
     if (!status || !enable || !disable) return;
-    setupInstallControls();
+    try {
+      setupInstallControls();
+    } catch (error) {
+      // Installation affordances are optional. A UI failure must never block call-alert setup.
+      console.warn("PWA install controls could not be initialized; continuing with Web Push:", error && error.message);
+    }
     // The permission request is called synchronously inside the button's click handler.
     // No network or Service Worker await is allowed to precede Notification.requestPermission().
     enable.addEventListener("click", () => {
       if (isIOSPlatform() && !isStandaloneDisplayMode()) {
-        showPushPermissionGuidance("On iPhone and iPad, first add NESS Voice to the Home Screen and launch it from that icon. Then enable notifications inside the installed web app.");
+        showPushPermissionGuidance("On iPhone and iPad, first add NESS SUITE to the Home Screen and launch it from that icon. Then enable notifications for the installed NESS SUITE app.");
         return;
       }
       if (Notification.permission === "denied") {
         refreshPushControls();
-        showPushPermissionGuidance("Notifications are blocked by this browser or device. Change this site's notification permission in browser settings, then return to NESS Voice. A website cannot override a denied permission.");
+        showPushPermissionGuidance(notificationPermissionRecoveryGuidance(getDeviceNotificationContext()));
         return;
       }
       if (!voicePushSetupReady || !voicePushPublicKey) {
-        status.textContent = "The NESS Voice Push transport is not configured on this server yet. No browser permission has been requested.";
-        showPushPermissionGuidance("The server operator must configure the VAPID key pair and Push storage key before this device can register. This is a server setup issue, not a browser permission failure.");
+        status.textContent = "Background call alerts are temporarily unavailable. NESS Voice remains available while open.";
+        showPushPermissionGuidance("The background-alert service is not ready. No device permission has been requested. Retry after the service status is restored.");
         return;
       }
       let permissionRequest;
@@ -2273,7 +2669,7 @@
           ? Promise.resolve("granted")
           : Notification.requestPermission();
       } catch (err) {
-        status.textContent = "The browser could not request notification permission: " + (err.message || "unknown error");
+        status.textContent = "The device could not enable notifications. Review NESS SUITE notification permissions and try again.";
         return;
       }
       enable.disabled = true;
@@ -2290,11 +2686,12 @@
           // the browser transport and break another service's notifications.
           await postSigned("/api/voip/push/unsubscribe", { endpoint: subscription.endpoint });
         }
-        status.textContent = "NESS Voice call notifications disabled for this identity. Other NESS SUITE notifications remain independently configured.";
+        voicePushEndpointRegistered = false;
+        status.textContent = "NESS Voice call alerts are disabled for this NESS SUITE installation. Other NESS SUITE notifications remain independently configured.";
         enable.hidden = false;
         disable.hidden = true;
         toast("NESS Voice call notifications disabled.", "success");
-      } catch (err) { toast(err.message || "Could not disable notifications.", "error"); }
+      } catch (err) { toast("Call notifications could not be updated right now. Please try again.", "error"); }
       finally { disable.disabled = false; await refreshPushControls(); }
     });
     if (!window.isSecureContext || !("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
@@ -2302,19 +2699,20 @@
       return;
     }
     try {
-      voiceServiceWorkerRegistration = await navigator.serviceWorker.register("/service-worker.js", { scope: "/", updateViaCache: "none" });
+      voiceServiceWorkerRegistration = await navigator.serviceWorker.register("/service-worker.js?v=20261204-voip-background-test-v1", { scope: "/", updateViaCache: "none" });
       await navigator.serviceWorker.ready;
       const response = await fetch("/api/voip/push/public-key", { cache: "no-store", credentials: "same-origin" });
       const keyResult = await response.json();
       if (!response.ok || !keyResult.success || !keyResult.supported || !keyResult.public_key) {
-        throw new Error("The server has not configured its VAPID Push transport.");
+        throw new Error("Call alerts are temporarily unavailable.");
       }
       voicePushPublicKey = unb64url(keyResult.public_key);
-      if (voicePushPublicKey.length !== 65 || voicePushPublicKey[0] !== 4) throw new Error("The server returned an invalid VAPID public key.");
+      if (voicePushPublicKey.length !== 65 || voicePushPublicKey[0] !== 4) throw new Error("Call alerts are temporarily unavailable.");
       voicePushSetupReady = true;
     } catch (err) {
       voicePushSetupReady = false;
-      status.textContent = "Background notification setup is unavailable: " + (err.message || "initialization failed");
+      status.textContent = "Background call alerts are temporarily unavailable. NESS Voice remains available while open.";
+      enable.textContent = "Call alerts unavailable";
       enable.disabled = true;
     }
     await refreshPushControls();
@@ -2509,7 +2907,7 @@
       $("payment-address-value").textContent = result.pay_address;
       const amountNch = Number(result.amount_nch);
       if (!Number.isSafeInteger(amountNch) || amountNch <= 0) {
-        throw new Error("The server returned an invalid NCH payment amount. No payment should be sent.");
+        throw new Error("We couldn't prepare your payment safely. Please try again shortly.");
       }
       const amountNode = $("payment-amount");
       amountNode.replaceChildren(document.createTextNode(`${amountNch} `));
@@ -2520,7 +2918,9 @@
       $("payment-tx").value = "";
       $("payment-expiry").textContent = `Payment intent expires at ${new Date(result.expires_at).toLocaleTimeString()}.`;
       showModal("payment-modal");
-    } catch (err) { toast(err.message, "error"); }
+    } catch (_) {
+      toast("We couldn't prepare your payment right now. Please try again shortly.", "error");
+    }
   }
   async function verifyPayment() {
     const tx = $("payment-tx").value.trim();
@@ -3365,6 +3765,8 @@
     peerConnection.onconnectionstatechange = () => {
       const state = peerConnection ? peerConnection.connectionState : "closed";
       if (state === "connected") {
+        if (activeOutgoingRingback) stopOutgoingRingback();
+        if (currentCall && currentCall.role === "caller") currentCall.ringbackPhase = null;
         clearTimeout(iceRestartTimer); iceRestartTimer = null;
         if (currentCall) {
           clearTimeout(currentCall.iceRestartWaitTimer);
@@ -3374,6 +3776,7 @@
           currentCall.iceRestartStartedAt = 0;
         }
         setCallPresentationPhase("connected", "CONNECTED", "Encrypted audio connection established.");
+        if ($("active-call-title")) $("active-call-title").textContent = "On call";
         $("call-timer").hidden = false;
         if (!callStartedAt) {
           callStartedAt = Date.now();
@@ -3523,6 +3926,9 @@
     if (!peerId || !contacts[peerId] || blockedIds.has(peerId)) { toast("Choose a saved, unblocked contact first.", "error"); return; }
     if (!(Number(contacts[peerId].fingerprintConfirmedAt) > 0)) { toast("Compare and confirm this contact's full fingerprint before calling.", "error"); openContactDetails(peerId); return; }
     const btn = $("start-call"); btn.disabled = true;
+    // Capture the user activation before wallet/network awaits so browsers can
+    // unlock Web Audio for caller-side ringback without a second tap.
+    const outgoingAudioUnlock = resumeCallRingtoneContext().catch(() => null);
     try {
       if (!config || config.prepaid_required !== false) await refreshWallet();
       const requestKey = pendingCallRequestKey(peerId);
@@ -3541,12 +3947,17 @@
         throw new Error("The previous call request is already closed. Start a new call attempt.");
       }
       clearPendingCallRequestKey();
-      currentCall = { id: result.call_id, role: "caller", peerId, remoteDescriptionSet: false, startRequested: false, remotePresented: false, remoteAudioRinging: false, iceRestartAttempts: 0, iceRestartInFlight: false };
+      currentCall = { id: result.call_id, role: "caller", peerId, remoteDescriptionSet: false, startRequested: false, remotePresented: false, remoteAudioRinging: false, ringbackPhase: "calling", iceRestartAttempts: 0, iceRestartInFlight: false };
       persistActiveCallMarker(result.call_id);
       publishCrossTabEvent("call_active", { callId: result.call_id, peerId });
       renderContacts();
       if (activeContactId) updateContactDetailActions();
-      openCallUI(peerId, "Calling…", "Waiting for NESS Voice on the recipient's device to display the call alert.");
+      openCallUI(peerId, "Calling…", "Calling the contact. A distinct ringback will indicate when their device is actively ringing.");
+      outgoingAudioUnlock.then(context => {
+        if (context && currentCall && currentCall.id === String(result.call_id) && currentCall.role === "caller") {
+          setOutgoingRingback("calling", context).catch(() => {});
+        }
+      }).catch(() => {});
       statusTimer = setInterval(pollCallStatus, 900);
       signalCursor = 0; startSignalPolling();
     } catch (err) {
@@ -3559,24 +3970,35 @@
   }
   async function pollCallStatus() {
     if (!currentCall || currentCall.role !== "caller") return;
+    const callId = String(currentCall.id);
+    if (statusPollInFlightCallId === callId) return;
+    statusPollInFlightCallId = callId;
     try {
-      const result = await postSigned(`/api/voip/calls/${encodeURIComponent(currentCall.id)}/status`, {});
+      const result = await postSigned(`/api/voip/calls/${encodeURIComponent(callId)}/status`, {}, { timeoutMs: 4500 });
+      // A late response for a previous call must never mutate the UI/media state
+      // of a newer call that has already replaced it.
+      if (!currentCall || String(currentCall.id) !== callId || currentCall.role !== "caller") return;
       const call = result.call;
       if (call.state === "ringing") {
         if (call.recipient_ring_audio_active) {
           currentCall.remoteAudioRinging = true;
           currentCall.remotePresented = true;
-          setCallPresentationPhase("ringing", "RINGING · PWA", "The recipient's foreground NESS Voice browser is rendering the ringtone. This is not a hardware/acoustic playback receipt; Android volume, silent mode and Do Not Disturb remain authoritative.");
+          setCallPresentationPhase("ringing", "RINGING · PWA", "The recipient's NESS Voice browser has confirmed foreground ringtone rendering.");
+          setOutgoingRingback("ringing").catch(() => {});
         } else if (call.recipient_alerted) {
           currentCall.remoteAudioRinging = false;
           currentCall.remotePresented = true;
-          setCallPresentationPhase("alert-presented", "ALERTED", "The invitation is displayed on the recipient's device, but active ringtone playback is not currently confirmed.");
-        } else if (currentCall.remoteAudioRinging) {
+          setCallPresentationPhase("alert-presented", "ALERTED", "The recipient's device has displayed the call alert; active ringtone playback is not yet confirmed.");
+          setOutgoingRingback("alerted").catch(() => {});
+        } else {
           currentCall.remoteAudioRinging = false;
-          setCallPresentationPhase("calling", "CALLING", "The recipient's foreground ringtone renderer is no longer active. Waiting for another alert signal.");
+          setCallPresentationPhase("calling", "CALLING", "Calling the recipient's NESS Voice identity.");
+          setOutgoingRingback("calling").catch(() => {});
         }
       }
       if (["accepted", "connected"].includes(call.state) && !currentCall.startRequested) {
+        stopOutgoingRingback();
+        currentCall.ringbackPhase = null;
         currentCall.startRequested = true;
         clearInterval(statusTimer); statusTimer = null;
         setCallPresentationPhase("connecting", "CONNECTING", "Contact answered · establishing encrypted media.");
@@ -3591,6 +4013,9 @@
         finishCall(call.end_reason || call.state, false);
       }
     } catch (err) { console.warn("Call status:", err.message); }
+    finally {
+      if (statusPollInFlightCallId === callId) statusPollInFlightCallId = null;
+    }
   }
   async function acceptIncoming(callId, callerId) {
     const contact = contacts[callerId];
@@ -3868,37 +4293,57 @@
   }
 
   async function cancelPendingCall() {
-    if (!currentCall || currentCall.role !== "caller") return;
+    if (!currentCall || currentCall.role !== "caller" || callCancelInFlight.has(String(currentCall.id))) return;
     const call = currentCall;
     const button = $("call-cancel-pending");
-    if (button) button.disabled = true;
+    callCancelInFlight.add(String(call.id));
+    if (button) {
+      button.disabled = true;
+      button.setAttribute("aria-busy", "true");
+      const label = button.querySelector("span");
+      if (label) label.textContent = "Cancelling…";
+    }
     try {
-      await postSigned(`/api/voip/calls/${encodeURIComponent(call.id)}/cancel`, {});
+      await postSigned(`/api/voip/calls/${encodeURIComponent(call.id)}/cancel`, {}, { timeoutMs: 6500 });
       finishCall("caller_cancelled", false);
       return;
     } catch (cancelError) {
-      // A status read resolves races where the recipient accepted at the same
-      // moment the caller pressed Cancel. Never close the UI unless the server
-      // confirms a terminal state or the connected call is successfully ended.
+      // The request may have reached the server even if its response was lost.
+      // Reconcile authoritative state, then retry exactly once while cancellable.
       try {
-        const snapshot = await postSigned(`/api/voip/calls/${encodeURIComponent(call.id)}/status`, {});
+        const snapshot = await postSigned(`/api/voip/calls/${encodeURIComponent(call.id)}/status`, {}, { timeoutMs: 5000 });
         const authoritative = snapshot.call || {};
         if (["cancelled", "rejected", "missed", "failed", "ended"].includes(authoritative.state)) {
           finishCall(authoritative.end_reason || authoritative.state, false);
           return;
         }
-        if (authoritative.state === "connected") {
-          await postSigned(`/api/voip/calls/${encodeURIComponent(call.id)}/end`, { reason: "user_cancelled" });
+        if (["ringing", "accepted"].includes(authoritative.state)) {
+          await postSigned(`/api/voip/calls/${encodeURIComponent(call.id)}/cancel`, {}, { timeoutMs: 6500 });
+          finishCall("caller_cancelled", false);
+          return;
+        }
+        if (authoritative.state === "connected" && currentCall && currentCall.id === call.id) {
+          await postSigned(`/api/voip/calls/${encodeURIComponent(call.id)}/end`, { reason: "user_cancelled" }, { timeoutMs: 6500 });
           finishCall("user_cancelled", false);
           return;
         }
+        throw new Error("The call is no longer in a cancellable state. Its current state is " +
+          String(authoritative.state || "unknown") + ".");
       } catch (reconcileError) {
-        toast(reconcileError.message || cancelError.message || "Could not cancel this call.", "error");
+        toast(reconcileError.message || cancelError.message || "Could not confirm call cancellation. Retry.", "error");
         return;
       }
-      toast(cancelError.message || "Could not cancel this call.", "error");
     } finally {
-      if (currentCall && currentCall.id === call.id && button) button.disabled = false;
+      callCancelInFlight.delete(String(call.id));
+      // Never leave the shared DOM button disabled because a status poll ended
+      // the original call while the cancel request was still in flight.
+      const newerCancelIsActive = currentCall && callCancelInFlight.has(String(currentCall.id));
+      if (button && !newerCancelIsActive) {
+        button.disabled = false;
+        button.removeAttribute("aria-busy");
+        const label = button.querySelector("span");
+        if (label) label.textContent = "Cancel call";
+      }
     }
   }
   async function reconcileAfterRestore() {
@@ -4071,7 +4516,11 @@
         const main = document.createElement("div"); main.className = "incoming-meta";
         const who = document.createElement("b"); who.textContent = known ? `${contactLabel(call.caller_id, known)} is calling` : "Incoming call · identity not pinned";
         const caption = document.createElement("span"); caption.className = "incoming-caption";
-        caption.textContent = known ? "Saved identity · signed signaling will be verified" : savedContact ? "Fingerprint review required before accepting" : "Only saved, verified contacts can be accepted";
+        const alertActiveForCall = Number(call.push_alert_posted_at || 0) > 0 ||
+          Boolean(activeIncomingRing && String(activeIncomingRing.callId) === String(call.call_id));
+        caption.textContent = alertActiveForCall
+          ? "Alert ringing · NESS SUITE is alerting this device"
+          : known ? "Saved identity · signed signaling will be verified" : savedContact ? "Fingerprint review required before accepting" : "Only saved, verified contacts can be accepted";
         const fp = document.createElement("small");
         fp.textContent = known ? `Identity · ${shortVoiceId(call.caller_id)}` : shortVoiceId(call.caller_id);
         main.append(who, caption, fp);
@@ -4095,8 +4544,10 @@
       });
       if (pendingIncomingCall) {
         const stillWaitingForPresentation = incomingCalls.find(call => String(call.call_id) === String(pendingIncomingCall.callId));
-        if (stillWaitingForPresentation && !$("call-modal-backdrop").hidden && !document.hidden) {
-          acknowledgeIncomingPresentation(pendingIncomingCall.callId);
+        if (stillWaitingForPresentation) {
+          pendingIncomingCall.pushAlertPostedAt = Number(stillWaitingForPresentation.push_alert_posted_at || pendingIncomingCall.pushAlertPostedAt || 0);
+          if (pendingIncomingCall.pushAlertPostedAt > 0 && !activeIncomingRing) markIncomingAlertRinging("system");
+          if (!$("call-modal-backdrop").hidden && !document.hidden) acknowledgeIncomingPresentation(pendingIncomingCall.callId);
         }
       }
       // Present the first invitation in the focused call manager. A browser-side
@@ -4108,7 +4559,10 @@
         const stillWaiting = incomingCalls.find(call => String(call.call_id) === String(pendingIncomingCall.callId));
         if (stillWaiting) openIncomingInviteUI(stillWaiting);
       }
-      setIncomingAvailability("incoming", `${incomingCalls.length} incoming call${incomingCalls.length === 1 ? "" : "s"} waiting.`);
+      const alertRinging = Boolean(activeIncomingRing) || incomingCalls.some(call => Number(call.push_alert_posted_at || 0) > 0);
+      setIncomingAvailability("incoming", alertRinging
+        ? `Alert ringing · ${incomingCalls.length} incoming call${incomingCalls.length === 1 ? "" : "s"} waiting.`
+        : `${incomingCalls.length} incoming call${incomingCalls.length === 1 ? "" : "s"} waiting · preparing device alert.`);
     } catch (err) {
       const root = $("incoming-list");
       root.replaceChildren();
@@ -4171,10 +4625,16 @@
   function setCallPresentationPhase(phase, status, detail) {
     const panel = $("active-call-panel");
     if (!panel) return;
-    panel.dataset.callPhase = String(phase || "idle");
-    if (currentCall) currentCall.presentationPhase = String(phase || "idle");
+    const normalized = String(phase || "idle");
+    panel.dataset.callPhase = normalized;
+    if (currentCall) currentCall.presentationPhase = normalized;
     if (status) $("call-live-state").textContent = String(status);
     if (detail) $("call-state-text").textContent = String(detail);
+    const title = $("active-call-title");
+    if (title) {
+      const titles = { calling: "Calling…", "alert-presented": "Alerting recipient…", ringing: "Ringing…", "incoming-alert-ringing": "Incoming call", connecting: "Connecting…", connected: "On call", reconnecting: "Reconnecting…" };
+      if (titles[normalized]) title.textContent = titles[normalized];
+    }
   }
 
   async function acknowledgeIncomingPresentation(callId) {
@@ -4202,12 +4662,25 @@
     }
   }
 
+  function markIncomingAlertRinging(source) {
+    if (!pendingIncomingCall) return;
+    const detail = source === "system"
+      ? "The incoming-call alert reached this device. Its tone and vibration follow the notification settings selected for NESS SUITE."
+      : "NESS Voice is playing the incoming-call tone on this device. Volume and quiet-mode settings remain under your control.";
+    setCallPresentationPhase(source === "system" ? "incoming-alert-ringing" : "incoming-ringing-audio", "ALERT RINGING", detail);
+  }
+
   function openIncomingInviteUI(call) {
     if (!call || currentCall || tabActiveCall) return;
     const callerId = String(call.caller_id || "");
     const savedContact = contacts[callerId] && !blockedIds.has(callerId) ? contacts[callerId] : null;
     const trusted = Boolean(savedContact && Number(savedContact.fingerprintConfirmedAt) > 0);
-    pendingIncomingCall = { callId: String(call.call_id), callerId: callerId };
+    pendingIncomingCall = {
+      callId: String(call.call_id), callerId: callerId,
+      pushEventId: String(call.push_event_id || ""),
+      pushExpiresAt: Number(call.push_expires_at || 0),
+      pushAlertPostedAt: Number(call.push_alert_posted_at || 0)
+    };
     const panel = $("active-call-panel");
     panel.hidden = false;
     panel.dataset.direction = "incoming";
@@ -4218,7 +4691,11 @@
     setVoiceIcon("call-direction-icon", "call-incoming");
     $("call-direction-label").textContent = "Incoming";
     $("call-peer-label").textContent = contactLabel(callerId, savedContact);
-    setCallPresentationPhase("incoming-ringing", "INCOMING", trusted ? "A trusted contact is calling you." : "This caller is not yet verified.");
+    if (pendingIncomingCall.pushAlertPostedAt > 0) {
+      setCallPresentationPhase("incoming-alert-ringing", "ALERT RINGING", "The incoming-call alert reached this device. Its sound and vibration follow the notification settings selected for NESS SUITE.");
+    } else {
+      setCallPresentationPhase("incoming-ringing", "INCOMING", trusted ? "A trusted contact is calling you. Preparing this device’s call alert." : "An incoming call is waiting. The caller’s identity has not been verified.");
+    }
     $("call-timer").hidden = true;
     $("incoming-call-actions").hidden = false;
     $("incoming-identity-state").dataset.state = trusted ? "verified" : "unverified";
@@ -4232,6 +4709,13 @@
     $("incoming-call-actions").querySelector(".incoming-modal-buttons").dataset.trusted = trusted ? "true" : "false";
     $("call-pending-actions").hidden = true;
     $("call-live-controls").hidden = true;
+    const cancelButton = $("call-cancel-pending");
+    if (cancelButton) {
+      cancelButton.disabled = false;
+      cancelButton.removeAttribute("aria-busy");
+      const cancelLabel = cancelButton.querySelector("span");
+      if (cancelLabel) cancelLabel.textContent = "Cancel call";
+    }
     showCallModal(trusted ? "accept-incoming-modal" : "decline-incoming-modal");
     try { if (navigator.vibrate) navigator.vibrate([180, 90, 180]); } catch (_) {}
     const presentedCallId = String(call.call_id);
@@ -4239,7 +4723,20 @@
       if (pendingIncomingCall && pendingIncomingCall.callId === presentedCallId &&
           !$("call-modal-backdrop").hidden && !document.hidden) {
         acknowledgeIncomingPresentation(presentedCallId);
-        startIncomingRingtone(presentedCallId).catch(err => console.warn("Incoming ringtone:", err && err.message));
+        startIncomingRingtone(presentedCallId).then(started => {
+          // A pending call must never become silent just because Web Audio is
+          // disabled, not user-unlocked, suspended by Android, or unavailable.
+          // Hand the alert to the OS notification surface as a fallback.
+          if (!started && pendingIncomingCall && pendingIncomingCall.callId === presentedCallId) {
+            return handoffPendingCallToSystemNotification(pendingIncomingCall);
+          }
+          return started;
+        }).catch(err => {
+          console.warn("Incoming ringtone:", err && err.message);
+          if (pendingIncomingCall && pendingIncomingCall.callId === presentedCallId) {
+            handoffPendingCallToSystemNotification(pendingIncomingCall).catch(() => {});
+          }
+        });
       }
     });
   }
@@ -4262,6 +4759,13 @@
     $("incoming-call-actions").hidden = true;
     $("call-pending-actions").hidden = isIncoming || Boolean(currentCall && currentCall.startRequested);
     $("call-live-controls").hidden = true;
+    const cancelButton = $("call-cancel-pending");
+    if (cancelButton) {
+      cancelButton.disabled = false;
+      cancelButton.removeAttribute("aria-busy");
+      const cancelLabel = cancelButton.querySelector("span");
+      if (cancelLabel) cancelLabel.textContent = "Cancel call";
+    }
     audioMuted = false;
     $("mute-call").setAttribute("aria-pressed", "false");
     $("mute-call").setAttribute("aria-label", "Mute microphone");
@@ -4351,6 +4855,7 @@
   function finishCall(reason, refresh) {
     if (!currentCall && $("active-call-panel").hidden && $("call-modal-backdrop").hidden) return;
     if (activeIncomingRing) stopIncomingRingtone(activeIncomingRing.callId, { notifyServer: true, reason: "call_finished" });
+    if (activeOutgoingRingback) stopOutgoingRingback();
     const finishedCallId = currentCall && currentCall.id;
     if (finishedCallId && window.NessMediaEngineAuthority &&
         typeof window.NessMediaEngineAuthority.release === "function") {
@@ -4384,6 +4889,13 @@
     $("incoming-call-actions").hidden = true;
     $("call-pending-actions").hidden = true;
     $("call-live-controls").hidden = true;
+    const cancelButton = $("call-cancel-pending");
+    if (cancelButton) {
+      cancelButton.disabled = false;
+      cancelButton.removeAttribute("aria-busy");
+      const cancelLabel = cancelButton.querySelector("span");
+      if (cancelLabel) cancelLabel.textContent = "Cancel call";
+    }
     $("call-timer").hidden = true;
     pendingIncomingCall = null;
     hideCallModal(true);
@@ -4416,12 +4928,16 @@
     const panel = $("native-device-management");
     const button = $("pair-native-device");
     const alertsButton = $("enable-native-call-alerts");
+    const readinessButton = $("check-native-call-readiness");
+    const batterySettingsButton = $("open-background-call-settings");
+    const callNotificationSettingsButton = $("open-call-notification-settings");
+    const readinessStatus = $("native-call-readiness-status");
     const status = $("native-device-status");
     const list = $("native-device-list");
     const count = $("native-device-count");
     const nativeBridge = window.NessSuiteNativeBridge;
     const platformBridge = window.NessPlatformBridge;
-    if (!panel || !button || !alertsButton || !status || !list || !nativeBridge || !platformBridge) return;
+    if (!panel || !button || !alertsButton || !readinessButton || !batterySettingsButton || !callNotificationSettingsButton || !readinessStatus || !status || !list || !nativeBridge || !platformBridge) return;
     let runtime;
     try { runtime = await platformBridge.initialize(); } catch (_) { return; }
     if (!runtime || runtime.runtime !== "native" || typeof nativeBridge.getDeviceIdentity !== "function" ||
@@ -4485,6 +5001,78 @@
     async function refreshNativeDevices(currentDeviceId) {
       const result = await postSigned("/api/voip/native/devices", {});
       renderDevices(Array.isArray(result.devices) ? result.devices : [], currentDeviceId || "");
+    }
+
+    async function refreshNativeCallReadiness() {
+      readinessButton.disabled = true;
+      readinessStatus.textContent = "Checking the native push and Android background settings…";
+      try {
+        const result = await platformBridge.getCallAlertDiagnostics();
+        if (!result || result.success !== true || !result.diagnostics) {
+          readinessStatus.textContent = "Native call diagnostics are unavailable in this app build.";
+          return;
+        }
+        const d = result.diagnostics;
+        const issues = [];
+        if (d.firebaseConfigured !== true) issues.push("This installed app build has no Firebase Android client configuration. It must be rebuilt with the matching google-services.json.");
+        if (d.paired !== true) issues.push("This installation is not paired with your NESS Voice identity.");
+        if (d.pushRegistration !== "registered") issues.push("The native push token is not registered yet.");
+        if (d.notificationPermission !== "granted") issues.push("Android notification permission is not enabled.");
+        if (d.notificationChannelImportance === "none" || d.notificationChannelImportance === "min" || d.notificationChannelImportance === "low") issues.push("The NESS Voice call notification channel is disabled or too quiet.");
+        if (d.notificationChannelSoundEnabled === false) issues.push("The NESS Voice call notification channel has no audible ringtone. Open call notification settings and enable sound.");
+        if (d.notificationChannelVibrationEnabled === false) issues.push("Vibration is disabled for the NESS Voice call notification channel.");
+        if (d.fullScreenIntentAllowed === false) issues.push("Android full-screen call presentation is not allowed.");
+        if (d.batteryOptimizationExempt === false) issues.push("Battery optimization may delay native background execution. Allow unrestricted battery use for NESS SUITE.");
+        if (d.powerSaveMode === true) issues.push("Android Battery Saver is currently enabled.");
+        if (d.ringerMode === "silent") issues.push("The phone is in silent mode. Android will not play the NESS Voice call ringtone until sound is restored.");
+        if (d.ringerMode === "vibrate") issues.push("The phone is in vibration mode. Calls may vibrate without an audible ringtone.");
+        readinessStatus.textContent = issues.length
+          ? issues.join(" ") + " On some Android devices, also allow NESS SUITE Auto-start and background activity in the manufacturer's app-management settings."
+          : "Native push registration and Android call-alert prerequisites are ready. This is a configuration check, not proof of an actual incoming push delivery. On some Android devices, also allow NESS SUITE Auto-start and background activity in the manufacturer's app-management settings.";
+      } catch (_) {
+        readinessStatus.textContent = "Could not complete the background call readiness check. Reopen NESS Voice and try again.";
+      } finally {
+        readinessButton.disabled = false;
+      }
+    }
+
+    readinessButton.addEventListener("click", refreshNativeCallReadiness);
+    const isAndroidNative = runtime.platform === "android";
+    // These settings screens exist only in the Android native host. Never expose
+    // dead Android controls in a browser PWA or an iOS WebView.
+    batterySettingsButton.hidden = !isAndroidNative;
+    callNotificationSettingsButton.hidden = !isAndroidNative || typeof nativeBridge.openCallNotificationSettings !== "function";
+
+    if (isAndroidNative) {
+      batterySettingsButton.addEventListener("click", async () => {
+        batterySettingsButton.disabled = true;
+        try {
+          const result = await platformBridge.openBackgroundCallSettings();
+          if (!result || result.success !== true) throw new Error("Android battery settings could not be opened.");
+          readinessStatus.textContent = "In Android Battery settings, review NESS SUITE background restrictions. Then return and check readiness again.";
+        } catch (error) {
+          readinessStatus.textContent = error.message || "Android battery settings could not be opened.";
+        } finally {
+          batterySettingsButton.disabled = false;
+        }
+      });
+    }
+
+    if (!callNotificationSettingsButton.hidden) {
+      callNotificationSettingsButton.addEventListener("click", async () => {
+        callNotificationSettingsButton.disabled = true;
+        try {
+          // The settings intent is exposed by the authenticated native host adapter,
+          // not by NessPlatformBridge (which deliberately exposes capability-safe APIs).
+          const result = await nativeBridge.openCallNotificationSettings();
+          if (!result || result.success !== true) throw new Error("Android call notification settings could not be opened.");
+          readinessStatus.textContent = "Review the NESS Voice channel: notifications enabled, sound enabled, vibration enabled, and lock-screen presentation allowed where supported.";
+        } catch (error) {
+          readinessStatus.textContent = error.message || "Android call notification settings could not be opened.";
+        } finally {
+          callNotificationSettingsButton.disabled = false;
+        }
+      });
     }
 
     button.addEventListener("click", async () => {
@@ -4572,6 +5160,7 @@
     try {
       const local = await nativeBridge.getDeviceIdentity();
       await refreshNativeDevices(local && local.success === true ? local.device_id : "");
+      await refreshNativeCallReadiness();
     } catch (error) {
       status.textContent = "Native installation inventory is unavailable. Pairing remains disabled until the device key can be verified.";
       button.disabled = true;
@@ -4583,34 +5172,43 @@
     const bridge = window.NessPlatformBridge;
     if (!target) return;
     if (!bridge || typeof bridge.initialize !== "function") {
-      target.textContent = "Platform diagnostics are unavailable. NESS Voice will continue with its existing browser alert path.";
+      const context = getDeviceNotificationContext();
+      target.textContent = isStandaloneDisplayMode()
+        ? "NESS SUITE is installed as a web app. Background calls use permission for the NESS SUITE website, managed by " + context.browser + ". Check the sender on a test alert: browser-labelled alerts use the browser’s site settings; alerts labelled NESS SUITE use its device app settings."
+        : "NESS SUITE is running in a browser. Background calls use this site’s notification permission and the browser’s device notification settings.";
       return;
     }
     bridge.initialize().then(state => {
       if (!state || !state.capabilities) {
-        target.textContent = "Platform capability status is unavailable. The browser alert path remains active.";
+        const context = getDeviceNotificationContext();
+        target.textContent = isStandaloneDisplayMode()
+          ? "Installed web app. Background calls use the NESS SUITE website permission managed by " + context.browser + ". Use device app settings only when Android attributes the alert to NESS SUITE itself; browser-labelled alerts follow the browser’s site permission."
+          : "Browser session. Background calls use the NESS SUITE website permission and the browser’s device notification settings.";
         return;
       }
       if (state.runtime === "native") {
         if (state.capabilities.nativeIncomingCallAlerts) {
-          target.textContent = `Integrated NESS SUITE ${state.platform} runtime detected. Native call-alert adapter is present; device permission, pairing and push registration are separate requirements.`;
+          target.textContent = `NESS SUITE device integration is available on ${state.platform}. Notification permission and call-alert registration must also be enabled.`;
         } else {
-          target.textContent = `Integrated NESS SUITE ${state.platform} runtime detected, but its native call-alert adapter is incomplete. Using the browser fallback; native background ringing is not claimed.`;
+          target.textContent = `NESS SUITE is using its web notification service on this ${state.platform} installation. Device notification settings control sound, vibration and lock-screen presentation.`;
         }
         return;
       }
-      const platform = state.platformIsHint && state.platform !== "unknown"
-        ? ` The browser reports ${state.platform}.`
-        : "";
-      const audio = state.web && state.web.foregroundWebAudio
-        ? "Foreground Web Audio is available."
-        : "Foreground Web Audio is unavailable in this browser context.";
-      const push = state.web && state.web.webPushApi
-        ? "The browser Push API is available; server setup and user permission are still required."
-        : "The browser Push API is unavailable in this context.";
-      target.textContent = `NESS SUITE is running as a web app.${platform} ${audio} ${push} Native call-alert integration is not present in this runtime.`;
+      const installed = isStandaloneDisplayMode();
+      const pushAvailable = Boolean(state.web && state.web.webPushApi);
+      if (!pushAvailable) {
+        target.textContent = "Background call notifications are not supported in this browser context. Calls remain available while NESS Voice is open.";
+        return;
+      }
+      const context = getDeviceNotificationContext();
+      target.textContent = installed
+        ? "Installed web app. Background calls use permission for the NESS SUITE website, managed by " + context.browser + ". If Android shows the alert sender as " + context.browser + " plus the website address, use that browser’s site settings; use NESS SUITE app settings only when the sender is NESS SUITE."
+        : "Browser session. Background calls use the NESS SUITE website permission and push connection; the browser and device control sound, vibration and interruption.";
     }).catch(() => {
-      target.textContent = "Platform diagnostics could not be completed. NESS Voice will continue with its existing browser alert path.";
+      const context = getDeviceNotificationContext();
+      target.textContent = isStandaloneDisplayMode()
+        ? "Installed web app. " + context.browser + " manages permission for NESS SUITE website notifications. Check the sender name on a test alert before changing device app settings."
+        : "Browser session. The browser manages permission for NESS SUITE website notifications; device settings control their presentation.";
     });
   }
 
@@ -5238,6 +5836,7 @@
     completeStandaloneIdentityGate();
   }
   async function bootstrap() {
+    try { localStorage.removeItem("ness_voice_call_ready_screen_lock_v1"); } catch (_) {}
     setupUi();
     // Resolve the native/web boundary before identity initialization. Native
     // WebViews have an isolated IndexedDB store; detecting them only after

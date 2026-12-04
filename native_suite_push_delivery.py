@@ -35,7 +35,10 @@ def _fcm_send(token: str, app_id: str, data: dict[str, Any], ttl: int) -> tuple[
         "message": {
             "token": token,
             "data": {str(k): str(v) for k, v in data.items()},
-            "android": {"priority": "NORMAL", "ttl": f"{max(60, min(7 * 86400, int(ttl)))}s"},
+            # Preserve the outbox's actual expiry. Clamping to 60 seconds can
+            # extend a nearly-expired business event beyond its authorization
+            # window; the client still enforces expires_at as a second gate.
+            "android": {"priority": "NORMAL", "ttl": f"{max(1, min(7 * 86400, int(ttl)))}s"},
         }
     }
     req = URLRequest(
@@ -113,7 +116,7 @@ def _apns_send(token: str, app_id: str, data: dict[str, Any], ttl: int) -> tuple
         "apns-priority": "10",
         "apns-topic": app_id,
         "apns-collapse-id": event_id,
-        "apns-expiration": str(int(time.time()) + max(60, min(7 * 86400, int(ttl)))),
+        "apns-expiration": str(int(time.time()) + max(1, min(7 * 86400, int(ttl)))),
         "content-type": "application/json",
     }
     with httpx.Client(http2=True, timeout=8.0) as client:

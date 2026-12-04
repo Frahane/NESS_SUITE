@@ -1,0 +1,1419 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "NESS Burn Public API",
+    "version": "1.0.0",
+    "description": "Paid 30-day Developer API Month entitlement. Payments settle in NCH. API uploads must be encrypted client-side; link decryption keys remain in recipient URL fragments and are never sent to this service.",
+    "contact": {
+      "name": "NESS Burn API Operations"
+    }
+  },
+  "servers": [
+    {
+      "url": "/",
+      "description": "Current NESS Suite origin; HTTPS is required in production."
+    }
+  ],
+  "tags": [
+    {
+      "name": "Commercial",
+      "description": "NCH purchase, verification and license management."
+    },
+    {
+      "name": "Developer API",
+      "description": "Versioned, license-scoped Burn resources."
+    },
+    {
+      "name": "Webhooks",
+      "description": "Signed event subscriptions and delivery lifecycle."
+    },
+    {
+      "name": "Sandbox",
+      "description": "Isolated synthetic test environment; never settles NCH or creates production drops."
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "BurnApiKey": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "nburn_live_<key-id>.<secret>"
+      },
+      "BurnSandboxKey": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "nburn_test_<key-id>.<secret>"
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": [
+          "success",
+          "error"
+        ],
+        "properties": {
+          "success": {
+            "const": false
+          },
+          "error": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "LicenseCredentials": {
+        "type": "object",
+        "required": [
+          "license_id",
+          "license_secret"
+        ],
+        "properties": {
+          "license_id": {
+            "type": "string",
+            "minLength": 20,
+            "maxLength": 64
+          },
+          "license_secret": {
+            "type": "string",
+            "minLength": 43,
+            "maxLength": 43,
+            "writeOnly": true
+          }
+        }
+      },
+      "BurnApiCatalog": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "available",
+          "availability_reasons",
+          "plan",
+          "price_nch",
+          "duration_days",
+          "limits"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Operator sales/API switch."
+          },
+          "available": {
+            "type": "boolean",
+            "description": "True only when every sale-readiness prerequisite is satisfied."
+          },
+          "availability_reasons": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "sales_disabled",
+                "key_pepper_missing",
+                "price_not_positive",
+                "upload_limit_mismatch",
+                "monthly_quota_below_drop_limit",
+                "invalid_commercial_configuration"
+              ]
+            },
+            "description": "Safe reason codes; never contains secret values."
+          },
+          "plan": {
+            "const": "month"
+          },
+          "label": {
+            "type": "string"
+          },
+          "price_nch": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "duration_days": {
+            "const": 30
+          },
+          "limits": {
+            "type": "object",
+            "properties": {
+              "requests_per_minute": {
+                "type": "integer"
+              },
+              "requests_per_month": {
+                "type": "integer"
+              },
+              "drops_per_month": {
+                "type": "integer"
+              },
+              "bytes_per_month": {
+                "type": "integer"
+              },
+              "max_keys": {
+                "type": "integer"
+              },
+              "max_files_per_drop": {
+                "type": "integer"
+              },
+              "max_drop_bytes": {
+                "type": "integer"
+              }
+            }
+          },
+          "drop_plan": {
+            "const": "month"
+          },
+          "drop_ttl_minutes": {
+            "type": "integer"
+          },
+          "drop_max_size_mb": {
+            "type": "integer"
+          },
+          "drop_max_downloads": {
+            "type": "integer"
+          },
+          "docs_path": {
+            "type": "string"
+          }
+        }
+      },
+      "PaymentIntentRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "license_id": {
+            "type": "string",
+            "minLength": 20,
+            "maxLength": 64
+          },
+          "license_secret": {
+            "type": "string",
+            "minLength": 43,
+            "maxLength": 43,
+            "writeOnly": true
+          }
+        },
+        "description": "Send an empty object for a new license, or both fields for renewal."
+      },
+      "PaymentIntent": {
+        "type": "object",
+        "required": [
+          "success",
+          "intent_id",
+          "license_id",
+          "amount_nch",
+          "pay_address",
+          "expires_at"
+        ],
+        "properties": {
+          "success": {
+            "const": true
+          },
+          "product": {
+            "const": "burn_api"
+          },
+          "plan": {
+            "const": "month"
+          },
+          "intent_id": {
+            "type": "string"
+          },
+          "license_id": {
+            "type": "string"
+          },
+          "license_secret": {
+            "type": "string",
+            "writeOnly": true,
+            "description": "Only returned for a new license."
+          },
+          "amount_nch": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "pay_address": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "subscription_days": {
+            "const": 30
+          }
+        }
+      },
+      "PaymentVerificationRequest": {
+        "type": "object",
+        "required": [
+          "license_id",
+          "license_secret",
+          "intent_id",
+          "tx_hash"
+        ],
+        "properties": {
+          "license_id": {
+            "type": "string"
+          },
+          "license_secret": {
+            "type": "string",
+            "writeOnly": true
+          },
+          "intent_id": {
+            "type": "string"
+          },
+          "tx_hash": {
+            "type": "string",
+            "pattern": "^[a-fA-F0-9]{64}$"
+          }
+        }
+      },
+      "ApiKeyIssue": {
+        "type": "object",
+        "required": [
+          "key_id",
+          "api_key",
+          "label",
+          "scopes"
+        ],
+        "properties": {
+          "key_id": {
+            "type": "string"
+          },
+          "api_key": {
+            "type": "string",
+            "writeOnly": true
+          },
+          "label": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "drops:delete",
+                "drops:read",
+                "drops:write"
+              ]
+            }
+          }
+        }
+      },
+      "KeyUsage": {
+        "type": "object",
+        "properties": {
+          "requests": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "drops_created": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "bytes_uploaded": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "WebhookCreateRequest": {
+        "type": "object",
+        "required": [
+          "license_id",
+          "license_secret",
+          "action",
+          "url",
+          "events"
+        ],
+        "properties": {
+          "license_id": {
+            "type": "string"
+          },
+          "license_secret": {
+            "type": "string",
+            "writeOnly": true
+          },
+          "action": {
+            "const": "create"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^https://"
+          },
+          "events": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "enum": [
+                "drop.created",
+                "drop.deleted",
+                "key.created",
+                "key.revoked",
+                "license.renewed",
+                "license.revoked"
+              ]
+            }
+          }
+        }
+      },
+      "WebhookDelivery": {
+        "type": "object",
+        "properties": {
+          "endpoint_id": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "pending": {
+            "type": "integer"
+          },
+          "delivered": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          }
+        }
+      },
+      "SandboxSession": {
+        "type": "object",
+        "required": [
+          "success",
+          "api_key",
+          "expires_at",
+          "mode"
+        ],
+        "properties": {
+          "success": {
+            "const": true
+          },
+          "api_key": {
+            "type": "string",
+            "writeOnly": true
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "mode": {
+            "const": "isolated_sandbox"
+          }
+        }
+      },
+      "SandboxDropRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "filename"
+        ],
+        "properties": {
+          "filename": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10485760
+          },
+          "content_type": {
+            "type": "string",
+            "maxLength": 100
+          }
+        },
+        "description": "Metadata-only simulated drop. No file bytes or production storage are accepted."
+      },
+      "DropFile": {
+        "type": "object",
+        "properties": {
+          "filename": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer"
+          },
+          "content_type": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        }
+      },
+      "Drop": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string"
+          },
+          "plan": {
+            "const": "month"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DropFile"
+            }
+          },
+          "share_path": {
+            "type": "string"
+          },
+          "total_bytes": {
+            "type": "integer"
+          }
+        }
+      },
+      "DropCreated": {
+        "type": "object",
+        "required": [
+          "success",
+          "token",
+          "plan",
+          "files",
+          "share_path",
+          "encrypted"
+        ],
+        "properties": {
+          "success": {
+            "const": true
+          },
+          "token": {
+            "type": "string"
+          },
+          "plan": {
+            "const": "month"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "max_downloads": {
+            "type": "integer"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DropFile"
+            }
+          },
+          "total_bytes": {
+            "type": "integer"
+          },
+          "share_path": {
+            "type": "string"
+          },
+          "encrypted": {
+            "const": true
+          },
+          "enc_meta": {
+            "type": "object"
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      },
+      "DropDetailResponse": {
+        "type": "object",
+        "required": [
+          "success",
+          "drop",
+          "enc_meta"
+        ],
+        "properties": {
+          "success": {
+            "const": true
+          },
+          "drop": {
+            "$ref": "#/components/schemas/Drop"
+          },
+          "enc_meta": {
+            "type": "object"
+          }
+        }
+      },
+      "DropListResponse": {
+        "type": "object",
+        "required": [
+          "success",
+          "items",
+          "limit"
+        ],
+        "properties": {
+          "success": {
+            "const": true
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Drop"
+            }
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "usage": {
+            "type": "object"
+          }
+        }
+      },
+      "DropDeleteResponse": {
+        "type": "object",
+        "required": [
+          "success",
+          "token",
+          "revoked"
+        ],
+        "properties": {
+          "success": {
+            "const": true
+          },
+          "token": {
+            "type": "string"
+          },
+          "revoked": {
+            "const": true
+          }
+        }
+      }
+    },
+    "parameters": {
+      "DropToken": {
+        "name": "token",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 64
+        }
+      }
+    }
+  },
+  "paths": {
+    "/api/burn/api/intent": {
+      "post": {
+        "tags": [
+          "Commercial"
+        ],
+        "operationId": "createBurnApiMonthIntent",
+        "summary": "Create or renew Developer API Month",
+        "description": "Creates a 15-minute NCH payment intent. New license recovery secret is returned once; store it offline before payment. Price is configured by the operator.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PaymentIntentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Unique NCH payment intent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentIntent"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Invalid license credentials"
+          },
+          "429": {
+            "description": "Intent rate limit"
+          },
+          "503": {
+            "description": "API or payment configuration unavailable"
+          }
+        }
+      }
+    },
+    "/api/burn/api/verify": {
+      "post": {
+        "tags": [
+          "Commercial"
+        ],
+        "operationId": "verifyBurnApiMonthPayment",
+        "summary": "Verify an NCH payment and activate the entitlement",
+        "description": "Verifies the supplied transaction against the configured NCH explorer, then rechecks the exact payment amount, receiving address and expiry under a SQLite write lock before atomically claiming the TXID and committing the license, payment, key and webhook outbox. Repeating an already successful verification is side-effect free and never rotates keys. Use the explicit key rotation operation if a one-time key response was lost.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PaymentVerificationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Activated, renewed or already verified"
+          },
+          "400": {
+            "description": "Invalid transaction request"
+          },
+          "403": {
+            "description": "Invalid recovery credentials"
+          },
+          "409": {
+            "description": "Transaction already used or verified payment snapshot, amount or state changed"
+          },
+          "410": {
+            "description": "Payment intent expired"
+          },
+          "503": {
+            "description": "NCH explorer unavailable"
+          }
+        }
+      }
+    },
+    "/api/burn/api/status": {
+      "post": {
+        "tags": [
+          "Commercial"
+        ],
+        "operationId": "getBurnApiLicenseStatus",
+        "summary": "Read license and usage status",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LicenseCredentials"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "License and period usage"
+          },
+          "403": {
+            "description": "Invalid recovery credentials"
+          }
+        }
+      }
+    },
+    "/api/burn/api/keys": {
+      "post": {
+        "tags": [
+          "Commercial"
+        ],
+        "operationId": "manageBurnApiKeys",
+        "summary": "Create, list, revoke or rotate keys; revoke license",
+        "description": "JSON body includes license_id, license_secret and action. Create additionally accepts label and scopes; revoke accepts key_id. Rotate revokes all active keys and returns one new key. Revoke_license is permanent.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/LicenseCredentials"
+                  }
+                ],
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "list",
+                      "create",
+                      "revoke",
+                      "rotate",
+                      "revoke_license"
+                    ]
+                  },
+                  "key_id": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "scopes": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "drops:delete",
+                        "drops:read",
+                        "drops:write"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Management operation result; newly issued key appears only once"
+          },
+          "402": {
+            "description": "Subscription inactive"
+          },
+          "403": {
+            "description": "Invalid recovery credentials"
+          },
+          "409": {
+            "description": "Active key limit reached"
+          }
+        }
+      }
+    },
+    "/api/burn/api/webhooks": {
+      "post": {
+        "tags": [
+          "Webhooks"
+        ],
+        "operationId": "manageBurnApiWebhooks",
+        "summary": "List, create, test or disable signed webhook endpoints",
+        "description": "Management uses license recovery credentials. Create returns the HMAC signing secret once. HTTPS URLs must use an exact operator-allowlisted hostname that resolves only to public IP addresses. Delivery pins the connection to a validated IP and never follows redirects.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "license_id",
+                  "license_secret",
+                  "action"
+                ],
+                "properties": {
+                  "license_id": {
+                    "type": "string"
+                  },
+                  "license_secret": {
+                    "type": "string",
+                    "writeOnly": true
+                  },
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "list",
+                      "create",
+                      "test",
+                      "disable"
+                    ]
+                  },
+                  "endpoint_id": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string",
+                    "format": "uri"
+                  },
+                  "events": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "drop.created",
+                        "drop.deleted",
+                        "key.created",
+                        "key.revoked",
+                        "license.renewed",
+                        "license.revoked"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Endpoint listing or management result"
+          },
+          "201": {
+            "description": "Endpoint created; signing secret displayed once"
+          },
+          "202": {
+            "description": "Test delivery queued"
+          },
+          "400": {
+            "description": "Invalid or non-allowlisted endpoint"
+          },
+          "402": {
+            "description": "Subscription inactive"
+          },
+          "403": {
+            "description": "Invalid license credentials"
+          },
+          "503": {
+            "description": "Webhook capability disabled or encryption key missing"
+          }
+        }
+      }
+    },
+    "/api/v1/burn/sandbox/session": {
+      "post": {
+        "tags": [
+          "Sandbox"
+        ],
+        "operationId": "createBurnSandboxSession",
+        "summary": "Create a short-lived isolated test credential",
+        "description": "Operator-controlled feature. No NCH settlement, paid license, real file upload or production Burn drop is created.",
+        "responses": {
+          "201": {
+            "description": "Sandbox bearer key displayed once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxSession"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Sandbox disabled"
+          },
+          "429": {
+            "description": "Session creation rate limited"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Sandbox"
+        ],
+        "operationId": "revokeBurnSandboxSession",
+        "summary": "Revoke a sandbox credential and invalidate its synthetic drops",
+        "security": [
+          {
+            "BurnSandboxKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Credential revoked; repeated calls are idempotent"
+          },
+          "401": {
+            "description": "Invalid sandbox token"
+          },
+          "404": {
+            "description": "Sandbox disabled"
+          }
+        }
+      }
+    },
+    "/api/v1/burn/sandbox/status": {
+      "get": {
+        "tags": [
+          "Sandbox"
+        ],
+        "operationId": "getBurnSandboxStatus",
+        "security": [
+          {
+            "BurnSandboxKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Sandbox-only usage and expiry"
+          },
+          "401": {
+            "description": "Invalid sandbox token"
+          }
+        }
+      }
+    },
+    "/api/v1/burn/sandbox/drops": {
+      "get": {
+        "tags": [
+          "Sandbox"
+        ],
+        "operationId": "listBurnSandboxDrops",
+        "security": [
+          {
+            "BurnSandboxKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Synthetic sandbox records only"
+          },
+          "401": {
+            "description": "Invalid sandbox token"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Sandbox"
+        ],
+        "operationId": "createBurnSandboxDrop",
+        "security": [
+          {
+            "BurnSandboxKey": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SandboxDropRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Synthetic metadata-only drop"
+          },
+          "400": {
+            "description": "Invalid sandbox input"
+          },
+          "429": {
+            "description": "Sandbox daily quota exceeded"
+          }
+        }
+      }
+    },
+    "/api/v1/burn/sandbox/drops/{drop_id}": {
+      "get": {
+        "tags": [
+          "Sandbox"
+        ],
+        "operationId": "getBurnSandboxDrop",
+        "security": [
+          {
+            "BurnSandboxKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "drop_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Synthetic drop details"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "410": {
+            "description": "Expired"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Sandbox"
+        ],
+        "operationId": "deleteBurnSandboxDrop",
+        "security": [
+          {
+            "BurnSandboxKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "drop_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Synthetic drop deleted"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v1/burn/openapi.json": {
+      "get": {
+        "tags": [
+          "Developer API"
+        ],
+        "operationId": "getBurnApiOpenApi",
+        "summary": "Read the OpenAPI contract",
+        "responses": {
+          "200": {
+            "description": "OpenAPI 3.1 document"
+          }
+        }
+      }
+    },
+    "/api/v1/burn/catalog": {
+      "get": {
+        "tags": [
+          "Developer API"
+        ],
+        "operationId": "getBurnApiCatalog",
+        "summary": "Read public Developer API Month price, availability and quotas",
+        "responses": {
+          "200": {
+            "description": "Public commercial catalog and safe sale-readiness reason codes; contains no credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "product"
+                  ],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "product": {
+                      "$ref": "#/components/schemas/BurnApiCatalog"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit"
+          }
+        }
+      }
+    },
+    "/api/v1/burn/health": {
+      "get": {
+        "tags": [
+          "Developer API"
+        ],
+        "operationId": "burnApiLiveness",
+        "summary": "Public liveness only",
+        "responses": {
+          "200": {
+            "description": "Process is serving requests"
+          }
+        }
+      }
+    },
+    "/api/v1/burn/status": {
+      "get": {
+        "tags": [
+          "Developer API"
+        ],
+        "operationId": "getBurnApiUsage",
+        "security": [
+          {
+            "BurnApiKey": []
+          }
+        ],
+        "summary": "Read current license usage and limits",
+        "responses": {
+          "200": {
+            "description": "License and quotas"
+          },
+          "401": {
+            "description": "Invalid API key"
+          },
+          "402": {
+            "description": "Subscription inactive"
+          },
+          "429": {
+            "description": "Quota or rate limit"
+          }
+        }
+      }
+    },
+    "/api/v1/burn/drops": {
+      "get": {
+        "tags": [
+          "Developer API"
+        ],
+        "operationId": "listBurnDrops",
+        "security": [
+          {
+            "BurnApiKey": []
+          }
+        ],
+        "summary": "List active drops owned by this license",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 20
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "format": "date-time"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Owned active drops",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DropListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid API key"
+          },
+          "403": {
+            "description": "Missing drops:read scope"
+          },
+          "429": {
+            "description": "Quota or rate limit"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Developer API"
+        ],
+        "operationId": "createBurnDrop",
+        "security": [
+          {
+            "BurnApiKey": []
+          }
+        ],
+        "summary": "Create a client-encrypted Month drop",
+        "description": "API v1 accepts link-mode envelope only. The AES-GCM link key must remain client-side and be appended to the share URL fragment. The server does not receive it.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Unique key for this logical upload. Repeating the exact same ciphertext/envelope/policy returns the original result without creating or charging a second drop; reusing the key with a different request returns 409.",
+            "schema": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9._:-]+$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "files",
+                  "enc_meta"
+                ],
+                "properties": {
+                  "files": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "binary"
+                    }
+                  },
+                  "enc_meta": {
+                    "type": "string",
+                    "description": "JSON serialized Burn v1 AES-GCM-256 link envelope"
+                  },
+                  "allow_view": {
+                    "type": "string",
+                    "enum": [
+                      "0",
+                      "1"
+                    ],
+                    "default": "1"
+                  },
+                  "allow_download": {
+                    "type": "string",
+                    "enum": [
+                      "0",
+                      "1"
+                    ],
+                    "default": "1"
+                  },
+                  "burn_after": {
+                    "type": "string",
+                    "enum": [
+                      "0",
+                      "1"
+                    ],
+                    "default": "0"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Drop created or idempotently replayed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DropCreated"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid multipart request or encryption envelope"
+          },
+          "401": {
+            "description": "Invalid API key or authorization changed during upload"
+          },
+          "402": {
+            "description": "Subscription inactive"
+          },
+          "403": {
+            "description": "Missing drops:write scope"
+          },
+          "413": {
+            "description": "Request too large"
+          },
+          "409": {
+            "description": "Idempotency key reused with a different request"
+          },
+          "429": {
+            "description": "Quota or rate limit"
+          },
+          "503": {
+            "description": "Storage unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/burn/drops/{token}": {
+      "get": {
+        "tags": [
+          "Developer API"
+        ],
+        "operationId": "getBurnDrop",
+        "security": [
+          {
+            "BurnApiKey": []
+          }
+        ],
+        "summary": "Get metadata for an owned drop",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DropToken"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Drop metadata",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DropDetailResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid API key"
+          },
+          "403": {
+            "description": "Missing drops:read scope"
+          },
+          "404": {
+            "description": "Drop not found"
+          },
+          "410": {
+            "description": "Drop expired"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Developer API"
+        ],
+        "operationId": "deleteBurnDrop",
+        "security": [
+          {
+            "BurnApiKey": []
+          }
+        ],
+        "summary": "Destroy an owned drop",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DropToken"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Drop destroyed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DropDeleteResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid API key"
+          },
+          "403": {
+            "description": "Missing drops:delete scope"
+          },
+          "404": {
+            "description": "Drop not found"
+          },
+          "409": {
+            "description": "Invalid drop state"
+          }
+        }
+      }
+    }
+  }
+}

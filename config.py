@@ -2,25 +2,31 @@
 NESS Suite — configuration (dotenv + environment).
 TempMail · Burn · Pay · Storage share this module.
 
-All secrets and deploy-specific values live in `.env` (see `.env.example`).
+Public/deploy-specific values live in the project `.env`; sensitive values may be loaded from `NESS_PRIVATE_ENV_FILE` outside the project tree.
 Python code imports from this module only — never hardcode production secrets.
 """
 
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 # Project root (directory containing this file)
 BASE_DIR = Path(__file__).resolve().parent
 
-# Optional python-dotenv — graceful if not installed
+# Load ordinary project configuration, then optional protected secrets from
+# NESS_PRIVATE_ENV_FILE. The project itself may remain on Android shared storage.
 try:
-    from dotenv import load_dotenv
-
-    load_dotenv(BASE_DIR / ".env")
+    from private_env import load_application_environment
+    load_application_environment(BASE_DIR / ".env")
 except ImportError:
-    pass
+    try:
+        from dotenv import load_dotenv
+        load_dotenv(BASE_DIR / ".env", override=False)
+    except ImportError:
+        pass
 
 
 def _env(key: str, default: str | None = None) -> str | None:
@@ -95,10 +101,60 @@ NCH_XPUB_WALLET_ID = (_env("NCH_XPUB_WALLET_ID", "privateness-treasury") or "pri
 # Example: https://suite.example.com — if empty, built from each request.
 PUBLIC_BASE_URL = (_env("PUBLIC_BASE_URL", "") or "").strip().rstrip("/")
 
-# Comma-separated explorer base URLs
+def _normalise_node_origin(value: str | None) -> str:
+    """Accept a node origin only; never allow userinfo, paths, queries or fragments."""
+    raw = (value or "").strip()
+    if not raw:
+        return ""
+    try:
+        parsed = urlsplit(raw)
+        if (
+            parsed.scheme.lower() not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError
+        # Accessing .port validates malformed / out-of-range ports.
+        port = parsed.port
+        host = parsed.hostname.lower()
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        netloc = f"{host}:{port}" if port is not None else host
+        return f"{parsed.scheme.lower()}://{netloc}"
+    except (TypeError, ValueError) as exc:
+        raise ValueError("NCH_NODE_URL must be an http(s) origin without credentials, path, query or fragment") from exc
+
+
+# Optional preferred PrivateNess Fiber API (remote or local). If unavailable,
+# runtime requests fall back to the configured public Explorer JSON APIs.
+# No local daemon is required when NCH_NODE_URL is blank or unreachable.
+NCH_NODE_URL = _normalise_node_origin(_env("NCH_NODE_URL", ""))
+# Payment intents are permanently bound to this chain identity. This MUST be
+# the block_hash of sequence 0 from the configured node, not a guessed ticker.
+NCH_CHAIN_GENESIS_HASH = (_env("NCH_CHAIN_GENESIS_HASH", "") or "").strip().lower()
+NCH_CHAIN_EXPECTED_COIN_NAME = (_env("NCH_CHAIN_EXPECTED_COIN_NAME", "") or "").strip().lower()
+NCH_CHAIN_EXPECTED_TICKER = (_env("NCH_CHAIN_EXPECTED_TICKER", "") or "").strip().upper()
+NCH_CHAIN_EXPECTED_HOURS_TICKER = (_env("NCH_CHAIN_EXPECTED_HOURS_TICKER", "NCH") or "NCH").strip().upper()
+# Fiber payment identity is source-bound, not metadata-bound. The configured
+# endpoint is authoritative for TX lookup, canonical block inclusion, chain
+# head and confirmations. Legacy strict-genesis overrides are deliberately
+# ignored: wallet portability must not depend on a static coin name/ticker or
+# a genesis hash copied from another Fiber node.
+_requested_chain_identity_mode = (_env("NCH_PAYMENT_CHAIN_IDENTITY_MODE", "source-bound") or "source-bound").strip().lower()
+if _requested_chain_identity_mode not in {"", "source-bound", "strict-genesis"}:
+    print("[PAYMENTS] Unsupported legacy chain-identity override ignored; source-bound Fiber verification is enforced.")
+elif _requested_chain_identity_mode == "strict-genesis":
+    print("[PAYMENTS] Legacy strict-genesis mode is retired; source-bound Fiber verification is enforced.")
+NCH_PAYMENT_CHAIN_IDENTITY_MODE = "source-bound"
+
+# Comma-separated HTTPS Explorer JSON API origins; standard payment source when no node is configured.
 _explorer_raw = _env(
     "NESS_EXPLORER_URLS",
-    "https://ness-explorer.magnetosphere.net,https://explorer.privateness.network",
+    "https://ness-explorer.magnetosphere.net",
 ) or ""
 NESS_EXPLORER_URLS = [u.strip().rstrip("/") for u in _explorer_raw.split(",") if u.strip()]
 if not NESS_EXPLORER_URLS:
@@ -227,6 +283,43 @@ PAID_PLAN_IDS = [k for k, v in TIERS.items() if v["price_nch"] > 0]
 
 # ── NESS Burn (ephemeral file drops) — separate product, shared NCH rail ──
 BURN_STORAGE_DIR = _env("BURN_STORAGE_DIR", str(BASE_DIR / "burn_data"))
+# Persistent brute-force lockout state must live in a writable private data volume.
+BURN_UNLOCK_LOCK_PATH = _env("BURN_UNLOCK_LOCK_PATH", str(BASE_DIR / "burn_unlock_locks.json"))
+
+# NESS Burn Public API — separate monthly developer license. The API license
+# provides REST access to create/manage Month drops; it is not included in a
+# one-off Burn Month drop purchase. A dedicated pepper is mandatory in any
+# environment that enables API issuance/authentication.
+BURN_API_ENABLED = _env_bool("BURN_API_ENABLED", False)
+BURN_API_MONTH_PRICE_NCH = _env_int("BURN_API_MONTH_PRICE_NCH", 5000)
+BURN_API_MONTH_DAYS = 30  # Product Month is a fixed 30-day entitlement.
+BURN_API_KEY_PEPPER = (_env("BURN_API_KEY_PEPPER", "") or "").strip()
+# Dedicated HMAC key for pseudonymous, cross-process API rate-limit buckets.
+BURN_API_RATE_LIMIT_PEPPER = (_env("BURN_API_RATE_LIMIT_PEPPER", "") or "").strip()
+BURN_API_REQUESTS_PER_MINUTE = max(1, min(600, _env_int("BURN_API_REQUESTS_PER_MINUTE", 60)))
+BURN_API_MONTHLY_REQUESTS = max(100, _env_int("BURN_API_MONTHLY_REQUESTS", 30000))
+BURN_API_MONTHLY_DROPS = max(1, _env_int("BURN_API_MONTHLY_DROPS", 100))
+BURN_API_MONTHLY_BYTES_MB = max(1, _env_int("BURN_API_MONTHLY_BYTES_MB", 102400))
+BURN_API_MAX_KEYS = max(1, min(20, _env_int("BURN_API_MAX_KEYS", 5)))
+BURN_API_MAX_FILES_PER_DROP = max(1, min(128, _env_int("BURN_API_MAX_FILES_PER_DROP", 64)))
+BURN_API_MAX_DROP_MB = max(1, min(51200, _env_int("BURN_API_MAX_DROP_MB", 1984)))
+
+# Paid API platform controls. All optional capabilities are closed by default.
+BURN_API_WEBHOOKS_ENABLED = _env_bool("BURN_API_WEBHOOKS_ENABLED", False)
+BURN_API_WEBHOOK_ENCRYPTION_KEY = (_env("BURN_API_WEBHOOK_ENCRYPTION_KEY", "") or "").strip()
+BURN_API_WEBHOOK_ALLOWED_HOSTS = {
+    host.strip().lower().rstrip(".")
+    for host in (_env("BURN_API_WEBHOOK_ALLOWED_HOSTS", "") or "").split(",")
+    if host.strip()
+}
+BURN_API_MAX_WEBHOOKS = max(1, min(20, _env_int("BURN_API_MAX_WEBHOOKS", 10)))
+BURN_API_WEBHOOK_TIMEOUT_SEC = max(2, min(15, _env_int("BURN_API_WEBHOOK_TIMEOUT_SEC", 5)))
+BURN_API_WEBHOOK_MAX_ATTEMPTS = max(1, min(12, _env_int("BURN_API_WEBHOOK_MAX_ATTEMPTS", 8)))
+BURN_API_SANDBOX_ENABLED = _env_bool("BURN_API_SANDBOX_ENABLED", False)
+BURN_API_SANDBOX_PEPPER = (_env("BURN_API_SANDBOX_PEPPER", "") or "").strip()
+BURN_API_SANDBOX_REQUESTS_PER_MINUTE = max(1, min(120, _env_int("BURN_API_SANDBOX_REQUESTS_PER_MINUTE", 20)))
+BURN_API_SANDBOX_DROPS_PER_DAY = max(1, min(100, _env_int("BURN_API_SANDBOX_DROPS_PER_DAY", 10)))
+BURN_API_SANDBOX_TTL_HOURS = max(1, min(72, _env_int("BURN_API_SANDBOX_TTL_HOURS", 24)))
 
 # Burn pricing is intentionally independent from TempMail (PRICE_*_NCH).
 # Override only via BURN_PRICE_* — never reuse mail prices by accident.

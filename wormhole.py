@@ -12,7 +12,8 @@ from datetime import datetime, timedelta, timezone
 
 from config import WORMHOLE_TOOLS
 from payment_security import payment_intent_is_live
-from payment_intents import create_payment_intent as persist_payment_intent, PaymentIntentError
+from payment_intents import (create_payment_intent as persist_payment_intent, PaymentIntentError,
+                              payment_intent_failure_response)
 
 _ALPH = string.ascii_letters + string.digits + "-_"
 
@@ -222,7 +223,7 @@ def register(app, deps: dict):
     def api_wormhole_intent():
         _ensure_schema()
         if rate_global and not rate_global("wh_intent", limit=40, window=60):
-            return jsonify({"success": False, "error": "Service busy, try again later"}), 503
+            return jsonify({"success": False, "error": "Global request rate limit reached. Please retry shortly."}), 429
         if not rate_ok(rate_key("wh_intent"), limit=12, window=60):
             return jsonify({"success": False, "error": "Too many attempts"}), 429
         tool = (request.form.get("tool") or "").strip().lower()
@@ -246,8 +247,8 @@ def register(app, deps: dict):
                 amount_nch=price, created_at=now.isoformat(), expires_at=expires.isoformat(),
             )
         except PaymentIntentError as exc:
-            print(f"[WORMHOLE] payment intent creation refused: {exc}")
-            return jsonify({"success": False, "error": str(exc)}), 503
+            payload, status = payment_intent_failure_response("wormhole_checkout", exc)
+            return jsonify(payload), status
         return jsonify({
             "success": True,
             "intent_id": intent_id,
@@ -262,7 +263,7 @@ def register(app, deps: dict):
     def api_wormhole_verify():
         _ensure_schema()
         if rate_global and not rate_global("wh_verify", limit=30, window=60):
-            return jsonify({"success": False, "error": "Service busy, try again later"}), 503
+            return jsonify({"success": False, "error": "Global request rate limit reached. Please retry shortly."}), 429
         if not rate_ok(rate_key("wh_verify"), limit=10, window=60):
             return jsonify({"success": False, "error": "Too many attempts"}), 429
         tool = (request.form.get("tool") or "").strip().lower()
@@ -317,6 +318,7 @@ def register(app, deps: dict):
                 min_hours=required_nch,
                 exact_amount=False,
                 not_before=intent["created_at"],
+                expected_chain_genesis_hash=intent["chain_genesis_hash"],
             )
         except ExplorerUnavailable as e:
             if explorer_payload:

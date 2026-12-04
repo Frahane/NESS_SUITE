@@ -1,0 +1,140 @@
+{
+  "archive_policy": {
+    "local_sqlite_databases_excluded": true,
+    "private_env_excluded": true,
+    "python_and_test_caches_excluded": true,
+    "wallet_seeds_private_keys_and_runtime_secrets_excluded": true
+  },
+  "baseline": "M5.3.1.14",
+  "changed_files": [
+    {
+      "path": ".env.example",
+      "sha256": "464bc5711b243157a23776e33962ea64a9fc4eedbda9bc450e81dcef0f0d6e84",
+      "size_bytes": 12985
+    },
+    {
+      "path": "README.md",
+      "sha256": "ca2f3c9c89c990db2f7a0455ecacfeaa1e1359edcda6650d2f0f746473492961",
+      "size_bytes": 35903
+    },
+    {
+      "path": "app.py",
+      "sha256": "bb749816c262c7ecefa1fb527abad0fed02366c3de005aabc65689b962f9e044",
+      "size_bytes": 128606
+    },
+    {
+      "path": "burn.py",
+      "sha256": "7a331035c9e139500867e50463532fdc1293f32299b1cb994d3526bd9543d7fb",
+      "size_bytes": 67594
+    },
+    {
+      "path": "config.py",
+      "sha256": "0a0c0e70a0a3b5fd741ad017995692ce683de7f9b7ff470a2862559ee8d554c7",
+      "size_bytes": 23376
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_15_PAYMENT_INTENT_RECOVERY_2026-12-01.md",
+      "sha256": "b375eb78bcb06be6ece8bc98496c6baf3c4e5bb30177ee7e27a1cdd04ca9989a",
+      "size_bytes": 10174
+    },
+    {
+      "path": "docs/PAYMENTS.md",
+      "sha256": "d0732f6085dd247da0e9ff7f9bad1a50514b7f722af719ee5308c706224effbb",
+      "size_bytes": 21716
+    },
+    {
+      "path": "invoice.py",
+      "sha256": "a3eef6a7710d20e2b99ee5fb2d4a052268d6569e12e871c300678b56392c111f",
+      "size_bytes": 28953
+    },
+    {
+      "path": "nch_xpub.py",
+      "sha256": "2450ab008d00b96145444ac79ab76ae1c2e9f82e92f9341a123b85a9a6847db8",
+      "size_bytes": 16003
+    },
+    {
+      "path": "payment_intents.py",
+      "sha256": "dd0c0f7c4e4dab91a6c4a723881291feb0b5e25101134cb77e135687e833be63",
+      "size_bytes": 13028
+    },
+    {
+      "path": "scripts/backup_database.py",
+      "sha256": "4dabc21bea7e8bacea0ec7204108cf5cf7b5b04741bd488bf76f50b03957db63",
+      "size_bytes": 26759
+    },
+    {
+      "path": "scripts/diagnose_payments.py",
+      "sha256": "e84a0d0fe50d07d7dc28ab1917e5aa35c6f873b1e77bd26f2bb690c8a0a0907e",
+      "size_bytes": 6516
+    },
+    {
+      "path": "scripts/inspect_nch_chain.py",
+      "sha256": "60c51e0e95d9d69036a8d5ce3de0bd1d620af02d09e3686cad84b41d548dc2c2",
+      "size_bytes": 15916
+    },
+    {
+      "path": "ssh.py",
+      "sha256": "ec24b1d045bea707f0b4332ad737215f6588b6c9abe3ed7b8661de8f6b378eda",
+      "size_bytes": 31520
+    },
+    {
+      "path": "static/js/app.js",
+      "sha256": "6473ad2ee053c8b129542d40ee1bd9a10bc2126f12d0a4cd741bb768b8eb590c",
+      "size_bytes": 38902
+    },
+    {
+      "path": "static/js/burn.js",
+      "sha256": "2904293a888f9586029d7c5f80acad668df82481005216204055ae270c73a73e",
+      "size_bytes": 157762
+    },
+    {
+      "path": "storage.py",
+      "sha256": "a3709574efd8c410cd3e5b9dd71dd6d1d00ae22ce01d92d96f2c2d5c11fb3394",
+      "size_bytes": 36671
+    },
+    {
+      "path": "tests/test_backup_database.py",
+      "sha256": "21f5670902f8e919716380e332c6959b2502f65631a7d0caf2ba8bd9dce02750",
+      "size_bytes": 12796
+    },
+    {
+      "path": "tests/test_nch_chain_inspector.py",
+      "sha256": "509b4386e1eb5cdab31e39c7d58f1adcb66e1a5cd8385d2af9b14501bf75517d",
+      "size_bytes": 9361
+    },
+    {
+      "path": "tests/test_nch_node_api.py",
+      "sha256": "c15099258a5def72460f64e902f52fcd418747d50fbc76bc7032c50e3faa67d6",
+      "size_bytes": 10708
+    },
+    {
+      "path": "tests/test_nch_payment_intent_xpub.py",
+      "sha256": "ffdd84f3026eb25f72d2e5ec7203ff0d7a35eb4d535a58e66bfc52456d74e206",
+      "size_bytes": 17639
+    },
+    {
+      "path": "tests/test_payment_intent_error_ui.py",
+      "sha256": "e7d167c727f8cfc600c9fae0ce730ced17970473bc3ba6aaa7c773fe3d717970",
+      "size_bytes": 740
+    },
+    {
+      "path": "wormhole.py",
+      "sha256": "468e21a12c80a40f02ef36a5442d9e16d0246e11328f434a562789e3e248bcb6",
+      "size_bytes": 16064
+    }
+  ],
+  "date": "2026-12-01",
+  "qualification": {
+    "excluded_module": "tests/test_burn_download_quota.py (werkzeug.test unavailable in audit environment)",
+    "flask_route_runtime": "NOT FULLY VERIFIED in build environment",
+    "live_nch_payment": "NOT PERFORMED",
+    "live_public_explorer": "NOT VERIFIED from build environment",
+    "node_test_files_passed": 5,
+    "python_compileall": "PASS",
+    "python_passed": 498,
+    "python_skipped": 9,
+    "python_subtests_passed": 79
+  },
+  "release": "M5.3.1.15",
+  "title": "NESS BURN Payment Intent Recovery & PrivateNess Chain Source Resilience"
+}

@@ -17,9 +17,20 @@
   <meta property="og:site_name" content="PrivateNess Network">
   <meta property="og:title" content="NESS Voice">
   <meta property="og:description" content="Private voice communication by cryptographic identity. No phone number or conventional account required.">
-  <link rel="stylesheet" href="/static/css/voip.css?v=27">
+  <meta property="og:image" content="{{ og_image | default('/static/og/og-suite.png') }}">
+<meta property="og:image:secure_url" content="{{ og_image | default('/static/og/og-suite.png') }}">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:alt" content="{{ og_image_alt | default('NESS Voice — PrivateNess Network') }}">
+  <meta property="og:url" content="{{ og_url | default('') }}">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="NESS Voice — PrivateNess Network">
+  <meta name="twitter:description" content="Private voice communication by cryptographic identity. No phone number or conventional account required.">
+  <meta name="twitter:image" content="{{ og_image | default('/static/og/og-suite.png') }}">
+  <link rel="stylesheet" href="/static/css/voip.css?v=32">
   <link rel="stylesheet" href="/static/css/suite-nav.css?v=8">
-  <link rel="stylesheet" href="/static/css/ness-suite-runtime.css?v=2">
+  <link rel="stylesheet" href="/static/css/ness-suite-runtime.css?v=3">
 </head>
 <body>
   <svg class="voice-icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
@@ -83,7 +94,7 @@
           <span class="badge badge-secure"><i></i> Peer-to-peer encrypted media</span>
           <span class="badge">No phone number · No account</span>
         </div>
-        <button type="button" class="button button-secondary install-header-button" id="install-app" aria-label="Install NESS Voice or view home-screen instructions" title="Add NESS Voice to this device"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-install"></use></svg><span>Install</span></button>
+        <button type="button" class="button button-secondary install-header-button" id="install-app" aria-label="Install NESS SUITE or view home-screen instructions" title="Add NESS SUITE to this device"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-install"></use></svg><span>Install</span></button>
         <button type="button" class="voice-theme-toggle" id="theme-toggle" aria-label="Switch to light mode" title="Switch to light mode">
           <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 14.3A8.5 8.5 0 0 1 9.7 3a7 7 0 1 0 11.3 11.3z"/></svg>
           <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
@@ -98,7 +109,7 @@
           <h2>Your voice.<br><em>Your time. Your control.</em></h2>
           <p>Reach trusted contacts through cryptographic identities. No phone number, SIM or conventional account required.</p>
           <div class="install-hero-guidance">
-            <p id="install-device-status" role="status" aria-live="polite">Add NESS Voice to your device for an app-style launch. Your identity is not intentionally replaced by installation.</p>
+            <p id="install-device-status" role="status" aria-live="polite">Add NESS SUITE to your device for an app-style launch. Your identity is not intentionally replaced by installation.</p>
             <p class="install-app-guidance" id="install-app-guidance" hidden></p>
           </div>
         </div>
@@ -181,22 +192,40 @@
             <div class="panel-heading"><div><div class="eyebrow eyebrow-with-icon"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-call-incoming"></use></svg> INCOMING</div><h3>Incoming calls</h3></div><span class="live-dot" id="incoming-live-indicator">LIVE</span></div>
             <p class="incoming-availability" id="incoming-availability" data-state="starting" role="status" aria-live="polite">Connecting to your private call inbox…</p>
             <div id="incoming-list"><div class="empty-state incoming-empty-state"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-call-incoming"></use></svg><span>Waiting for calls to your identity…</span></div></div>
-            <p class="microcopy incoming-background-note">When enabled and supported, browser Push can alert this device about a pending invitation. Delivery and wake-up are controlled by the browser and operating system and are not guaranteed.</p>
+            <p class="microcopy incoming-background-note">When enabled, NESS SUITE alerts this device about an incoming call and repeats the alert while the invitation is waiting. Your device controls the tone, vibration, banners and lock-screen display.</p>
             <details class="push-settings-disclosure" id="push-settings-disclosure">
-              <summary>Call notifications &amp; device availability</summary>
+              <summary>Call notifications · this device</summary>
               <div class="push-settings-content">
                 <section class="call-audio-settings" aria-labelledby="call-audio-heading">
-                  <div class="eyebrow">FOREGROUND RINGTONE · THIS BROWSER PROFILE</div>
-                  <strong id="call-audio-heading">In-app incoming-call sound</strong>
-                  <p class="microcopy">When NESS Voice is visible, browser audio is unlocked and the output pipeline advances, an incoming call plays a repeating tone. Enable and test it once; after a reload, interact with the page again to unlock browser audio. The caller sees RINGING · PWA, not a claim that Android's speaker was acoustically verified.</p>
+                  <div class="eyebrow">IN-APP RINGTONE · WHILE NESS VOICE IS OPEN</div>
+                  <strong id="call-audio-heading">NESS Voice ringtone</strong>
+                  <p class="microcopy">This ringtone plays inside NESS Voice while the page is active and browser audio is available. Background calls use the notification sound and vibration selected in this device's system settings.</p>
+                  <label class="call-ringtone-style-field" for="call-ringtone-style">In-app ringtone style</label>
+                  <select id="call-ringtone-style" name="call-ringtone-style">
+                    <option value="classic">Classic double ring</option>
+                    <option value="bright">Bright digital ring</option>
+                    <option value="soft">Soft two-note chime</option>
+                  </select>
                   <div class="call-audio-actions">
                     <button class="button button-secondary" id="enable-call-audio" type="button">Enable &amp; test ringtone</button>
                     <button class="button button-quiet" id="disable-call-audio" type="button" hidden>Disable ringtone</button>
-                    <button class="button button-quiet" id="test-android-alert" type="button" disabled>Test background notification</button>
                   </div>
-                  <p id="call-audio-status" class="audio-profile-status" role="status" aria-live="polite">Audible ringtone is not enabled on this browser profile.</p>
+                  <p id="call-audio-status" class="audio-profile-status" role="status" aria-live="polite">Audible in-app ringtone is not enabled on this installation.</p>
                 </section>
-                <p class="microcopy call-alert-platform-note">When this page is hidden, the browser asks its notification service to alert the device. Delivery, sound and vibration remain controlled by the browser and operating system. A PWA cannot configure native call channels or keep a native ringtone player alive in the background. Do Not Disturb, mute, channel settings, volume, audio routing and battery policy remain authoritative.</p>
+                <section class="device-alert-profile" aria-labelledby="device-alert-profile-title">
+                  <div class="eyebrow">BACKGROUND CALL ALERTS · THIS INSTALLATION</div>
+                  <strong id="device-alert-profile-title">Call alert sound &amp; vibration</strong>
+                  <p class="microcopy">Choose a recognizable alert tone and enable vibration, banners and lock-screen presentation. NESS Voice repeats the alert only while the invitation is ringing. Your device remains in control of sound, vibration and quiet-mode rules.</p>
+                  <p id="device-alert-detected" class="device-alert-detected" role="status" aria-live="polite">Detecting this device and notification environment…</p>
+                  <p id="device-notification-guidance" class="device-notification-guidance" role="note">Send a test alert and check the sender shown by your device. If it shows your browser and the NESS SUITE website, manage alerts in that browser’s site settings. If it shows NESS SUITE, manage alerts in your device’s NESS SUITE app settings.</p>
+                  <div class="device-alert-actions">
+                    <button class="button button-primary" id="test-background-call-delivery" type="button" disabled>Test background alert</button>
+                    <button class="button button-secondary" id="test-device-alert" type="button" disabled>Preview alert on this device</button>
+                  </div>
+                  <p id="background-delivery-status" class="microcopy device-alert-test-status" role="status" aria-live="polite">Checking this device’s last alert test…</p>
+                  <p class="microcopy device-alert-test-note"><strong>Test background alert</strong> sends one real alert to this installation; it does not place a call. NESS SUITE can confirm that the browser accepted the display request, but only you can verify that the alert appeared and that its sound and vibration worked. <strong>Preview alert on this device</strong> checks notification presentation without contacting the server.</p>
+                </section>
+                <p class="microcopy call-alert-platform-note">The sender shown above a test alert identifies which settings control it. If it shows your browser and the NESS SUITE website, allow the site and its alerts in that browser. If it shows NESS SUITE, allow notifications for NESS SUITE in your device’s app settings. These routes are different.</p>
                 <p id="platform-runtime-status" class="microcopy" role="status" aria-live="polite">Detecting this NESS SUITE runtime and its available alert capabilities…</p>
                 <section class="native-device-management" id="native-device-management" aria-labelledby="native-device-heading" hidden>
                   <div class="native-device-management-heading">
@@ -206,6 +235,10 @@
                   <p class="microcopy">Pairing creates a separate P-256 device key inside the operating system's protected key storage. Your NESS Voice identity key is never copied into the native key store. The server authorizes pairing with your existing Voice identity and verifies proof of possession of the device key. Key-storage labels are diagnostic claims, not remote hardware attestation.</p>
                   <button class="button button-secondary" id="pair-native-device" type="button">Secure this installation</button>
                   <button class="button button-primary" id="enable-native-call-alerts" type="button" disabled>Enable native call alerts</button>
+                  <button class="button button-secondary" id="check-native-call-readiness" type="button">Check background call readiness</button>
+                  <button class="button button-quiet" id="open-background-call-settings" type="button">Open background activity settings</button>
+                  <button class="button button-quiet" id="open-call-notification-settings" type="button">Open notification preferences</button>
+                  <p id="native-call-readiness-status" class="microcopy" role="status" aria-live="polite">Background call readiness has not been checked.</p>
                   <p id="native-device-status" class="microcopy" role="status" aria-live="polite">Native device pairing has not been requested.</p>
                   <div id="native-device-list" class="native-device-list" role="list" aria-label="Paired NESS SUITE native installations"></div>
                 </section>
@@ -213,9 +246,11 @@
                 <button class="button button-secondary" id="enable-push" type="button" disabled>Allow call notifications</button>
                 <button class="button button-quiet" id="disable-push" type="button" hidden>Disable on this device</button>
                 <p class="push-permission-help" id="push-permission-help" hidden></p>
-                <p class="microcopy install-app-copy"><strong>Use NESS Voice as an installed app</strong><span>Installation adds a home-screen entry point. It does not intentionally create, migrate or replace your cryptographic identity.</span></p>
                 <p class="microcopy">Push is a wake-up hint only. NESS Voice revalidates every invitation with its server before showing or accepting it. No caller name, wallet balance or media is sent in the Push payload.</p>
-                <p class="microcopy install-identity-note">Installing NESS Voice does not intentionally create or migrate an identity. Keep an encrypted recovery backup before installing. If the installed app opens without your existing identity, it will ask you to restore it instead of silently creating another one.</p>
+                <div class="pwa-install-explanation" id="pwa-install-explanation" hidden>
+                  <p class="microcopy install-app-copy"><strong>Use NESS SUITE as an installed app</strong><span>Installation adds a home-screen entry point. It does not intentionally create, migrate or replace your cryptographic identity.</span></p>
+                  <p class="microcopy install-identity-note">Installing NESS SUITE does not intentionally create or migrate an identity. Keep an encrypted recovery backup before installing. If the installed app opens without your existing identity, it will ask you to restore it instead of silently creating another one.</p>
+                </div>
               </div>
             </details>
           </section>
@@ -564,9 +599,9 @@
       <button class="modal-close" id="close-identity-share" type="button" aria-label="Close identity sharing">×</button>
     </div>
     <div class="identity-share-body">
-      <p id="identity-share-description" class="identity-share-lead">Let someone scan your QR, or copy the invitation link and send it yourself.</p>
+      <p id="identity-share-description" class="identity-share-lead">Let someone scan your QR, or copy the invitation link and send it yourself. The QR contains your portable public identity code, not a domain-bound link.</p>
       <div class="identity-qr-frame" id="identity-qr-frame">
-        <canvas id="identity-qr-code" width="360" height="360" role="img" aria-label="NESS Voice public identity invitation QR code with the undistorted NESS logo at its center"></canvas>
+        <canvas id="identity-qr-code" width="480" height="480" role="img" aria-label="NESS Voice public identity QR with a small central NESS mark and high error correction."></canvas>
       </div>
       <p class="identity-share-status" id="identity-share-status" role="status" aria-live="polite">QR invitation is generated locally on this device.</p>
       <div class="identity-share-steps">
@@ -586,13 +621,13 @@
   <script src="/static/js/suite-nav.js?v=9"></script>
   <script src="/static/js/ness-crypto.js?v=2"></script>
   <script src="/static/js/ness-native-host-adapter.js?v=8"></script>
-<script src="/static/js/ness-suite-runtime.js?v=12" defer></script>
+<script src="/static/js/ness-suite-runtime.js?v=22" defer></script>
   <script src="/static/js/voice-identity.js?v=4" defer></script>
-  <script src="/static/js/ness-voice-qr.js?v=1" defer></script>
+  <script src="/static/js/ness-voice-qr.js?v=3" defer></script>
   <script src="/static/js/voice-identity-storage.js?v=1" defer></script>
   <script src="/static/js/ness-platform-bridge.js?v=8" defer></script>
   <script src="/static/js/ness-media-engine-authority.js?v=1" defer></script>
   <script src="/static/vendor/qrcode-1.5.3.min.js" integrity="sha384-4cElnUkeTDXM9zfRti3zi0wnPxI7nV7j/Op7mQ84ToEdcSoLXD2VuLhfkE8yO1+P" crossorigin="anonymous" defer></script>
-  <script src="/static/js/voip.js?v=44" defer></script>
+  <script src="/static/js/voip.js?v=61" defer></script>
 </body>
 </html>

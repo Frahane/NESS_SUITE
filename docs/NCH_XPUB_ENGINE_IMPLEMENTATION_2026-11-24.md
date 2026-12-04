@@ -45,3 +45,15 @@ See `docs/NCH_XPUB_PAYMENT_INTENT_INTEGRATION_2026-11-24.md` for the route map, 
 ## Wallet-key validation status (2026-11-24)
 
 The three public extended-key strings re-pasted in the current session were checked without persisting them: the Account candidate fails Base58Check, the receiving-branch candidate decodes to 83 bytes instead of the standard 82, and the change branch cannot be linked to the supplied Account candidate. The validator therefore rejects this set. Re-export/copy the values before deployment; do not bypass validation.
+
+
+## 2026-12-01 operator configuration clarification
+
+The three original wallet receive-address references remain in `nch_xpub_vectors.py`. The optional `.env` keys `NCH_XPUB_VECTOR_0`, `NCH_XPUB_VECTOR_1`, and `NCH_XPUB_VECTOR_2` are now wired into the validator and production preflight:
+
+- Leave all three empty to use the three original project-pinned references.
+- When migrating to another treasury wallet/account, set all three to the first three external receive addresses for that exact Account xPub (`/0/0`, `/0/1`, `/0/2`).
+- Partial values or duplicates fail closed. The validator never mixes built-in and operator-provided addresses.
+- The vectors are public receiving addresses, not private keys. They are validation-only and are not used to select runtime payment destinations.
+
+The validator now loads `NCH_ACCOUNT_XPUB` from the private `.env` automatically (without displaying it) and can still accept one-off hidden input when no key is configured.

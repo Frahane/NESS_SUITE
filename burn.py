@@ -21,6 +21,7 @@ from pathlib import Path
 from config import (
     BASE_DIR,
     BURN_STORAGE_DIR,
+    BURN_UNLOCK_LOCK_PATH,
     BURN_TIERS,
     DB_PATH,
 )
@@ -50,6 +51,17 @@ def register(app, deps: dict):
     _ensure_storage()
     _init_burn_schema(deps["get_db"])
     _mount_routes(app, deps)
+    # The paid public API is a separate, versioned surface. It shares Burn's
+    # storage and NCH settlement rail but never reuses public drop tokens as API credentials.
+    from burn_public_api import register as register_public_api
+    register_public_api(app, {
+        **deps,
+        "_sanitize_filename": _sanitize_filename,
+        "_drop_dir": _drop_dir,
+        "_parse_enc_meta": _parse_enc_meta,
+        "_hash_password": _hash_password,
+        "_destroy_drop": _destroy_drop,
+    })
 
 
 def _ensure_storage():
@@ -274,7 +286,7 @@ def _charge_download_once(db, row, view_token: str, public_token: str, *, multi_
 # ── Unlock brute-force protection (per drop token, disk-persisted) ───────────
 # After 3 failed attempts: exponential lockout. During lockout even the correct
 # passphrase is refused (closes race / spray). State survives process restart.
-_UNLOCK_LOCK_PATH = Path(BASE_DIR) / "burn_unlock_locks.json"
+_UNLOCK_LOCK_PATH = Path(BURN_UNLOCK_LOCK_PATH).expanduser()
 _UNLOCK_STATE_LOCK = threading.Lock()
 _UNLOCK_FAIL_THRESHOLD = 3
 _UNLOCK_BASE_LOCK_SEC = 30
@@ -283,25 +295,86 @@ _UNLOCK_STALE_SEC = 3600  # drop idle records after 1h without activity
 
 
 def _unlock_load_state():
+    """Load bounded lockout state; distinguish a missing file from corruption."""
+    import os
+
     try:
-        if not _UNLOCK_LOCK_PATH.is_file():
+        if not _UNLOCK_LOCK_PATH.exists() and not _UNLOCK_LOCK_PATH.is_symlink():
             return {}
-        with open(_UNLOCK_LOCK_PATH, "r", encoding="utf-8") as fh:
+        if _UNLOCK_LOCK_PATH.is_symlink() or not _UNLOCK_LOCK_PATH.is_file():
+            return None
+        stat = _UNLOCK_LOCK_PATH.stat()
+        if stat.st_size > 2 * 1024 * 1024 or (stat.st_mode & 0o077):
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(_UNLOCK_LOCK_PATH, flags)
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
             data = json.load(fh)
-        return data if isinstance(data, dict) else {}
-    except Exception:
+        if not isinstance(data, dict) or len(data) > 20_000:
+            return None
+        for key, rec in data.items():
+            if not isinstance(key, str) or not key or len(key) > 256 or not isinstance(rec, dict):
+                return None
+            for field in ("fails", "lock_level", "locked_until", "last_fail"):
+                value = rec.get(field, 0)
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    return None
+                if value < 0 or value > 10**12:
+                    return None
+        return data
+    except FileNotFoundError:
         return {}
+    except Exception:
+        return None
 
 
-def _unlock_save_state(state: dict):
+def _unlock_save_state(state: dict) -> bool:
+    """Persist bounded lockout state without following or overwriting symlinks."""
+    import os
+    import uuid
+
+    tmp = None
+    fd = None
     try:
-        tmp = _UNLOCK_LOCK_PATH.with_suffix(".tmp")
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(state, fh)
-        tmp.replace(_UNLOCK_LOCK_PATH)
+        parent = _UNLOCK_LOCK_PATH.parent
+        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if parent.is_symlink():
+            return False
+        tmp = parent / ("." + _UNLOCK_LOCK_PATH.name + "." + uuid.uuid4().hex + ".tmp")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(tmp, flags, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fd = None
+            json.dump(state, fh, separators=(",", ":"))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, _UNLOCK_LOCK_PATH)
+        try:
+            os.chmod(_UNLOCK_LOCK_PATH, 0o600)
+            dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+            dir_fd = os.open(parent, dir_flags)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            return False
+        return True
     except Exception as exc:
-        print(f"[BURN] unlock lock persist error: {exc}")
-
+        print(f"[BURN] unlock lock persist error: {type(exc).__name__}")
+        return False
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 def _unlock_cleanup(state: dict, now: float) -> dict:
     out = {}
@@ -319,13 +392,15 @@ def _unlock_cleanup(state: dict, now: float) -> dict:
 
 
 def _unlock_lockout_remaining(lock_key: str):
-    """Return seconds remaining in lockout for this key, or 0 if free."""
+    """Return seconds remaining, 0 if free, or -1 when durable state is unsafe."""
     now = time.time()
     with _UNLOCK_STATE_LOCK:
         raw = _unlock_load_state()
+        if raw is None:
+            return -1
         state = _unlock_cleanup(raw, now)
-        if state != raw:
-            _unlock_save_state(state)
+        if state != raw and not _unlock_save_state(state):
+            return -1
         rec = state.get(lock_key) or {}
         locked_until = float(rec.get("locked_until") or 0)
         if locked_until > now:
@@ -334,16 +409,18 @@ def _unlock_lockout_remaining(lock_key: str):
 
 
 def _unlock_register_failure(lock_key: str) -> int:
-    """Record a failed unlock for this key. Returns lockout seconds (0 if not yet locked)."""
+    """Return lockout seconds; -1 means the attempt cannot be safely persisted."""
     now = time.time()
     with _UNLOCK_STATE_LOCK:
-        state = _unlock_cleanup(_unlock_load_state(), now)
+        raw = _unlock_load_state()
+        if raw is None:
+            return -1
+        state = _unlock_cleanup(raw, now)
         rec = state.get(lock_key) or {"fails": 0, "lock_level": 0, "locked_until": 0, "last_fail": 0}
         locked_until = float(rec.get("locked_until") or 0)
         if locked_until > now:
             state[lock_key] = rec
-            _unlock_save_state(state)
-            return int(locked_until - now) + 1
+            return int(locked_until - now) + 1 if _unlock_save_state(state) else -1
 
         fails = int(rec.get("fails") or 0) + 1
         rec["fails"] = fails
@@ -359,17 +436,19 @@ def _unlock_register_failure(lock_key: str) -> int:
             rec["locked_until"] = now + lock_sec
             rec["fails"] = 0
         state[lock_key] = rec
-        _unlock_save_state(state)
-        return lock_sec
+        return lock_sec if _unlock_save_state(state) else -1
 
 
-def _unlock_register_success(lock_key: str):
-    """Clear lockout history for this key after a successful unlock."""
+def _unlock_register_success(lock_key: str) -> bool:
+    """Clear lockout history; failure is reported rather than silently reset."""
     with _UNLOCK_STATE_LOCK:
         state = _unlock_load_state()
+        if state is None:
+            return False
         if lock_key in state:
             state.pop(lock_key, None)
-            _unlock_save_state(_unlock_cleanup(state, time.time()))
+            return _unlock_save_state(_unlock_cleanup(state, time.time()))
+        return True
 
 
 
@@ -608,7 +687,7 @@ def _mount_routes(app, deps):
             return jsonify({"success": False, "error": "Not found"}), 404
         rate_global = deps.get("_rate_global")
         if rate_global and not rate_global("burn_renew", limit=30, window=60):
-            return jsonify({"success": False, "error": "Service busy"}), 503
+            return jsonify({"success": False, "error": "Global request rate limit reached. Please retry shortly."}), 429
         if not rate_ok(rate_key("burn_renew"), limit=10, window=60):
             return jsonify({"success": False, "error": "Too many attempts"}), 429
         plan_id = _safe_burn_plan(request.form.get("plan"))
@@ -644,6 +723,7 @@ def _mount_routes(app, deps):
                 min_hours=required_nch,
                 exact_amount=False,
                 not_before=intent["created_at"],
+                expected_chain_genesis_hash=intent["chain_genesis_hash"],
             )
         except ExplorerUnavailable as e:
             return jsonify(explorer_payload(e)), 503
@@ -697,6 +777,8 @@ def _mount_routes(app, deps):
     @app.route("/burn")
     def burn_index():
         tiers = _public_burn_tiers()
+        from burn_public_api import public_catalog
+        burn_api_info = public_catalog()
         if HAS_FLASK and render_template:
             try:
                 from app import build_og_meta
@@ -707,6 +789,8 @@ def _mount_routes(app, deps):
                 "burn.html",
                 pay_address="",
                 tiers=tiers,
+                burn_api=burn_api_info,
+                burn_download_page=False,
                 **meta,
             )
         html = (BASE_DIR / "templates" / "burn.html").read_text(encoding="utf-8")
@@ -720,12 +804,19 @@ def _mount_routes(app, deps):
             json_mod.dumps(tiers),
             html,
         )
+        html = re.sub(
+            r"\{\{\s*burn_api\s*\|\s*tojson\s*\}\}",
+            json_mod.dumps(burn_api_info),
+            html,
+        )
         return html
 
     @app.route("/burn/d/<token>")
     def burn_download_page(token):
         # Same SPA shell; JS reads token from path. OG always Burn (shared content card).
         tiers = _public_burn_tiers()
+        from burn_public_api import public_catalog
+        burn_api_info = public_catalog()
         if HAS_FLASK and render_template:
             try:
                 from app import build_og_meta
@@ -736,6 +827,8 @@ def _mount_routes(app, deps):
                 "burn.html",
                 pay_address="",
                 tiers=tiers,
+                burn_api=burn_api_info,
+                burn_download_page=True,
                 **meta,
             )
         return burn_index()
@@ -749,7 +842,7 @@ def _mount_routes(app, deps):
         """List active (non-expired) drops owned by this device — publisher only."""
         rate_global = deps.get("_rate_global")
         if rate_global and not rate_global("burn_mine", limit=120, window=60):
-            return jsonify({"success": False, "error": "Service busy"}), 503
+            return jsonify({"success": False, "error": "Global request rate limit reached. Please retry shortly."}), 429
         if not rate_ok(rate_key("burn_mine"), limit=30, window=60):
             return jsonify({"success": False, "error": "Too many requests"}), 429
         owner = "anon"
@@ -806,7 +899,7 @@ def _mount_routes(app, deps):
             return oversized
         rate_global = deps.get("_rate_global")
         if rate_global and not rate_global("burn_create", limit=60, window=60):
-            return jsonify({"success": False, "error": "Service busy, try again later"}), 503
+            return jsonify({"success": False, "error": "Global request rate limit reached. Please retry shortly."}), 429
         if not rate_ok(rate_key("burn_create"), limit=6, window=60):
             return jsonify({"success": False, "error": "Too many uploads. Slow down."}), 429
 
@@ -988,7 +1081,7 @@ def _mount_routes(app, deps):
             return oversized
         rate_global = deps.get("_rate_global")
         if rate_global and not rate_global("burn_pay", limit=30, window=60):
-            return jsonify({"success": False, "error": "Service busy, try again later"}), 503
+            return jsonify({"success": False, "error": "Global request rate limit reached. Please retry shortly."}), 429
         if not rate_ok(rate_key("burn_pay"), limit=10, window=60):
             return jsonify({"success": False, "error": "Too many attempts"}), 429
 
@@ -1026,6 +1119,7 @@ def _mount_routes(app, deps):
                 min_hours=required_nch,
                 exact_amount=False,
                 not_before=intent["created_at"],
+                expected_chain_genesis_hash=intent["chain_genesis_hash"],
             )
         except ExplorerUnavailable as e:
             return jsonify(explorer_payload(e)), 503
@@ -1191,7 +1285,7 @@ def _mount_routes(app, deps):
             return jsonify({"success": False, "error": "Invalid token"}), 404
         rate_global = deps.get("_rate_global")
         if rate_global and not rate_global("burn_claim", limit=30, window=60):
-            return jsonify({"success": False, "error": "Service busy"}), 503
+            return jsonify({"success": False, "error": "Global request rate limit reached. Please retry shortly."}), 429
         if not rate_ok(rate_key("burn_claim"), limit=10, window=60):
             return jsonify({"success": False, "error": "Too many requests"}), 429
         try:
@@ -1242,7 +1336,7 @@ def _mount_routes(app, deps):
         """Publisher-only: open own drop without passphrase (device ownership)."""
         rate_global = deps.get("_rate_global")
         if rate_global and not rate_global("burn_pub_open", limit=60, window=60):
-            return jsonify({"success": False, "error": "Service busy"}), 503
+            return jsonify({"success": False, "error": "Global request rate limit reached. Please retry shortly."}), 429
         if not rate_ok(rate_key("burn_pub_open"), limit=20, window=60):
             return jsonify({"success": False, "error": "Too many requests"}), 429
         try:
@@ -1400,7 +1494,7 @@ def _mount_routes(app, deps):
 
         rate_global = deps.get("_rate_global")
         if rate_global and not rate_global("burn_unlock", limit=60, window=60):
-            return jsonify({"success": False, "error": "Service busy, try again later"}), 503
+            return jsonify({"success": False, "error": "Global request rate limit reached. Please retry shortly."}), 429
         if not rate_ok(rate_key("burn_unlock"), limit=15, window=60):
             return jsonify({"success": False, "error": "Too many unlock attempts"}), 429
 
@@ -1415,6 +1509,8 @@ def _mount_routes(app, deps):
         lock_key = f"{token}:{ip}"
 
         wait = _unlock_lockout_remaining(lock_key)
+        if wait < 0:
+            return jsonify({"success": False, "error": "Unlock protection is temporarily unavailable"}), 503
         if wait > 0:
             return jsonify({
                 "success": False,
@@ -1442,6 +1538,8 @@ def _mount_routes(app, deps):
         if _row_has_password(row):
             if not password or not _check_password(password, row["password_hash"]):
                 lock_sec = _unlock_register_failure(lock_key)
+                if lock_sec < 0:
+                    return jsonify({"success": False, "error": "Unlock protection is temporarily unavailable"}), 503
                 if lock_sec > 0:
                     return jsonify({
                         "success": False,
@@ -1449,7 +1547,8 @@ def _mount_routes(app, deps):
                         "retry_after": lock_sec,
                     }), 429
                 return jsonify({"success": False, "error": "Invalid passphrase"}), 403
-            _unlock_register_success(lock_key)
+            if not _unlock_register_success(lock_key):
+                return jsonify({"success": False, "error": "Unlock protection could not be updated"}), 503
         # Passwordless or verified — issue view session
         vt = _issue_view_session(token)
         return jsonify({"success": True, "view_token": vt, "ttl": _VIEW_SESSION_TTL})

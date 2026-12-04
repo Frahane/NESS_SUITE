@@ -447,7 +447,7 @@
       .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
       .then(function (pack) {
         if (!pack.d || !pack.d.success) {
-          toast((pack.d && pack.d.error) || "Could not start payment", "err");
+          toast("We couldn't prepare your payment right now. Please try again shortly.", "err");
           return;
         }
         pendingSshIntent = {
@@ -463,7 +463,7 @@
         }
         toast("Send " + pack.d.amount_nch + " NCH, then paste the tx hash", "ok");
       })
-      .catch(function () { toast("Could not start payment", "err"); });
+      .catch(function () { toast("We couldn't prepare your payment right now. Please try again shortly.", "err"); });
   }
 
   function verifySshPay() {

@@ -126,10 +126,15 @@ def _venv_runs() -> bool:
 
 
 def _deps_ok() -> bool:
-    """Check every runtime dependency; partial pip installs must never pass."""
+    """Check only dependencies required for the base application runtime.
+
+    xPub derivation and browser Web Push are optional capabilities. Their
+    dependencies are checked separately and must never prevent unrelated suite
+    products from starting.
+    """
     check = (
         "import importlib.util,sys; "
-        "mods=('flask','werkzeug','aiosmtpd','dotenv','cryptography','pywebpush','bip_utils'); "
+        "mods=('flask','werkzeug','aiosmtpd','dotenv','cryptography','waitress'); "
         "missing=[m for m in mods if importlib.util.find_spec(m) is None]; "
         "sys.exit(1 if missing else 0)"
     )
@@ -138,6 +143,41 @@ def _deps_ok() -> bool:
                               timeout=60, creationflags=NOWIN).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
+
+
+def _optional_module_present(module: str) -> bool:
+    check = "import importlib.util,sys; sys.exit(0 if importlib.util.find_spec(%r) else 1)" % module
+    try:
+        return subprocess.run([str(VPY), "-c", check], capture_output=True,
+                              timeout=20, creationflags=NOWIN).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _xpub_backend_ready() -> bool:
+    try:
+        result = subprocess.run(
+            [str(VPY), str(ROOT / "scripts" / "configure_xpub_backend.py"), "--check-only"],
+            capture_output=True, text=True, timeout=20, creationflags=NOWIN,
+        )
+        return result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def warn_optional_capabilities() -> None:
+    """Report optional capability gaps to the operator terminal only."""
+    xpub_enabled = env_value("NCH_XPUB_ENABLED", "1").strip().lower() not in {"0", "false", "no", "off"}
+    if xpub_enabled and not _xpub_backend_ready():
+        say('operator warning: the built-in xPub runtime could not be loaded; check the Python source installation.')
+    try:
+        from webpush_runtime import webpush_runtime_status
+        push_status = webpush_runtime_status()
+    except Exception:
+        push_status = {"enabled": False, "ready": False, "reason": "runtime_check_failed"}
+    if push_status.get("enabled") and not push_status.get("ready"):
+        say("operator warning: browser Web Push is enabled but not ready; "
+            "run scripts/check_webpush_runtime.py and install requirements-webpush-termux.txt when needed")
 
 
 def ensure_venv() -> int:
@@ -319,6 +359,7 @@ def cmd_start(args) -> int:
     rc = ensure_venv()
     if rc:
         return rc
+    warn_optional_capabilities()
 
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"

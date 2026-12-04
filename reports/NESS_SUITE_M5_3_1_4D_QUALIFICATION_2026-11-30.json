@@ -1,0 +1,136 @@
+{
+  "milestone": "M5.3.1.4D",
+  "title": "Native Delivery Race & Token Lifecycle Hardening",
+  "date": "2026-11-30",
+  "base_milestone": "M5.3.1.4C",
+  "base_archive": "NESS_SUITE_M5_3_1_4C_NATIVE_DELIVERY_RECEIPTS_2026-11-30.zip",
+  "changes": {
+    "server": [
+      "Additive fenced lease_token migration for the Native Suite notification outbox",
+      "Final pre-provider authorization read for event lease, paired device, registration, provider, app identity, service consent and expiry",
+      "Lease-token-fenced outbox completion and registration last-success updates",
+      "Preserve suppression/expiry when provider result returns after revoke or lease loss",
+      "Bound crash-recovery retries and suppress queued events after definitive token invalidation",
+      "Preserve short event expiration when calculating provider TTL"
+    ],
+    "android": [
+      "Schedule independent Native Suite FCM registration after Firebase onNewToken callbacks while retaining explicit opt-in checks"
+    ],
+    "git_hygiene": [
+      "Retain root and native gitignore policies; release packaged from an isolated git-add file set"
+    ]
+  },
+  "tests": {
+    "python_full_excluding_missing_werkzeug_module": {
+      "result": "passed",
+      "passed": 314,
+      "skipped": 2,
+      "subtests_passed": 79,
+      "excluded": [
+        {
+          "module": "tests/test_burn_download_quota.py",
+          "reason": "werkzeug.test is not installed in this environment"
+        }
+      ]
+    },
+    "python_notification_lifecycle_targeted": {
+      "passed": 41,
+      "failed": 0
+    },
+    "native_node": {
+      "result": "passed",
+      "passed": 77,
+      "failed": 0,
+      "skipped": 0
+    },
+    "swift_frontend_parse": {
+      "result": "passed",
+      "scope": "All Swift source files parsed; not Xcode compilation"
+    },
+    "sqlite_additive_migration": "passed",
+    "revocation_completion_race": "passed",
+    "late_worker_lease_fence": "passed",
+    "crash_retry_budget": "passed",
+    "android_fcm_token_rotation_contract": "passed",
+    "short_apns_ttl": "passed",
+    "zip_integrity": "passed after package validation"
+  },
+  "not_performed": [
+    "Android Gradle compilation and APK/AAB signing: Gradle and Android SDK unavailable",
+    "iOS Xcode compilation and codesigning: Xcode and Apple SDK unavailable",
+    "Real FCM delivery",
+    "Real APNs delivery",
+    "Android 10 physical-device qualification",
+    "Physical iPhone qualification",
+    "Hardware-backed Android Keystore / Apple Keychain cryptographic round-trip qualification"
+  ],
+  "semantics": {
+    "provider_accepted": "Provider accepted the request; not proof of app receipt or OS presentation",
+    "received": "Signed native application callback executed; not proof of OS presentation",
+    "opened": "Signed notification activation callback executed; not proof the user read business content",
+    "accepted_after_suppressed": "Provider accepted a request already in flight when the revoke committed; durable outbox remains suppressed and the event is not resurrected. The provider request cannot be recalled; an already-submitted iOS APNs alert may still be OS-presented after revoke while the app is backgrounded."
+  },
+  "integrity": {
+    "source_deletions": 0,
+    "financial_modules_preserved": true,
+    "native_webrtc_gates_preserved": true,
+    "base_archive_sha256": "581a5b79850990ba3669c2a4472098f46d55adcf6cba90f1cc1b09d93c959269",
+    "final_archive_sha256_sidecar": "NESS_SUITE_M5_3_1_4D_NATIVE_DELIVERY_RACE_TOKEN_LIFECYCLE_2026-11-30.zip.sha256"
+  },
+  "project": "NESS SUITE",
+  "baseline": {
+    "milestone": "M5.3.1.4C",
+    "archive": "NESS_SUITE_M5_3_1_4C_NATIVE_DELIVERY_RECEIPTS_2026-11-30.zip",
+    "sha256": "581a5b79850990ba3669c2a4472098f46d55adcf6cba90f1cc1b09d93c959269",
+    "files": 291
+  },
+  "delivery": {
+    "files": 293,
+    "modified_existing_files": 6,
+    "modified_existing_paths": [
+      "notifications.py",
+      "voip.py",
+      "native_suite_push_delivery.py",
+      "native/android/app/src/main/java/network/privateness/nesssuite/IncomingCallMessagingService.java",
+      "tests/test_notifications_and_free_mode.py",
+      "native/tests/native-suite-notification-contract.test.mjs"
+    ],
+    "new_files": 2,
+    "new_paths": [
+      "docs/NESS_SUITE_M5_3_1_4D_NATIVE_DELIVERY_RACE_AND_TOKEN_LIFECYCLE_2026-11-30.md",
+      "reports/NESS_SUITE_M5_3_1_4D_QUALIFICATION_2026-11-30.json"
+    ],
+    "deleted_files": 0,
+    "archive_excludes_git_metadata": true,
+    "archive_excludes_gitignored_files": true,
+    "archive_contains_local_credentials": false,
+    "financial_safety_critical_files_modified": false,
+    "native_webrtc_engine_files_modified": false
+  },
+  "git_hygiene": {
+    "root_and_native_gitignore_retained": true,
+    "ignored_paths_validated": 9,
+    "required_paths_preserved": 7,
+    "validation_method": "git check-ignore plus git add -A in disposable temporary repository",
+    "project_git_repository_initialized_or_rewritten": false
+  },
+  "not_qualified": [
+    "Android Gradle build and APK/AAB signing: Gradle and Android SDK unavailable",
+    "iOS Xcode build and codesigning: Xcode and Apple SDK unavailable; Swift frontend parse is not a platform build/typecheck",
+    "Physical Android 10 and iPhone qualification",
+    "Real Google FCM and Apple APNs submissions",
+    "Hardware-backed Android Keystore and Apple Keychain/Secure Enclave end-to-end round trips",
+    "Immediate suppression of already-submitted background APNs alerts after a concurrent revoke; iOS may present these alerts without running the app delegate first"
+  ],
+  "safety_invariants": {
+    "provider_accepted_is_not_device_receipt": true,
+    "received_is_not_os_presentation": true,
+    "opened_is_not_human_attention_or_content_read": true,
+    "pushkit_reserved_for_real_voice_calls": true,
+    "native_webrtc_media_remains_disabled": true,
+    "native_webrtc_engine_selection_remains_http_403": true,
+    "revoke_state_cannot_be_resurrected_by_late_dispatcher": true,
+    "fcm_token_rotation_refreshes_suite_registration_only_with_existing_consent": true
+  },
+  "next_gate": "M5.3.1.5 — Physical Android/iOS qualification, iOS presentation-policy design, operational diagnostics and lifecycle recovery evidence"
+}

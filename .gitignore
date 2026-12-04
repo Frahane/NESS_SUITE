@@ -37,10 +37,64 @@
 firebase-adminsdk*.json
 **/credentials.json
 **/token.json
+**/*token*.json
 **/client_secret*.json
+**/*client-secret*.json
 **/local.settings.json
+**/AuthKey_*.p8
 .firebase/
-.firebase-debug.log
+.firebase-debug.log*
+.secrets/
+.credentials/
+
+# Per-developer package, cloud CLI and infrastructure credentials.
+.npmrc
+!.npmrc.example
+.pypirc
+!.pypirc.example
+.netrc
+.git-credentials
+rclone.conf
+.rclone.conf
+.docker/config.json
+.aws/
+.azure/
+.gcloud/
+.kube/
+.ssh/
+.gnupg/
+.config/gh/
+.config/gcloud/
+.firebase/
+.vercel/
+.supabase/
+.wrangler/
+.serverless/
+.terraform/
+.direnv/
+.pip/
+.envrc
+.terraformrc
+.terraform.d/
+.terraform.tfstate.lock.info
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfvars.json
+.vault-token
+*.secret
+*.secrets
+!*.secret.example
+!*.secrets.example
+id_rsa
+id_rsa.*
+id_ed25519
+id_ed25519.*
+id_ecdsa
+id_ecdsa.*
+id_dsa
+id_dsa.*
+ssh_host_*_key
 
 # -----------------------------------------------------------------------------
 # Databases, private user data and runtime state
@@ -56,7 +110,9 @@ firebase-adminsdk*.json
 *.journal
 *.dump
 *.backup
+*.nessbak
 *.sql.gz
+backups/
 instance/
 data_private/
 private_data/
@@ -74,6 +130,7 @@ temp/
 # Runtime-generated locks and local state snapshots
 burn_unlock_locks.json
 *.pid
+.ness-backup.lock
 *.sock
 *.lockfile
 
@@ -127,13 +184,19 @@ pnpm-debug.log*
 local.properties
 **/keystore.properties
 **/key.properties
+**/signing.properties
+**/release-signing.properties
+**/secrets.properties
+**/secrets.xml
 captures/
 *.hprof
 *.apk
 *.aab
 *.ap_
+*.idsig
 *.dex
 *.class
+mapping.txt
 
 # -----------------------------------------------------------------------------
 # Apple / Xcode build outputs and developer-local project state
@@ -142,7 +205,12 @@ DerivedData/
 **/xcuserdata/
 *.xcuserdatad/
 *.xcuserstate
+*.xcsettings
+*.xcscmblueprint
 *.xccheckout
+*.xcconfig.local
+**/Secrets.xcconfig
+**/Signing.xcconfig
 *.moved-aside
 *.hmap
 *.ipa
@@ -154,14 +222,27 @@ DerivedData/
 *.swiftmodule
 *.swiftdoc
 *.swiftsourceinfo
+*.swiftinterface
+*.dia
+*.profraw
+*.gcda
+*.gcno
 .build/
 Carthage/Build/
+**/Carthage/Build/
+**/Carthage/Checkouts/
 .swiftpm/xcode/package.xcworkspace/xcuserdata/
+**/.swiftpm/
 Pods/
 
 # Environment-rendered native build configuration; keep only the examples.
 native/android/app/build-config.properties
 native/ios/Config/Native.xcconfig
+
+# -----------------------------------------------------------------------------
+# User-managed local Open Graph artwork (kept outside Git and release archives)
+# -----------------------------------------------------------------------------
+/static/og/
 
 # -----------------------------------------------------------------------------
 # Generic build, packaging, logs and temporary output
@@ -176,6 +257,7 @@ release/
 logs/
 fastlane/report.xml
 fastlane/Preview.html
+fastlane/credentials.json
 fastlane/screenshots/
 fastlane/test_output/
 nohup.out
@@ -194,6 +276,28 @@ nohup.out
 *.7z
 *.rar
 *.bak.zip
+
+# -----------------------------------------------------------------------------
+# Browser automation traces, test reports and diagnostic captures
+# -----------------------------------------------------------------------------
+playwright-report/
+test-results/
+blob-report/
+playwright/.cache/
+.vite/
+.parcel-cache/
+.turbo/
+*.har
+*.trace
+*.trace.zip
+*.pcap
+*.pcapng
+*.prof
+*.stackdump
+core
+core.*
+junit.xml
+nosetests.xml
 
 # -----------------------------------------------------------------------------
 # OS / IDE / editor metadata
@@ -216,5 +320,6 @@ Desktop.ini
 *.old
 *.orig
 *.rej
-*_backup*
+*.backup
+*_backup/
 *.merge_backup
