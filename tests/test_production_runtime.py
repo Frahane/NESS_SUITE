@@ -90,7 +90,30 @@ def _base(tmp_path):
         "NCH_CHAIN_EXPECTED_HOURS_TICKER": "",
         "NESS_EXPLORER_URLS": "https://ness-explorer.example.net,https://fiber-explorer.example.net",
         "NESS_VOIP_TURN_URLS": "turns:turn.example.net:5349?transport=tcp",
-        "NESS_VOIP_TURN_SECRET": "not-empty-test-secret",
+        "NESS_VOIP_TURN_SECRET": "T" * 48,
+        "NESS_VOIP_TURN_RELAY_IPS": "1.1.1.1",
+        "NESS_VOIP_TURN_TOPOLOGY": "crossed_split_tls_v2",
+        "NESS_VOIP_PRIVACY_CROSS_RELAY_CONFIRMED": "1",
+        "NESS_VOIP_PRIVACY_RELAY_ROUTES_JSON": __import__("json").dumps([
+            {"operator_id": "operator-a", "ingress_urls": ["turns:turn-b-via-a.operator-b.example.net:5349?transport=tcp"],
+             "egress_operator_id": "operator-b", "egress_relay_ips": ["1.1.1.1"], "turn_secret": "A" * 48},
+            {"operator_id": "operator-b", "ingress_urls": ["turns:turn-a-via-b.operator-a.example.net:5349?transport=tcp"],
+             "egress_operator_id": "operator-a", "egress_relay_ips": ["8.8.8.8"], "turn_secret": "B" * 48},
+        ]),
+        "NESS_VOIP_TURN_RELAY_GUARDRAILS_CONFIRMED": "1",
+        "NESS_VOIP_TURN_CREDENTIAL_TTL_SEC": "3600",
+        "NESS_VOIP_TURN_CREDENTIAL_RENEW_BEFORE_SEC": "180",
+        "NESS_VOIP_IP_MASKING_ENABLED": "1",
+        "NESS_VOIP_IP_MASKING_SUBSCRIPTION_PRICE_USDT": "1.50",
+        "NESS_VOIP_IP_MASKING_SUBSCRIPTION_DAYS": "30",
+        "NESS_VOIP_IP_MASKING_SUBSCRIPTION_SALES_ENABLED": "1",
+        "NESS_VOIP_IP_MASKING_SUBSCRIPTION_PAYMENT_BINDING_CONFIRMED": "1",
+        "NESS_VOIP_IP_MASKING_CREDIT_SECONDS_PER_MINUTE": "0",
+        "NESS_XBTS_ORACLE_ENABLED": "1",
+        "NESS_XBTS_PRICING_ACTIVATION_CONFIRMED": "1",
+        "NESS_XBTS_LAUNCH_BOOTSTRAP_ENABLED": "1",
+        "NESS_XBTS_LAUNCH_MAX_CATALOG_USDT": "20",
+        "NESS_XBTS_LAUNCH_MAX_MAKER_SHARE_PERCENT": "100",
         "NESS_NATIVE_ANDROID_APP_IDS": "com.example.nesssuite",
         "NESS_FCM_PROJECT_ID": "ness-production",
         "GOOGLE_APPLICATION_CREDENTIALS": str(google_path),
@@ -107,7 +130,8 @@ def _base(tmp_path):
         "BURN_API_ENABLED": "1",
         "BURN_API_KEY_PEPPER": "test-only-burn-api-pepper-that-is-at-least-32-bytes",
         "BURN_API_RATE_LIMIT_PEPPER": "test-only-independent-rate-limit-pepper",
-        "BURN_API_MONTH_PRICE_NCH": "5000",
+        "BURN_API_MONTH_PRICE_USDT": "0.59",
+        "NESS_XBTS_ORACLE_ENABLED": "1",
         "BURN_API_MONTH_DAYS": "30",
         "BURN_API_MAX_DROP_MB": "1984",
         "BURN_API_MONTHLY_BYTES_MB": "102400",
@@ -211,12 +235,26 @@ def test_preflight_rejects_group_readable_apns_private_key(tmp_path):
 
 def test_preflight_loads_protected_dotenv_but_process_environment_wins(tmp_path, monkeypatch):
     env = _base(tmp_path)
+    private_env = tmp_path / ".ness-private.env"
+    secret_keys = {
+        "NESS_BACKUP_ENCRYPTION_KEY", "BURN_API_KEY_PEPPER", "BURN_API_RATE_LIMIT_PEPPER",
+        "NESS_VOIP_PRIVACY_RELAY_ROUTES_JSON",
+    }
+    private_env.write_text("\n".join(f"{key}={env[key]}" for key in sorted(secret_keys)), encoding="utf-8")
+    os.chmod(private_env, 0o600)
+    env["NESS_PRIVATE_ENV_FILE"] = str(private_env)
     root_env = tmp_path / ".env"
+    # Burn's two explicitly supported peppers may come from the project .env;
+    # other secrets must still be obtained from the app-private file.
     root_env.write_text("\n".join(f"{key}={value}" for key, value in env.items()), encoding="utf-8")
     os.chmod(root_env, 0o600)
     monkeypatch.delenv("NESS_ENV", raising=False)
     report = evaluate(dependencies=_deps(), xpub_validator=lambda _env: (True, "TEST_VECTOR_MATCH"), backup_storage_validator=lambda *_: True, root=tmp_path)
-    assert report["status"] == "READY"
+    assert report["ready"] is True
+    assert report["status"] == "DEGRADED"  # unrelated push providers remain intentionally unqualified
+    by_code = {item["code"]: item for item in report["checks"]}
+    assert by_code["voip.turn_relay"]["status"] == "PASS"
+    assert by_code["voip.ip_masking_monthly_subscription"]["status"] == "PASS"
 
     monkeypatch.setenv("NESS_ENV", "development")
     report = evaluate(dependencies=_deps(), xpub_validator=lambda _env: (True, "TEST_VECTOR_MATCH"), backup_storage_validator=lambda *_: True, root=tmp_path)
@@ -381,3 +419,45 @@ def test_production_preflight_loads_webpush_secrets_from_private_env_file(tmp_pa
                       backup_storage_validator=lambda *_: True, root=tmp_path)
     push = next(item for item in report["checks"] if item["code"] == "push.vapid")
     assert push["status"] == "PASS"
+
+
+def test_production_preflight_reports_xbts_and_monthly_ipmask_gates_explicitly(tmp_path):
+    env = _base(tmp_path)
+    report = evaluate(env, dependencies=_deps(), xpub_validator=lambda _env: (True, "TEST_VECTOR_MATCH"), backup_storage_validator=lambda *_: True, root=tmp_path)
+    by_code = {item["code"]: item for item in report["checks"]}
+    assert by_code["economy.xbts_dynamic_pricing"]["status"] == "PASS"
+    assert by_code["voip.ip_masking_monthly_subscription"]["status"] == "PASS"
+
+    env["NESS_XBTS_LAUNCH_BOOTSTRAP_ENABLED"] = "0"
+    report = evaluate(env, dependencies=_deps(), xpub_validator=lambda _env: (True, "TEST_VECTOR_MATCH"), backup_storage_validator=lambda *_: True, root=tmp_path)
+    by_code = {item["code"]: item for item in report["checks"]}
+    assert by_code["economy.xbts_dynamic_pricing"]["status"] == "DEGRADED"
+
+    env["NESS_XBTS_LAUNCH_BOOTSTRAP_ENABLED"] = "1"
+    env["NESS_VOIP_TURN_TOPOLOGY"] = "disabled"
+    report = evaluate(env, dependencies=_deps(), xpub_validator=lambda _env: (True, "TEST_VECTOR_MATCH"), backup_storage_validator=lambda *_: True, root=tmp_path)
+    by_code = {item["code"]: item for item in report["checks"]}
+    assert by_code["voip.ip_masking_monthly_subscription"]["status"] == "DEGRADED"
+
+
+def test_production_preflight_blocks_ip_privacy_with_invalid_turn_lease_window(tmp_path):
+    env = _base(tmp_path)
+    env["NESS_VOIP_TURN_CREDENTIAL_TTL_SEC"] = "500"
+    report = evaluate(env, dependencies=_deps(), xpub_validator=lambda _env: (True, "TEST_VECTOR_MATCH"),
+                      backup_storage_validator=lambda *_: True, root=tmp_path)
+    by_code = {item["code"]: item for item in report["checks"]}
+    assert by_code["voip.turn_relay"]["status"] == "PASS"
+    assert by_code["voip.ip_masking_monthly_subscription"]["status"] == "DEGRADED"
+
+
+def test_production_preflight_blocks_explicit_group_call_activation_without_sfu_release(tmp_path):
+    env = _base(tmp_path)
+    env.update({
+        "NESS_VOIP_GROUP_CALLS_ENABLED": "1",
+        "NESS_VOIP_GROUP_SUBSCRIPTION_SALES_ENABLED": "1",
+        "NESS_VOIP_GROUP_SUBSCRIPTION_PAYMENT_BINDING_CONFIRMED": "1",
+    })
+    report = evaluate(env, dependencies=_deps(), xpub_validator=lambda _env: (True, "TEST_VECTOR_MATCH"), backup_storage_validator=lambda *_: True, root=tmp_path)
+    by_code = {item["code"]: item for item in report["checks"]}
+    assert by_code["voip.group_calls_production"]["status"] == "BLOCKED"
+    assert by_code["voip.group_calls_production"]["detail"] == "GROUP_MEDIA_REQUIRES_PINNED_SFU_IMAGE_LOCAL_SDK_TOKEN_REVOCATION_AND_PAYMENT_BINDING"

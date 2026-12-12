@@ -51,3 +51,30 @@ def test_invoice_creation_does_not_echo_server_or_browser_console_diagnostics():
     source = (ROOT / "static/js/invoice.js").read_text(encoding="utf-8")
     assert "We couldn't create your payment request right now. Please try again shortly." in source
     assert 'console.warn("[invoice create]", pack.status, pack.text)' not in source
+
+
+def test_payment_verify_ui_distinguishes_http_402_from_transport_failure():
+    source = (ROOT / "static/js/app.js").read_text(encoding="utf-8")
+    helper = source[source.index("function paymentVerificationFailureMessage(xhr)"):source.index("function confirmPay()")]
+    assert "if (status === 0)" in helper
+    assert "navigator.onLine" in helper
+    assert 'if (body.explorer_ok === false) return explorerFailMessage(body);' in helper
+    assert "Network error during payment verification" not in source
+    assert "paymentVerificationFailureMessage(xhr)" in source
+
+
+def test_customer_checkout_no_longer_mentions_explorer_or_optional_0x_prefix():
+    html = (ROOT / "templates/index.html").read_text(encoding="utf-8")
+    app = (ROOT / "static/js/app.js").read_text(encoding="utf-8")
+    assert "transaction explorer" not in html.lower()
+    assert "leading 0x" not in html.lower()
+    assert 'maxlength="64"' in html
+    assert '/^[0-9a-f]{64}$/i.test(tx)' in app
+
+
+def test_payment_ui_asset_version_and_html_shell_cache_policy_advance_together():
+    html = (ROOT / "templates/index.html").read_text(encoding="utf-8")
+    server = (ROOT / "app.py").read_text(encoding="utf-8")
+    assert '/static/js/app.js?v=17' in html
+    assert 'resp.headers["Cache-Control"] = "no-store, private, max-age=0"' in server
+    assert 'resp.headers["Pragma"] = "no-cache"' in server

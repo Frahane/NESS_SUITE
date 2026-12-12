@@ -23,6 +23,9 @@ function createWorkerHarness(options = {}) {
         failuresRemaining -= 1;
         throw new Error('simulated optional-notification failure');
       }
+      if (Number(options.showNotificationDelayMs) > 0) {
+        await new Promise(resolve => setTimeout(resolve, Number(options.showNotificationDelayMs)));
+      }
       const notification = {
         title,
         ...notificationOptions,
@@ -34,6 +37,15 @@ function createWorkerHarness(options = {}) {
       return undefined;
     }
   };
+  class MockMessageChannel {
+    constructor() {
+      this.port1 = { onmessage: null, close() {} };
+      this.port2 = {
+        postMessage: data => { if (typeof this.port1.onmessage === 'function') this.port1.onmessage({ data }); },
+        close() {}
+      };
+    }
+  }
   const self = {
     registration,
     location: { origin: 'https://ness.example' },
@@ -45,7 +57,7 @@ function createWorkerHarness(options = {}) {
     receipts.push({ url, body: JSON.parse(init.body) });
     return { ok: true, status: 200 };
   };
-  vm.runInNewContext(serviceWorkerSource, { self, URL, Date, Number, String, Object, Promise, fetch: fetchStub });
+  vm.runInNewContext(serviceWorkerSource, { self, URL, Date, Number, String, Object, Promise, MessageChannel: MockMessageChannel, setTimeout, clearTimeout, fetch: fetchStub });
 
   async function dispatch(type, event) {
     const pending = [];
@@ -137,16 +149,76 @@ test('foreground page handoff posts a system alert and a later identical push is
 });
 
 
-test('Push notification is posted even when a same-origin Voice window is already open', async () => {
-  const visibleClient = { url: 'https://ness.example/voip', visibilityState: 'visible' };
+test('visible NESS Voice page suppresses background Push only after foreground ownership is confirmed', async () => {
+  const visibleClient = {
+    url: 'https://ness.example/voip', visibilityState: 'visible',
+    postMessage(message, ports) {
+      if (message.type === 'NESS_VOICE_PUSH_WAKE_QUERY') ports[0].postMessage({ handled: true });
+    }
+  };
   const worker = createWorkerHarness({ clients: [visibleClient] });
   await worker.push({
     type: 'incoming_call', event_id: 'evt_0123456789abcdef0123456789',
     expires_at: Math.floor(Date.now() / 1000) + 35, alert_seq: 0
   });
-  assert.equal(worker.shown.length, 1);
+  assert.equal(worker.shown.length, 0, 'foreground-owned calls must not create a competing OS notification');
+  assert.equal(worker.active().length, 0);
+  assert.ok(worker.receipts.some(item => item.body.stage === 'foreground_suppressed'));
+});
+
+test('visible NESS Voice page that cannot own the invitation keeps the OS Push fallback', async () => {
+  const visibleClient = {
+    url: 'https://ness.example/voip', visibilityState: 'visible',
+    postMessage(message, ports) {
+      if (message.type === 'NESS_VOICE_PUSH_WAKE_QUERY') ports[0].postMessage({ handled: false });
+    }
+  };
+  const worker = createWorkerHarness({ clients: [visibleClient] });
+  await worker.push({
+    type: 'incoming_call', event_id: 'evt_0123456789abcdef0123456789',
+    expires_at: Math.floor(Date.now() / 1000) + 35, alert_seq: 0
+  });
+  assert.equal(worker.shown.length, 1, 'OS alert remains the safe fallback when the page cannot confirm ownership');
   assert.equal(worker.active().length, 1);
-  assert.equal(worker.receipts.filter(item => item.body.stage === 'notification_posted').length, 1);
+  assert.ok(worker.receipts.some(item => item.body.stage === 'notification_posted'));
+});
+
+test('foreground ownership message closes an already posted background call notification', async () => {
+  const worker = createWorkerHarness();
+  const eventId = 'evt_0123456789abcdef0123456789';
+  await worker.push({
+    type: 'incoming_call', event_id: eventId,
+    expires_at: Math.floor(Date.now() / 1000) + 35, alert_seq: 0
+  });
+  assert.equal(worker.active().length, 1);
+  await worker.message({ type: 'NESS_VOICE_FOREGROUND_ACTIVE', event_id: eventId });
+  assert.equal(worker.active().length, 0, 'entering the active Voice UI must remove the competing OS notification');
+});
+
+
+test('foreground ownership serializes with an in-flight OS notification post and suppresses later Push', async () => {
+  const worker = createWorkerHarness({ showNotificationDelayMs: 35 });
+  const eventId = 'evt_foreground_race_0123456789abcdef012345';
+  const expiresAt = Math.floor(Date.now() / 1000) + 40;
+  const pushPending = worker.push({
+    type: 'incoming_call', event_id: eventId, expires_at: expiresAt, alert_seq: 0
+  });
+  await new Promise(resolve => setTimeout(resolve, 5));
+  const foregroundPending = worker.message({
+    type: 'NESS_VOICE_FOREGROUND_ACTIVE', event_id: eventId, expires_at: expiresAt
+  });
+  await Promise.all([pushPending, foregroundPending]);
+  assert.equal(worker.active().length, 0,
+    'a foreground takeover queued during showNotification must close the notification after the post completes');
+
+  await worker.push({
+    type: 'incoming_call', event_id: eventId, expires_at: expiresAt, alert_seq: 1, reminder: true
+  });
+  assert.equal(worker.active().length, 0, 'further background reminders must remain suppressed while the lease marker is renewed');
+  assert.ok(worker.receipts.some(item => item.body.stage === 'foreground_suppressed'));
+
+  await worker.message({ type: 'NESS_VOICE_HANDOFF_ALERT', event_id: eventId, expires_at: expiresAt });
+  assert.equal(worker.active().length, 1, 'explicit handoff back to the OS must release foreground suppression');
 });
 
 test('NESS SUITE delivery test reports Service Worker presentation receipt', async () => {

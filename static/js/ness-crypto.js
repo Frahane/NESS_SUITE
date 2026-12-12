@@ -297,7 +297,12 @@
       } catch (e) {}
     }
     if (!id) {
-      id = "d_" + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2) + Date.now().toString(36);
+      if (!window.crypto || typeof crypto.getRandomValues !== "function") {
+        throw new Error("Secure device identity generation is unavailable.");
+      }
+      var deviceBytes = new Uint8Array(24);
+      crypto.getRandomValues(deviceBytes);
+      id = Array.prototype.map.call(deviceBytes, function (b) { return b.toString(16).padStart(2, "0"); }).join("");
     }
     for (var j = 0; j < DEVICE_ID_KEYS.length; j++) {
       try { localStorage.setItem(DEVICE_ID_KEYS[j], id); } catch (e) {}

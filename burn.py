@@ -6,6 +6,8 @@ Separate branding, shared NCH verification and design tokens.
 
 from __future__ import annotations
 
+from payment_verification_errors import public_payment_verification_error
+
 import hashlib
 import json
 import os
@@ -25,7 +27,11 @@ from config import (
     BURN_TIERS,
     DB_PATH,
 )
-from payment_security import payment_intent_is_live
+from payment_security import payment_intent_is_live, payment_intent_can_be_verified
+from payment_intents import (
+    payment_intent_history_failure, load_payment_intent_for_verification, record_payment_fulfillment,
+    load_payment_fulfillment, validate_payment_checkout_owner,
+)
 from notifications import device_id_from_owner_key
 
 # Filled by register() from app module (avoids circular imports at load)
@@ -103,6 +109,12 @@ def _init_burn_schema(get_db=None):
         conn.execute("ALTER TABLE burn_drops ADD COLUMN creator_key TEXT")
     if "enc_meta" not in cols:
         conn.execute("ALTER TABLE burn_drops ADD COLUMN enc_meta TEXT")
+    if "payment_intent_id" not in cols:
+        conn.execute("ALTER TABLE burn_drops ADD COLUMN payment_intent_id TEXT")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_burn_payment_intent "
+        "ON burn_drops(payment_intent_id) WHERE payment_intent_id IS NOT NULL"
+    )
     try:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_burn_creator ON burn_drops(creator_key)"
@@ -128,7 +140,8 @@ def _public_burn_tiers():
             "burn_after_download": v["burn_after_download"],
             "password": v["password"],
             "voice_anonymize": bool(v.get("voice_anonymize", True)),
-            "price_nch": v["price_nch"],
+            "is_paid": float(v.get("price_usdt", "0") or 0) > 0,
+            "price_nch": None,
             "badge_class": v["badge_class"],
             "tagline": v["tagline"],
         }
@@ -607,6 +620,73 @@ def _destroy_drop(db, row):
 
 # renew route registered inside _mount_routes via late bind
 
+BURN_ORPHAN_GRACE_SECONDS = 24 * 60 * 60
+_BURN_TOKEN_DIR_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+
+
+def _cleanup_orphan_burn_payloads(conn, *, now_epoch: float | None = None,
+                                  grace_seconds: int = BURN_ORPHAN_GRACE_SECONDS) -> dict:
+    """Remove only stale unregistered local payload directories after crashes.
+
+    Live DB-backed drops are never touched. API multipart staging directories
+    are isolated under .api-staging and receive the same generous grace window.
+    Symlinks and unexpected names are ignored rather than traversed.
+    """
+    root = Path(BURN_STORAGE_DIR)
+    if root.is_symlink() or not root.is_dir():
+        return {"removed": 0, "skipped": 0}
+    now_value = time.time() if now_epoch is None else float(now_epoch)
+    grace = max(3600, int(grace_seconds))
+    try:
+        known = {str(row[0]) for row in conn.execute("SELECT public_token FROM burn_drops").fetchall()}
+    except sqlite3.Error:
+        return {"removed": 0, "skipped": 0}
+    removed = skipped = 0
+
+    def stale_directory(path: Path) -> bool:
+        try:
+            if path.is_symlink() or not path.is_dir():
+                return False
+            return now_value - path.stat(follow_symlinks=False).st_mtime >= grace
+        except OSError:
+            return False
+
+    try:
+        for child in root.iterdir():
+            if child.name == ".api-staging":
+                if child.is_symlink() or not child.is_dir():
+                    skipped += 1
+                    continue
+                for staged in child.iterdir():
+                    if not _BURN_TOKEN_DIR_RE.fullmatch(staged.name):
+                        skipped += 1
+                        continue
+                    if stale_directory(staged):
+                        try:
+                            shutil.rmtree(staged)
+                            removed += 1
+                        except OSError:
+                            skipped += 1
+                    else:
+                        skipped += 1
+                continue
+            if not _BURN_TOKEN_DIR_RE.fullmatch(child.name):
+                continue
+            if child.name in known:
+                continue
+            if stale_directory(child):
+                try:
+                    shutil.rmtree(child)
+                    removed += 1
+                except OSError:
+                    skipped += 1
+            else:
+                skipped += 1
+    except OSError:
+        return {"removed": removed, "skipped": skipped + 1}
+    return {"removed": removed, "skipped": skipped}
+
+
 def cleanup_burn_expired():
     """Purge expired / burned drops (filesystem + rows).
 
@@ -650,6 +730,9 @@ def cleanup_burn_expired():
             ((datetime.now(timezone.utc) - timedelta(days=7)).isoformat(),),
         )
         conn.commit()
+        orphan_stats = _cleanup_orphan_burn_payloads(conn)
+        if orphan_stats["removed"]:
+            print(f"[BURN] removed {orphan_stats['removed']} stale unregistered payload director(y/ies)")
     except Exception as exc:
         print(f"[BURN] cleanup error: {exc}")
     finally:
@@ -669,6 +752,10 @@ def _mount_routes(app, deps):
     rate_ok = deps["_rate_ok"]
     rate_key = deps["_rate_key"]
     verify_nch = deps["verify_nch_payment_on_chain"]
+    intent_policy = deps.get("_payment_intent_verification_policy")
+    snapshot_unchanged = deps.get("_payment_intent_snapshot_unchanged")
+    record_address_credit = deps.get("_record_payment_address_credit")
+    persist_address_credit = deps.get("_persist_verified_payment_address_credit")
     ExplorerUnavailable = deps["ExplorerUnavailable"]
     PaymentVerificationError = deps["PaymentVerificationError"]
     normalize_txid = deps["_normalize_txid"]
@@ -682,6 +769,8 @@ def _mount_routes(app, deps):
     @app.route("/api/burn/<token>/renew", methods=["POST"])
     def api_burn_renew(token):
         """Extend drop TTL: remaining + plan duration after paid intent."""
+        if not callable(record_address_credit):
+            return jsonify({"success": False, "error": "Payment address credit ledger unavailable. Keep the same TXID; do not pay again."}), 503
         token = (token or "").strip()
         if not token or len(token) < 16:
             return jsonify({"success": False, "error": "Not found"}), 404
@@ -695,27 +784,59 @@ def _mount_routes(app, deps):
         tx_hash = normalize_txid(request.form.get("tx_hash") or "")
         if not plan_id or not intent_id or not is_plausible_txid(tx_hash):
             return jsonify({"success": False, "error": "Invalid renew request"}), 400
-        if int(BURN_TIERS[plan_id]["price_nch"]) <= 0:
+        if float(BURN_TIERS[plan_id].get("price_usdt", "0") or 0) <= 0:
             return jsonify({"success": False, "error": "Renew requires a paid plan"}), 400
         db = get_db()
+        try:
+            owner = (client_device_id() or "anon").strip()
+        except Exception:
+            owner = "anon"
+        if not owner or owner == "anon":
+            return jsonify({"success": False, "error": "Device identity required"}), 403
+        if validate_payment_checkout_owner(
+            db, intent_id=intent_id, product="burn", owner_key=f"burn:{owner}"
+        ) is False:
+            return jsonify({"success": False, "error": "payment_intent_owner_mismatch"}), 403
         row = db.execute(
-            "SELECT * FROM burn_drops WHERE public_token = ? AND status = 'active'",
-            (token,),
+            "SELECT * FROM burn_drops WHERE public_token = ? AND creator_key = ?",
+            (token, owner),
         ).fetchone()
         if not row:
             return jsonify({"success": False, "error": "Not found or expired"}), 404
-        intent = db.execute(
-            "SELECT * FROM payment_intents WHERE intent_id = ? AND status = 'pending' AND product = 'burn'",
-            (intent_id,),
-        ).fetchone()
-        if not intent or (intent["plan"] or "") != plan_id:
+        intent = load_payment_intent_for_verification(db, intent_id=intent_id, product="burn")
+        if not intent:
+            historical_failure = payment_intent_history_failure(db, intent_id, "burn")
+            if historical_failure:
+                body, status = historical_failure
+                return jsonify(body), status
             return jsonify({"success": False, "error": "Invalid payment intent"}), 404
-        if not payment_intent_is_live(intent):
-            return jsonify({"success": False, "error": "Payment intent expired or invalid"}), 410
-        required_nch = int(intent["amount_nch"])
+        if (intent["plan"] or "") != plan_id:
+            return jsonify({"success": False, "error": "Invalid payment intent"}), 404
+        if intent["status"] == "paid":
+            if (intent["tx_hash"] or "").lower() != tx_hash.lower():
+                return jsonify({"success": False, "error": "Payment intent was settled by a different transaction"}), 409
+            replay = load_payment_fulfillment(
+                db, intent_id=intent_id, product="burn", owner_key=f"burn:{owner}", tx_hash=tx_hash
+            )
+            if replay and replay.get("resource_id") == token:
+                replay.pop("resource_id", None)
+                return jsonify(replay)
+            return jsonify({
+                "success": False, "error": "payment_fulfillment_recovery_required",
+                "message": "This renewal was already verified; its exact outcome requires recovery. Do not pay again.",
+                "recovery_required": True, "txid": tx_hash,
+            }), 503
+        if intent["status"] not in ("pending", "expired"):
+            return jsonify({"success": False, "error": "Payment intent is not verifiable"}), 409
+        if row["status"] != "active":
+            return jsonify({"success": False, "error": "Burn drop is no longer renewable"}), 409
         tx_used = deps["_tx_already_used"]
         if tx_used(db, tx_hash, product="burn", intent_id=intent_id):
             return jsonify({"success": False, "error": "Transaction already used"}), 409
+        allowed, late_xpub = intent_policy(db, intent, product="burn") if intent_policy else (payment_intent_can_be_verified(intent), False)
+        if not allowed:
+            return jsonify({"success": False, "error": "Payment intent expired or is not safely recoverable"}), 410
+        required_nch = int(intent["amount_nch"])
         try:
             chain = verify_nch(
                 tx_hash,
@@ -724,18 +845,54 @@ def _mount_routes(app, deps):
                 exact_amount=False,
                 not_before=intent["created_at"],
                 expected_chain_genesis_hash=intent["chain_genesis_hash"],
+                allow_late_xpub_recovery=late_xpub,
             )
         except ExplorerUnavailable as e:
             return jsonify(explorer_payload(e)), 503
         except PaymentVerificationError as e:
-            return jsonify({"success": False, "error": str(e), "explorer_ok": True}), getattr(e, "http_status", 400)
-        claim = deps["_claim_tx"]
-        if not claim(
-            db, tx_hash, "burn", amount_nch=required_nch, intent_id=intent_id,
-            block_seq=chain.get("block_seq"), block_hash=chain.get("block_hash"),
-            confirmations=chain.get("confirmations"),
-        ):
+            return jsonify(public_payment_verification_error(e)), getattr(e, "http_status", 400)
+        try:
+            if not callable(persist_address_credit):
+                raise RuntimeError("Durable payment receipt service unavailable")
+            persist_address_credit(db, intent=intent, tx_hash=tx_hash, chain=chain,
+                                   product="burn", plan=plan_id, fulfillment_reference=token)
+        except Exception as exc:
+            db.rollback()
+            print(f"[BURN] renewal address receipt could not be committed: {type(exc).__name__}")
+            return jsonify({"success": False, "error": "Payment was verified but its permanent address receipt could not be saved. Keep the same TXID; do not pay again.", "recovery_required": True, "txid": tx_hash}), 503
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            current_intent = db.execute(
+                "SELECT * FROM payment_intents WHERE intent_id=? AND product='burn'", (intent_id,)
+            ).fetchone()
+            if snapshot_unchanged and not snapshot_unchanged(current_intent, intent):
+                raise RuntimeError("Burn renewal intent snapshot changed")
+            allowed_now, late_now = intent_policy(db, current_intent, product="burn") if intent_policy else (payment_intent_can_be_verified(current_intent), False)
+            if not allowed_now or bool(chain.get("late_xpub_recovery")) and not bool(late_now):
+                raise PermissionError("Burn renewal intent is no longer recoverable")
+            claim = deps["_claim_tx"]
+            actual_nch = int(chain["hours_received"])
+            if not claim(
+                db, tx_hash, "burn", amount_nch=actual_nch, intent_id=intent_id,
+                block_seq=chain.get("block_seq"), block_hash=chain.get("block_hash"),
+                confirmations=chain.get("confirmations"),
+            ):
+                raise FileExistsError("Transaction already used")
+            if record_address_credit:
+                record_address_credit(
+                    db, intent=current_intent, tx_hash=tx_hash, chain=chain,
+                    product="burn", plan=plan_id, fulfillment_reference=token,
+                )
+        except FileExistsError:
+            db.rollback()
             return jsonify({"success": False, "error": "Transaction already used"}), 409
+        except PermissionError:
+            db.rollback()
+            return jsonify({"success": False, "error": "Payment intent is no longer recoverable"}), 409
+        except Exception as exc:
+            db.rollback()
+            print(f"[BURN] renewal receipt binding failed: {type(exc).__name__}")
+            return jsonify({"success": False, "error": "Payment receipt could not be recorded. Keep the same TXID; do not pay again."}), 503
         now = datetime.now(timezone.utc)
         try:
             exp = datetime.fromisoformat(str(row["expires_at"]).replace("Z", "+00:00"))
@@ -756,11 +913,18 @@ def _mount_routes(app, deps):
             return jsonify({"success": False, "error": "Burn entitlement changed during renewal"}), 409
         try:
             changed = db.execute(
-                "UPDATE payment_intents SET status='paid', tx_hash=?, verified_at=? WHERE intent_id=? AND status='pending' AND product='burn'",
+                "UPDATE payment_intents SET status='paid', tx_hash=?, verified_at=? WHERE intent_id=? AND status IN ('pending','expired') AND product='burn'",
                 (tx_hash, now.isoformat(), intent_id),
             )
             if changed.rowcount != 1:
                 raise RuntimeError("Burn payment intent changed during renewal")
+            result = {"success": True, "expires_at": new_exp.isoformat(), "plan": plan_id,
+                      "hours_received": int(chain["hours_received"])}
+            record_payment_fulfillment(
+                db, intent_id=intent_id, product="burn", owner_key=f"burn:{owner}",
+                fulfillment_kind="renewal", resource_id=token, tx_hash=tx_hash,
+                result=result, fulfilled_at=now.isoformat(),
+            )
             db.commit()
         except Exception as exc:
             db.rollback()
@@ -909,7 +1073,7 @@ def _mount_routes(app, deps):
             owner = (client_device_id() or "anon").strip()
         except Exception:
             owner = "anon"
-        if tier["price_nch"] > 0:
+        if float(tier.get("price_usdt", "0") or 0) > 0:
             return jsonify({
                 "success": False,
                 "error": "This plan requires NCH payment. Use the payment flow.",
@@ -1004,8 +1168,7 @@ def _mount_routes(app, deps):
         else:
             enc_raw = request.form.get("enc_meta")
         enc_meta = _parse_enc_meta(enc_raw)
-        if meta_files and not enc_meta:
-            shutil.rmtree(ddir, ignore_errors=True)
+        if blobs and not enc_meta:
             return jsonify({
                 "success": False,
                 "error": "Client encryption required — update your app and retry.",
@@ -1072,6 +1235,8 @@ def _mount_routes(app, deps):
     @app.route("/api/burn/pay", methods=["POST"])
     def api_burn_pay():
         """Pay for a burn plan; multipart files + tx_hash + intent_id in one request."""
+        if not callable(record_address_credit):
+            return jsonify({"success": False, "error": "Payment address credit ledger unavailable. Keep the same TXID; do not pay again."}), 503
         try:
             owner = (client_device_id() or "anon").strip()
         except Exception:
@@ -1086,7 +1251,7 @@ def _mount_routes(app, deps):
             return jsonify({"success": False, "error": "Too many attempts"}), 429
 
         plan_id = _safe_burn_plan(request.form.get("plan"))
-        if not plan_id or BURN_TIERS[plan_id]["price_nch"] <= 0:
+        if not plan_id or float(BURN_TIERS[plan_id].get("price_usdt", "0") or 0) <= 0:
             return jsonify({"success": False, "error": "Invalid paid plan"}), 400
         tier = BURN_TIERS[plan_id]
         tx_hash = normalize_txid(request.form.get("tx_hash") or "")
@@ -1097,19 +1262,57 @@ def _mount_routes(app, deps):
         if not intent_id:
             return jsonify({"success": False, "error": "Missing payment intent. Re-open the payment dialog and try again."}), 400
         db = get_db()
+        if owner == "anon":
+            return jsonify({"success": False, "error": "Device identity required"}), 403
+        if validate_payment_checkout_owner(
+            db, intent_id=intent_id, product="burn", owner_key=f"burn:{owner}"
+        ) is False:
+            return jsonify({"success": False, "error": "payment_intent_owner_mismatch"}), 403
         tx_used = deps["_tx_already_used"]
-        if tx_used(db, tx_hash, product="burn", intent_id=intent_id):
-            return jsonify({"success": False, "error": "Transaction already used"}), 409
-        intent = db.execute(
-            "SELECT * FROM payment_intents WHERE intent_id = ? AND status = 'pending' AND product = 'burn'",
-            (intent_id,),
-        ).fetchone()
+        intent = load_payment_intent_for_verification(db, intent_id=intent_id, product="burn")
         if not intent:
+            historical_failure = payment_intent_history_failure(db, intent_id, "burn")
+            if historical_failure:
+                body, status = historical_failure
+                return jsonify(body), status
             return jsonify({"success": False, "error": "Payment intent not found or already used"}), 404
         if (intent["plan"] or "") != plan_id:
             return jsonify({"success": False, "error": "Plan mismatch with payment intent"}), 400
-        if not payment_intent_is_live(intent):
-            return jsonify({"success": False, "error": "Payment intent expired or invalid"}), 410
+        if intent["status"] == "paid":
+            if (intent["tx_hash"] or "").lower() != tx_hash.lower():
+                return jsonify({"success": False, "error": "Payment intent was settled by a different transaction"}), 409
+            drop = db.execute(
+                "SELECT * FROM burn_drops WHERE payment_intent_id=? AND creator_key=? AND transaction_hash=?",
+                (intent_id, owner, tx_hash),
+            ).fetchone()
+            if not drop:
+                return jsonify({
+                    "success": False, "error": "payment_fulfillment_recovery_required",
+                    "message": "Payment was verified but the Burn drop record is missing. Do not pay again; contact support.",
+                    "recovery_required": True, "txid": tx_hash,
+                }), 503
+            try:
+                replay_files = json.loads(drop["files_json"] or "[]")
+            except Exception:
+                replay_files = []
+            try:
+                replay_enc_meta = json.loads(drop["enc_meta"] or "{}")
+                replay_encryption_mode = str(replay_enc_meta.get("wrap", {}).get("mode") or "unknown")
+            except Exception:
+                replay_encryption_mode = "unknown"
+            return jsonify({
+                "success": True, "already_fulfilled": True,
+                "token": drop["public_token"], "plan": drop["plan"],
+                "expires_at": drop["expires_at"], "max_downloads": drop["max_downloads"],
+                "burn_after": bool(drop["burn_after"]), "files": replay_files,
+                "path": f"/burn/d/{drop['public_token']}", "txid": tx_hash,
+                "encryption_mode": replay_encryption_mode,
+            })
+        if intent["status"] not in ("pending", "expired"):
+            return jsonify({"success": False, "error": "Payment intent is not verifiable"}), 409
+        allowed, late_xpub = intent_policy(db, intent, product="burn") if intent_policy else (payment_intent_can_be_verified(intent), False)
+        if not allowed:
+            return jsonify({"success": False, "error": "Payment intent expired or is not safely recoverable"}), 410
         required_nch = int(intent["amount_nch"])
 
         try:
@@ -1120,15 +1323,12 @@ def _mount_routes(app, deps):
                 exact_amount=False,
                 not_before=intent["created_at"],
                 expected_chain_genesis_hash=intent["chain_genesis_hash"],
+                allow_late_xpub_recovery=late_xpub,
             )
         except ExplorerUnavailable as e:
             return jsonify(explorer_payload(e)), 503
         except PaymentVerificationError as e:
-            return jsonify({
-                "success": False,
-                "error": str(e),
-                "explorer_ok": True,
-            }), e.http_status
+            return jsonify(public_payment_verification_error(e)), getattr(e, "http_status", 400)
 
         # Validate files BEFORE claim (avoid burning intent/tx on empty upload)
         if not HAS_FLASK:
@@ -1160,41 +1360,6 @@ def _mount_routes(app, deps):
                 f.mimetype or "application/octet-stream",
             ))
 
-        claim = deps["_claim_tx"]
-        if not claim(
-            db, tx_hash, "burn", amount_nch=required_nch, intent_id=intent_id,
-            block_seq=chain.get("block_seq"), block_hash=chain.get("block_hash"),
-            confirmations=chain.get("confirmations"),
-        ):
-            return jsonify({"success": False, "error": "Transaction already used"}), 409
-        changed = db.execute(
-            "UPDATE payment_intents SET status='paid', tx_hash=?, verified_at=? WHERE intent_id=? AND status='pending' AND product='burn'",
-            (tx_hash, datetime.now(timezone.utc).isoformat(), intent_id),
-        )
-        if changed.rowcount != 1:
-            db.rollback()
-            return jsonify({"success": False, "error": "Payment intent changed during activation"}), 409
-
-        token = secrets.token_urlsafe(18)
-        now = datetime.now(timezone.utc)
-        expires = now + timedelta(minutes=tier["ttl_minutes"])
-        ddir = _drop_dir(token)
-        ddir.mkdir(parents=True, exist_ok=True)
-        meta_files = []
-        for fname, data, mime in blobs:
-            dest = ddir / fname
-            n = 1
-            while dest.exists():
-                stem, ext = os.path.splitext(fname)
-                dest = ddir / f"{stem}_{n}{ext}"
-                n += 1
-            dest.write_bytes(data)
-            meta_files.append({
-                "filename": dest.name,
-                "size": len(data),
-                "content_type": mime,
-            })
-
         password = (request.form.get("password") or "").strip()
         pw_hash = None
         if password:
@@ -1219,8 +1384,7 @@ def _mount_routes(app, deps):
         else:
             enc_raw = request.form.get("enc_meta")
         enc_meta = _parse_enc_meta(enc_raw)
-        if meta_files and not enc_meta:
-            shutil.rmtree(ddir, ignore_errors=True)
+        if blobs and not enc_meta:
             return jsonify({
                 "success": False,
                 "error": "Client encryption required — update your app and retry.",
@@ -1231,25 +1395,109 @@ def _mount_routes(app, deps):
             except Exception:
                 mode = None
             if password and mode != "passphrase":
-                shutil.rmtree(ddir, ignore_errors=True)
                 return jsonify({"success": False, "error": "Encryption envelope mismatch"}), 400
             if (not password) and mode != "link":
-                shutil.rmtree(ddir, ignore_errors=True)
                 return jsonify({"success": False, "error": "Encryption envelope mismatch"}), 400
+
+        token = secrets.token_urlsafe(18)
+        now = datetime.now(timezone.utc)
+        expires = now + timedelta(minutes=tier["ttl_minutes"])
+        ddir = _drop_dir(token)
+        meta_files = []
+        try:
+            ddir.mkdir(parents=True, exist_ok=False)
+            for fname, data, mime in blobs:
+                dest = ddir / fname
+                n = 1
+                while dest.exists():
+                    stem, ext = os.path.splitext(fname)
+                    dest = ddir / f"{stem}_{n}{ext}"
+                    n += 1
+                dest.write_bytes(data)
+                meta_files.append({
+                    "filename": dest.name,
+                    "size": len(data),
+                    "content_type": mime,
+                })
+        except Exception:
+            shutil.rmtree(ddir, ignore_errors=True)
+            raise
+
+        # The verified inbound NCH receipt is durable before entitlement
+        # provisioning. If drop insertion fails, this exact TXID remains bound
+        # to the same intent and can be retried without losing the address credit.
+        try:
+            if not callable(persist_address_credit):
+                raise RuntimeError("Durable payment receipt service unavailable")
+            persist_address_credit(db, intent=intent, tx_hash=tx_hash, chain=chain,
+                                   product="burn", plan=plan_id, fulfillment_reference=token)
+        except Exception as exc:
+            db.rollback()
+            shutil.rmtree(ddir, ignore_errors=True)
+            print(f"[BURN] upload address receipt could not be committed: {type(exc).__name__}")
+            return jsonify({"success": False, "error": "Payment was verified but its permanent address receipt could not be saved. Keep the same TXID; do not pay again.", "recovery_required": True, "txid": tx_hash}), 503
+
+        # Do not consume the on-chain transaction until every upload and E2E
+        # envelope validation has passed. The TX claim, intent transition and
+        # drop insert must commit as one SQLite transaction.
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            current_intent = db.execute(
+                "SELECT * FROM payment_intents WHERE intent_id=? AND product='burn'", (intent_id,)
+            ).fetchone()
+            if snapshot_unchanged and not snapshot_unchanged(current_intent, intent):
+                raise RuntimeError("Burn upload intent snapshot changed")
+            allowed_now, late_now = intent_policy(db, current_intent, product="burn") if intent_policy else (payment_intent_can_be_verified(current_intent), False)
+            if not allowed_now or bool(chain.get("late_xpub_recovery")) and not bool(late_now):
+                raise PermissionError("Burn upload intent is no longer recoverable")
+            claim = deps["_claim_tx"]
+            actual_nch = int(chain["hours_received"])
+            if not claim(
+                db, tx_hash, "burn", amount_nch=actual_nch, intent_id=intent_id,
+                block_seq=chain.get("block_seq"), block_hash=chain.get("block_hash"),
+                confirmations=chain.get("confirmations"),
+            ):
+                raise FileExistsError("Transaction already used")
+            if record_address_credit:
+                record_address_credit(
+                    db, intent=current_intent, tx_hash=tx_hash, chain=chain,
+                    product="burn", plan=plan_id, fulfillment_reference=token,
+                )
+        except FileExistsError:
+            db.rollback()
+            shutil.rmtree(ddir, ignore_errors=True)
+            return jsonify({"success": False, "error": "Transaction already used"}), 409
+        except PermissionError:
+            db.rollback()
+            shutil.rmtree(ddir, ignore_errors=True)
+            return jsonify({"success": False, "error": "Payment intent is no longer recoverable"}), 409
+        except Exception as exc:
+            db.rollback()
+            shutil.rmtree(ddir, ignore_errors=True)
+            print(f"[BURN] upload receipt binding failed: {type(exc).__name__}")
+            return jsonify({"success": False, "error": "Payment receipt could not be recorded. Keep the same TXID; do not pay again."}), 503
+        changed = db.execute(
+            "UPDATE payment_intents SET status='paid', tx_hash=?, verified_at=? WHERE intent_id=? AND status IN ('pending','expired') AND product='burn'",
+            (tx_hash, datetime.now(timezone.utc).isoformat(), intent_id),
+        )
+        if changed.rowcount != 1:
+            db.rollback()
+            shutil.rmtree(ddir, ignore_errors=True)
+            return jsonify({"success": False, "error": "Payment intent changed during activation"}), 409
 
         try:
             db.execute(
                 """INSERT INTO burn_drops
                    (public_token, plan, created_at, expires_at, max_downloads,
                     burn_after, password_hash, transaction_hash, amount_nch,
-                    total_bytes, files_json, status, allow_view, allow_download, creator_key, enc_meta)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)""",
+                    total_bytes, files_json, status, allow_view, allow_download, creator_key, enc_meta, payment_intent_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)""",
                 (
                     token, plan_id, now.isoformat(), expires.isoformat(),
                     int(tier["max_downloads"]), burn_after, pw_hash,
                     chain["txid"], int(chain["hours_received"]),
                     total, json.dumps(meta_files),
-                    allow_view, allow_download, owner, enc_meta,
+                    allow_view, allow_download, owner, enc_meta, intent_id,
                 ),
             )
             db.commit()
@@ -1257,6 +1505,10 @@ def _mount_routes(app, deps):
             db.rollback()
             shutil.rmtree(ddir, ignore_errors=True)
             return jsonify({"success": False, "error": "Transaction already used"}), 409
+        except Exception:
+            db.rollback()
+            shutil.rmtree(ddir, ignore_errors=True)
+            raise
 
         return jsonify({
             "success": True,

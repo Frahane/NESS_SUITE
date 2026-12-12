@@ -16,6 +16,8 @@ Routes:
 
 from __future__ import annotations
 
+from payment_verification_errors import public_payment_verification_error
+
 import base64
 import hashlib
 import json
@@ -40,9 +42,11 @@ from config import (
     SSH_MAX_KEYS_PER_DEVICE,
     SSH_TIERS,
 )
-from payment_security import payment_intent_is_live
+from payment_security import payment_intent_is_live, payment_intent_can_be_verified
 from payment_intents import (create_payment_intent as persist_payment_intent, PaymentIntentError,
-                              payment_intent_failure_response)
+                              payment_intent_failure_response, payment_intent_history_failure, load_payment_intent_for_verification,
+                              record_payment_fulfillment, load_payment_fulfillment,
+                              validate_payment_checkout_owner, find_payment_checkout)
 
 try:
     from config import SSH_ALLOW_LOCAL_ACTIVATE
@@ -323,6 +327,10 @@ def register(app, deps: dict):
     normalize_txid = deps.get("_normalize_txid") or (lambda x: (x or "").strip().lower())
     is_plausible_txid = deps.get("_is_plausible_txid")
     explorer_payload = deps.get("_explorer_unavailable_payload")
+    intent_policy = deps.get("_payment_intent_verification_policy")
+    snapshot_unchanged = deps.get("_payment_intent_snapshot_unchanged")
+    record_address_credit = deps.get("_record_payment_address_credit")
+    persist_address_credit = deps.get("_persist_verified_payment_address_credit")
 
     def _device():
         if client_device_id:
@@ -394,11 +402,12 @@ def register(app, deps: dict):
             tiers.append({
                 "id": v["id"],
                 "label": v["label"],
-                "price_nch": int(v["price_nch"]),
+                "is_paid": float(v.get("price_usdt", "0") or 0) > 0,
+                "price_nch": None,
                 "max_keys": int(v["max_keys"]),
                 "ttl_minutes": int(v.get("ttl_minutes") or 0),
                 "hint": v.get("hint") or "",
-                "free": int(v["price_nch"]) <= 0,
+                "free": float(v.get("price_usdt", "0") or 0) <= 0,
             })
         return jsonify({
             "success": True,
@@ -646,39 +655,66 @@ def register(app, deps: dict):
             from flask import request as fr
             body = fr.get_json(silent=True) or {}
             plan = (body.get("plan") or fr.form.get("plan") or "").strip().lower()
+            checkout_key = (body.get("checkout_key") or fr.form.get("checkout_key") or "").strip() or None
         else:
             plan = (request.form.get("plan") or "").strip().lower()
+            checkout_key = (request.form.get("checkout_key") or "").strip() or None
+        if not checkout_key or len(checkout_key) < 32 or len(checkout_key) > 128:
+            return jsonify({"success": False, "error": "checkout_key_required"}), 400
         meta = _tier_meta(plan)
-        if not meta or int(meta["price_nch"]) <= 0:
+        if not meta or float(meta.get("price_usdt", "0") or 0) <= 0:
             return jsonify({"success": False, "error": "Choose a paid plan"}), 400
-        intent_id = _new_intent_id()
-        now = datetime.now(timezone.utc)
-        exp = now.timestamp() + 3600
-        expires_at = datetime.fromtimestamp(exp, tz=timezone.utc).replace(microsecond=0).isoformat()
-        created = now.replace(microsecond=0).isoformat()
-        price = int(meta["price_nch"])
         db = get_db()
+        plan_binding = f"ssh:{plan}"
         try:
-            created_intent = persist_payment_intent(
-                db, intent_id=intent_id, product="ssh", plan=f"ssh:{plan}",
-                amount_nch=price, created_at=created, expires_at=expires_at,
+            # Recover the exact prior amount/address before querying today's market.
+            created_intent = find_payment_checkout(
+                db, product="ssh", plan=plan_binding,
+                checkout_key=checkout_key, checkout_owner=owner,
             )
-        except PaymentIntentError as exc:
-            payload, status = payment_intent_failure_response("ssh_checkout", exc)
-            return jsonify(payload), status
+            pricing_snapshot = None
+            if created_intent is None:
+                from catalog_pricing import quote_catalog_item
+                pricing_snapshot = quote_catalog_item("ssh", plan)
+                now = datetime.now(timezone.utc)
+                expires_at = datetime.fromtimestamp(
+                    now.timestamp() + 3600, tz=timezone.utc
+                ).replace(microsecond=0).isoformat()
+                created = now.replace(microsecond=0).isoformat()
+                created_intent = persist_payment_intent(
+                    db, intent_id=_new_intent_id(), product="ssh", plan=plan_binding,
+                    amount_nch=int(pricing_snapshot["settlement_amount"]),
+                    created_at=created, expires_at=expires_at,
+                    checkout_key=checkout_key, checkout_owner=owner,
+                    pricing_snapshot=pricing_snapshot,
+                )
+        except Exception as exc:
+            if isinstance(exc, PaymentIntentError):
+                payload, status = payment_intent_failure_response("ssh_checkout", exc)
+                return jsonify(payload), status
+            from catalog_pricing import CatalogPricingError
+            if isinstance(exc, CatalogPricingError):
+                return jsonify({"success": False, "error": exc.code, "message": str(exc)}), 503
+            return jsonify({"success": False, "error": "payment_unavailable", "message": "Payment pricing is temporarily unavailable."}), 503
         return jsonify({
             "success": True,
-            "intent_id": intent_id,
+            "intent_id": created_intent["intent_id"],
             "plan": plan,
-            "amount_nch": price,
+            "amount_nch": created_intent["amount_nch"],
             "pay_address": created_intent["pay_address"],
-            "expires_at": expires_at,
+            "expires_at": created_intent["expires_at"],
+            "address_source": created_intent.get("address_source", "unknown"),
+            "recoverable_after_expiry": created_intent.get("address_source") == "xpub",
             "max_keys": int(meta["max_keys"]),
             "ttl_minutes": int(meta.get("ttl_minutes") or 0),
+            "status": created_intent.get("status", "pending"),
+            "resumed": bool(created_intent.get("resumed", False)),
         })
 
     @app.route("/api/ssh/verify", methods=["POST"])
     def api_ssh_verify():
+        if not callable(record_address_credit):
+            return jsonify({"success": False, "error": "Payment address credit ledger unavailable. Keep the same TXID; do not pay again."}), 503
         if rate_global and not rate_global("ssh_verify", limit=40, window=60):
             return jsonify({"success": False, "error": "Global request rate limit reached. Please retry shortly."}), 429
         if not rate_ok(rate_key("ssh_verify"), limit=12, window=60):
@@ -702,23 +738,56 @@ def register(app, deps: dict):
         if is_plausible_txid and not is_plausible_txid(tx_hash):
             return jsonify({"success": False, "error": "Invalid transaction hash"}), 400
         meta = _tier_meta(plan)
-        if not meta or int(meta["price_nch"]) <= 0:
+        if not meta or float(meta.get("price_usdt", "0") or 0) <= 0:
             return jsonify({"success": False, "error": "Invalid plan"}), 400
 
         db = get_db()
-        intent = db.execute(
-            "SELECT * FROM payment_intents WHERE intent_id = ? AND status = 'pending' AND product = 'ssh'",
-            (intent_id,),
-        ).fetchone()
+        if validate_payment_checkout_owner(
+            db, intent_id=intent_id, product="ssh", owner_key=owner
+        ) is False:
+            return jsonify({"success": False, "error": "payment_intent_owner_mismatch"}), 403
+        txid = normalize_txid(tx_hash)
+        intent = load_payment_intent_for_verification(db, intent_id=intent_id, product="ssh")
         if not intent:
+            historical_failure = payment_intent_history_failure(db, intent_id, "ssh")
+            if historical_failure:
+                body, status = historical_failure
+                return jsonify(body), status
             return jsonify({"success": False, "error": "Payment intent not found or already used"}), 404
         if (intent["plan"] or "") != f"ssh:{plan}":
             return jsonify({"success": False, "error": "Plan mismatch"}), 400
+        if intent["status"] == "paid":
+            if (intent["tx_hash"] or "").lower() != txid.lower():
+                return jsonify({"success": False, "error": "Payment intent was settled by a different transaction"}), 409
+            replay = load_payment_fulfillment(
+                db, intent_id=intent_id, product="ssh", owner_key=owner, tx_hash=txid
+            )
+            if replay:
+                return jsonify(replay)
+            license_row = db.execute(
+                "SELECT * FROM ssh_licenses WHERE creator_key=? AND tx_hash=? AND plan=? ORDER BY id DESC LIMIT 1",
+                (owner, txid, plan),
+            ).fetchone()
+            if license_row:
+                return jsonify({
+                    "success": True, "already_fulfilled": True, "plan": plan,
+                    "max_keys": int(license_row["max_keys"]),
+                    "expires_at": license_row["expires_at"],
+                    "amount_nch": int(license_row["amount_nch"]),
+                    "entitlement": _entitlement(db, owner),
+                })
+            return jsonify({
+                "success": False, "error": "payment_fulfillment_recovery_required",
+                "message": "Payment was verified but the SSH license record requires recovery. Do not pay again.",
+                "recovery_required": True, "txid": txid,
+            }), 503
+        if intent["status"] not in ("pending", "expired"):
+            return jsonify({"success": False, "error": "Payment intent is not verifiable"}), 409
         required_nch = int(intent["amount_nch"])
-        if not payment_intent_is_live(intent):
-            return jsonify({"success": False, "error": "Payment intent expired or invalid"}), 410
+        allowed, late_xpub = intent_policy(db, intent, product="ssh") if intent_policy else (payment_intent_can_be_verified(intent), False)
+        if not allowed:
+            return jsonify({"success": False, "error": "Payment intent expired or is not safely recoverable"}), 410
 
-        txid = normalize_txid(tx_hash)
         if tx_already(db, txid, product="ssh", intent_id=intent_id):
             return jsonify({"success": False, "error": "This transaction was already used."}), 409
 
@@ -732,24 +801,60 @@ def register(app, deps: dict):
                 exact_amount=False,
                 not_before=intent["created_at"],
                 expected_chain_genesis_hash=intent["chain_genesis_hash"],
+                allow_late_xpub_recovery=late_xpub,
             )
         except Exception as exc:
             if ExplorerUnavailable and isinstance(exc, ExplorerUnavailable):
                 payload = explorer_payload(exc) if explorer_payload else {"success": False, "error": str(exc)}
                 return jsonify(payload), 503
             if PaymentVerificationError and isinstance(exc, PaymentVerificationError):
-                return jsonify({"success": False, "error": str(exc)}), getattr(exc, "http_status", 400) or 400
+                return jsonify(public_payment_verification_error(exc)), getattr(exc, "http_status", 400) or 400
             print(f"[SSH] verify error: {exc}")
             return jsonify({"success": False, "error": "Verification failed"}), 500
 
         if not claim_tx:
             return jsonify({"success": False, "error": "Payment claim unavailable"}), 503
-        if not claim_tx(
-            db, txid, "ssh", amount_nch=required_nch, ref_id=plan, intent_id=intent_id,
-            block_seq=chain.get("block_seq"), block_hash=chain.get("block_hash"),
-            confirmations=chain.get("confirmations"),
-        ):
+        try:
+            if not callable(persist_address_credit):
+                raise RuntimeError("Durable payment receipt service unavailable")
+            persist_address_credit(db, intent=intent, tx_hash=txid, chain=chain,
+                                   product="ssh", plan=f"ssh:{plan}", fulfillment_reference=owner)
+        except Exception as exc:
+            db.rollback()
+            print(f"[SSH] address receipt could not be committed: {type(exc).__name__}")
+            return jsonify({"success": False, "error": "Payment was verified but its permanent address receipt could not be saved. Keep the same TXID; do not pay again.", "recovery_required": True, "txid": txid}), 503
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            current_intent = db.execute(
+                "SELECT * FROM payment_intents WHERE intent_id=? AND product='ssh'", (intent_id,)
+            ).fetchone()
+            if snapshot_unchanged and not snapshot_unchanged(current_intent, intent):
+                raise RuntimeError("SSH payment intent snapshot changed")
+            allowed_now, late_now = intent_policy(db, current_intent, product="ssh") if intent_policy else (payment_intent_can_be_verified(current_intent), False)
+            if not allowed_now or bool(chain.get("late_xpub_recovery")) and not bool(late_now):
+                raise PermissionError("SSH payment intent is no longer recoverable")
+            actual_nch = int(chain["hours_received"])
+            if not claim_tx(
+                db, txid, "ssh", amount_nch=actual_nch, ref_id=plan, intent_id=intent_id,
+                block_seq=chain.get("block_seq"), block_hash=chain.get("block_hash"),
+                confirmations=chain.get("confirmations"),
+            ):
+                raise FileExistsError("Transaction already used")
+            if record_address_credit:
+                record_address_credit(
+                    db, intent=current_intent, tx_hash=txid, chain=chain,
+                    product="ssh", plan=f"ssh:{plan}", fulfillment_reference=owner,
+                )
+        except FileExistsError:
+            db.rollback()
             return jsonify({"success": False, "error": "Transaction already used."}), 409
+        except PermissionError:
+            db.rollback()
+            return jsonify({"success": False, "error": "Payment intent is no longer recoverable"}), 409
+        except Exception as exc:
+            db.rollback()
+            print(f"[SSH] payment receipt binding failed: {type(exc).__name__}")
+            return jsonify({"success": False, "error": "Payment receipt could not be recorded. Keep the same TXID; do not pay again."}), 503
 
         ttl = int(meta.get("ttl_minutes") or 10080)
         now = datetime.now(timezone.utc)
@@ -775,7 +880,7 @@ def register(app, deps: dict):
             """
             UPDATE payment_intents
                SET status='paid', tx_hash=?, verified_at=?
-             WHERE intent_id=? AND status='pending' AND product='ssh'
+             WHERE intent_id=? AND status IN ('pending','expired') AND product='ssh'
             """,
             (txid, created, intent_id),
         )
@@ -793,9 +898,19 @@ def register(app, deps: dict):
                   (creator_key, plan, tx_hash, amount_nch, max_keys, created_at, expires_at, status)
                 VALUES (?, ?, ?, ?, ?, ?, ?, 'active')
                 """,
-                (owner, plan, txid, required_nch, max_keys, created, expires_at),
+                (owner, plan, txid, actual_nch, max_keys, created, expires_at),
             )
             _notify_owner(db, owner, "license_activated", f"ssh:license-activated:{txid}")
+            result = {
+                "success": True, "plan": plan, "max_keys": max_keys,
+                "expires_at": expires_at, "amount_nch": actual_nch,
+                "entitlement": _entitlement(db, owner),
+            }
+            record_payment_fulfillment(
+                db, intent_id=intent_id, product="ssh", owner_key=owner,
+                fulfillment_kind="license", resource_id=str(db.execute("SELECT last_insert_rowid()").fetchone()[0]),
+                tx_hash=txid, result=result, fulfilled_at=created,
+            )
             db.commit()
         except Exception as exc:
             print(f"[SSH] CRITICAL license insert after claim: {exc} tx={txid[:16]}…")
@@ -808,13 +923,6 @@ def register(app, deps: dict):
                 "error": "License grant failed after payment — contact support with your tx hash",
                 "txid": txid,
             }), 500
-        return jsonify({
-            "success": True,
-            "plan": plan,
-            "max_keys": max_keys,
-            "expires_at": expires_at,
-            "amount_nch": required_nch,
-            "entitlement": _entitlement(db, owner),
-        })
+        return jsonify(result)
 
     print("[SSH] EmerSSH Access routes registered")

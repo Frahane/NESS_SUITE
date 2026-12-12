@@ -20,10 +20,11 @@
 <script src="/static/js/theme.js?v=3"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/css/app.css?v=3">
+<link rel="stylesheet" href="/static/css/app.css?v=4">
 <link rel="stylesheet" href="/static/css/ssh.css">
  <link rel="stylesheet" href="/static/css/suite-nav.css?v=8">
   <link rel="stylesheet" href="/static/css/ness-suite-runtime.css?v=3">
+<link rel="stylesheet" href="/static/css/xbts-market-link.css?v=2">
 </head>
 <body>
 <div id="toasts"></div>
@@ -52,18 +53,19 @@
 
   <div class="card" id="plans-card">
     <div class="section-label">Plans</div>
-    <p class="fineprint" style="margin-top:0;">Spark is free (1 registered public key). Paid plans raise how many public keys you can register, for a limited time — settled in NCH.</p>
+    <p class="fineprint" style="margin-top:0;">Spark is free (1 registered public key). Paid plans show their current NCH price; each payment request locks the exact amount to send.</p>
     <div class="purpose-grid" id="ssh-plans" role="listbox" aria-label="SSH plans"></div>
     <p class="fineprint" id="entitlement-line">Current: Spark · 1 key</p>
     <div id="ssh-pay" style="display:none;margin-top:1rem;">
       <label class="field">
-        <span>Send NCH to</span>
+        <span>Unique NCH payment address</span>
         <input type="text" id="ssh-pay-addr" class="ssh-input" readonly>
       </label>
       <div class="actions ssh-cmd-actions ssh-pay-copy-actions">
         <button type="button" class="btn btn-sm" id="btn-copy-pay-addr">Copy address</button>
       </div>
-      <p class="fineprint mono" id="ssh-pay-amount"></p>
+      <div class="pay-amount-row"><p class="fineprint mono" id="ssh-pay-amount"></p><button type="button" class="btn btn-sm pay-copy-amount" data-copy-nch-from="ssh-pay-amount" aria-label="Copy exact NCH amount">Copy amount</button></div>
+      <p class="fineprint" id="ssh-pay-state" role="status" aria-live="polite"></p>
       <label class="field">
         <span>Transaction hash</span>
         <input type="text" id="ssh-pay-tx" class="ssh-input" placeholder="Paste tx hash after payment" autocomplete="off" spellcheck="false">
@@ -189,11 +191,13 @@ AuthorizedKeysCommandUser root</pre>
 </div>
 
 <script src="https://code.jquery.com/jquery-3.7.1.min.js" integrity="sha256-/JqT3SQfawRcv/BIHPThkBvs0OEvtFFmqPF/lYI/Cxo=" crossorigin="anonymous"></script>
-<script src="/static/js/ness-crypto.js?v=2"></script>
+<script src="/static/js/ness-crypto.js?v=3"></script>
 <script src="/static/js/confirm-modal.js"></script>
 <script src="/static/js/suite-nav.js?v=9"></script>
 <script src="/static/js/ness-native-host-adapter.js?v=8"></script>
 <script src="/static/js/ness-suite-runtime.js?v=22" defer></script>
-<script src="/static/js/ssh.js?v=2"></script>
+<script src="/static/js/payment-checkout.js?v=4"></script>
+<script src="/static/js/ssh.js?v=6"></script>
+{% include 'partials/_xbts-market-link.html' %}
 </body>
 </html>

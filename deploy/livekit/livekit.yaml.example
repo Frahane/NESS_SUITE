@@ -1,0 +1,39 @@
+# NESS Voice LiveKit SFU reference configuration.
+# Replace public IP, API credentials, UDP range and TLS routing for the actual host.
+port: 7880
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 50100
+  use_external_ip: true
+  # Bind the actual public address manually when NAT auto-detection is not suitable.
+  # node_ip: 203.0.113.10
+# token_revocation is intentionally not enabled here: the latest published
+# self-hosted release has not been qualified for this capability. Add the
+# token_revocation block only when the selected vendor build documents and
+# passes the NESS revocation test suite.
+room:
+  auto_create: false
+  empty_timeout: 60
+  departure_timeout: 20
+  max_participants: 8
+  enabled_codecs:
+    - mime: audio/opus
+  # NESS uses UpdateParticipant CanPublish changes for mute/floor enforcement.
+  enable_remote_unmute: false
+# Optional relay for difficult NAT/firewall paths; provision a dedicated TURN
+# domain and trusted certificate before enabling. This is LiveKit embedded TURN,
+# not the existing NESS Coturn service used by individual calls.
+# turn:
+#   enabled: true
+#   domain: turn.voice.example.net
+#   tls_port: 5349
+#   cert_file: /etc/letsencrypt/live/turn.voice.example.net/fullchain.pem
+#   key_file: /etc/letsencrypt/live/turn.voice.example.net/privkey.pem
+#   udp_port: 3478
+logging:
+  level: info
+  json: true
+keys:
+  # Must match NESS_VOIP_SFU_API_KEY / NESS_VOIP_SFU_API_SECRET.
+  NESS_CHANGE_ME: REPLACE_WITH_A_RANDOM_SECRET_AT_LEAST_32_CHARACTERS

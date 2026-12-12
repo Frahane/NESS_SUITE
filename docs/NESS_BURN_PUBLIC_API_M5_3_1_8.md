@@ -1,12 +1,15 @@
 # NESS Burn Public API — Developer Month
 
+> **Configuration update (M5.3.1.66):** The two Burn Developer API peppers are now loaded directly from the project `.env`; a separate `NESS_PRIVATE_ENV_FILE` is not required for Burn API. The historical private-file-only instructions below are superseded. Other Voice/Web Push/backup secrets remain app-private. See [the current Burn sale-readiness guide](NESS_BURN_API_SALE_READINESS_M5_3_1_65.md).
+
+
 **Release:** M5.3.1.8  
 **Surface:** `https://<NESS_SUITE-origin>/api/v1/burn/*`  
 **OpenAPI:** `GET /api/v1/burn/openapi.json`
 
 ## Commercial model
 
-NESS Burn Developer API is a separately purchased **30-day Month entitlement**, settled in NESS Coin-Hours (NCH). It is not included in a one-off Burn Month drop purchase. A purchaser obtains one developer license, then creates/revokes API keys under that license. The initial default price is **5,000 NCH per 30 days**; the operator can change it using `BURN_API_MONTH_PRICE_NCH` before launch. This is a configurable launch price, not a value derived from market data.
+NESS Burn Developer API is a separately purchased **30-day Month entitlement**, settled in NESS Coin-Hours (NCH). It is not included in a one-off Burn Month drop purchase. A purchaser obtains one developer license, then creates/revokes API keys under that license. The private operator catalogue uses `BURN_API_MONTH_PRICE_USDT` as its commercial anchor; XBTS calculates the current NCH price for display and checkout. The anchor is never shown to customers and customers never pay USDT.
 
 Each API-created drop uses the existing Burn **Month** drop lifecycle and limits. The API subscription does not grant access to other users' drops, does not convert private Storage into shared storage, and does not authorize reading existing private drops. One-time Month drop pricing and developer API subscription pricing are separate products and separate payment intents (`burn` versus `burn_api`).
 
@@ -16,7 +19,7 @@ The subscription does not auto-renew. Renewal requires a new short-lived NCH pay
 
 | Limit | Default |
 |---|---:|
-| Developer API Month price | 5,000 NCH / 30 days |
+| Developer API Month price | Dynamic NCH quote from the private commercial anchor |
 | API requests per key | 60/minute |
 | API requests per license period | 30,000 |
 | Drops created per license period | 100 |
@@ -141,9 +144,10 @@ Required operator configuration:
 
 ```dotenv
 BURN_API_ENABLED=1
-BURN_API_MONTH_PRICE_NCH=5000
+BURN_API_MONTH_PRICE_USDT=0.59  # private server-side anchor; never shown in the UI
 BURN_API_MONTH_DAYS=30  # fixed 30-day Month term
-BURN_API_KEY_PEPPER=<stable unique random secret, at least 32 bytes>
+NESS_XBTS_ORACLE_ENABLED=1
+NESS_XBTS_PRICING_ACTIVATION_CONFIRMED=1  # explicit operator approval
 BURN_API_REQUESTS_PER_MINUTE=60
 BURN_API_MONTHLY_REQUESTS=30000
 BURN_API_MONTHLY_DROPS=100
@@ -153,7 +157,7 @@ BURN_API_MAX_FILES_PER_DROP=64
 BURN_API_MAX_DROP_MB=1984
 ```
 
-Generate a pepper, for example, using `openssl rand -hex 32`, then store it in the deployment secret manager. Back it up securely, separately from the database. **Losing or changing the pepper invalidates all API key and recovery-secret digests.** It is not a routine rotation setting. Do not rotate it without a versioned migration/dual-verify procedure and an explicit recovery plan.
+Generate `BURN_API_KEY_PEPPER` and `BURN_API_RATE_LIMIT_PEPPER` independently (for example, `python -c "import secrets; print(secrets.token_hex(32))"`) and store both only in the app-private file referenced by `NESS_PRIVATE_ENV_FILE`. The project `.env` intentionally ignores these secret keys because it may live on Android shared storage. Back up the API pepper securely, separately from the database. **Losing or changing the API pepper invalidates all API key and recovery-secret digests.** It is not a routine rotation setting. Do not rotate it without a versioned migration/dual-verify procedure and an explicit recovery plan. Checkout readiness also requires the PrivateNess Account xPub, stable wallet identifier, HTTPS Explorer origin, coherent upload caps and monthly quota. `/burn` lists all current blockers, and the feature audit shares the same readiness evaluator.
 
 The API is server-to-server by default. No wildcard CORS headers are emitted. A browser application hosted on a different origin must use its own trusted backend as a proxy; do not publish a developer bearer key in frontend code. Monthly quotas and upload idempotency records are database-backed. Per-minute and global rate buckets currently use the suite's process-local limiter, with the API-key bucket shared across source IPs within that process. Do not horizontally scale multiple application processes until that limiter is moved to a shared atomic store (for example, Redis). TLS termination, request-body limits, database backups and private `BURN_STORAGE_DIR` permissions must be production-qualified.
 
@@ -185,6 +189,6 @@ Source tests and local syntax checks do not qualify a payment or API service for
 
 ## Operator configuration (M5.3.1.8-R1)
 
-The paid Developer API is **fail-closed by default**. Copy the explicit settings from the `NESS BURN — PAID DEVELOPER API MONTH (30 DAYS)` block in `.env.example` into the private server `.env`. Set `BURN_API_ENABLED=1` to open sales and set `BURN_API_MONTH_PRICE_NCH` to the approved integer NCH price. Provision `BURN_API_KEY_PEPPER` with at least 32 random bytes (for example, `openssl rand -hex 32`) in the secret manager or private `.env`; do not commit the generated value. The public catalog reports safe reason codes/messages when any readiness prerequisite is missing.
+The paid Developer API is **fail-closed by default**. `BURN_API_ENABLED=1` requests sales but does not bypass other readiness checks. The private `BURN_API_MONTH_PRICE_USDT` anchor is converted through the XBTS oracle into the NCH amount shown to customers; checkout binds the exact NCH amount to a PrivateNess Account xPub-derived receiving address. Customers never pay USDT and the public UI never displays the USDT anchor. Provision `BURN_API_KEY_PEPPER` and the independent `BURN_API_RATE_LIMIT_PEPPER` with at least 32 random bytes each in the app-private file referenced by `NESS_PRIVATE_ENV_FILE`; the project `.env` intentionally ignores secret keys. Keep the original API pepper backup because changing it invalidates existing license and API-key digests. The public catalogue and checkout expose safe readiness reason codes; the Burn page displays the full current blocker list, and the feature audit shares the same readiness evaluator.
 
 The HTML developer portal keeps the recovery-secret panel separate from the bearer-key panel. A new license shows its recovery secret immediately after intent creation (before payment, because it cannot be recovered); the API bearer key remains hidden until on-chain payment is verified. Both panels stay hidden until their corresponding secret exists.

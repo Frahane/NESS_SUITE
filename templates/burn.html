@@ -28,10 +28,11 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet">
 <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
-<link rel="stylesheet" href="/static/css/app.css?v=3">
-<link rel="stylesheet" href="/static/css/burn.css?v=6">
+<link rel="stylesheet" href="/static/css/app.css?v=4">
+<link rel="stylesheet" href="/static/css/burn.css?v=7">
  <link rel="stylesheet" href="/static/css/suite-nav.css?v=8">
   <link rel="stylesheet" href="/static/css/ness-suite-runtime.css?v=3">
+<link rel="stylesheet" href="/static/css/xbts-market-link.css?v=2">
 </head>
 <body>
 <div id="toasts"></div>
@@ -48,7 +49,7 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
         </button>
       </div>
-      <div class="pay-amount" id="pay-amount">0 <span>NCH</span></div>
+      <div class="pay-amount-row"><div class="pay-amount" id="pay-amount">— <span>NCH</span></div><button type="button" class="btn btn-ghost btn-sm pay-copy-amount" data-copy-nch-from="pay-amount" aria-label="Copy exact NCH amount">Copy amount</button></div>
     </div>
     <div class="pay-label" style="margin-bottom:0.4rem;">Transaction hash</div>
     <input type="text" id="tx-hash" placeholder="Paste tx hash" autocomplete="off" spellcheck="false">
@@ -82,7 +83,7 @@
   </header>
 
   <div class="card" id="plans-card">
-    <div class="section-label">Select a plan &amp; Pay with NESS Coin-hours (NCH)</div>
+    <div class="section-label">Select a plan · Pay securely in NCH</div>
     <div class="plans" id="plans"></div>
     <div class="actions" id="plan-actions" style="margin-top:1.15rem;">
       <button type="button" class="btn" id="btn-continue-plan">Continue with plan</button>
@@ -97,11 +98,11 @@
       <div class="burn-api-title-block">
         <h2 id="burn-api-heading">Build with <span>NESS Burn</span></h2>
         <p>Secure, ephemeral file drops for your product, backend and automations. One developer subscription, independent from consumer Burn purchases.</p>
-        <div class="burn-api-hero-tags" aria-label="Platform capabilities"><span>REST API v1</span><span>Client-side encryption</span><span>NCH settlement</span></div>
+        <div class="burn-api-hero-tags" aria-label="Platform capabilities"><span>REST API v1</span><span>Client-side encryption</span><span>Live NCH pricing</span></div>
       </div>
       <div class="burn-api-price-card">
-        <span class="burn-api-price-label">DEVELOPER API MONTH</span>
-        <div class="burn-api-price"><strong id="burn-api-price">{{ "{:,}".format(burn_api.price_nch|int) if burn_api is defined else "5,000" }}</strong><span>NCH</span></div>
+        <span class="burn-api-price-label">DEVELOPER API · 30 DAYS</span>
+        <div class="burn-api-price"><strong id="burn-api-price">NCH price loading…</strong><span>per month</span></div>
         <span class="burn-api-price-term">30-day license</span>
         <span class="burn-api-sale-state {% if burn_api is defined and burn_api.available %}is-open{% else %}is-paused{% endif %}" id="burn-api-sale-badge">
           <i aria-hidden="true"></i>{{ "Purchasing open" if burn_api is defined and burn_api.available else "Purchasing paused" }}
@@ -117,21 +118,29 @@
           <p>Required server configuration passed its readiness checks.</p>
         {% else %}
           <strong>Developer API purchasing is paused</strong>
-          <p>Purchasing remains disabled until the operator completes the required server configuration.</p>
-          <details class="burn-api-requirements">
+          <p>The NCH price can be visible while checkout is protected. Complete the specific requirements below to open purchases.</p>
+          <details class="burn-api-requirements" open>
             <summary>View setup requirements</summary>
             <ul class="burn-api-blocker-list">
               {% for reason in (burn_api.availability_reasons if burn_api is defined else ["invalid_commercial_configuration"]) %}
-                {% if reason == "sales_disabled" %}<li>Set <code>BURN_API_ENABLED=1</code> in the private server <code>.env</code>.</li>
-                {% elif reason == "key_pepper_missing" %}<li>Generate and configure <code>BURN_API_KEY_PEPPER</code> (at least 32 random bytes).</li>
-                {% elif reason == "rate_limit_pepper_missing_or_reused" %}<li>Generate <code>BURN_API_RATE_LIMIT_PEPPER</code> (at least 32 random bytes), distinct from the API, sandbox and webhook secrets.</li>
-                {% elif reason == "price_not_positive" %}<li>Set a positive <code>BURN_API_MONTH_PRICE_NCH</code> value.</li>
-                {% elif reason == "upload_limit_mismatch" %}<li>Align <code>BURN_API_MAX_DROP_MB</code> with the Burn Month and HTTP upload limits.</li>
-                {% elif reason == "monthly_quota_below_drop_limit" %}<li>Set <code>BURN_API_MONTHLY_BYTES_MB</code> at or above the per-drop limit.</li>
-                {% else %}<li>Review the Developer API commercial settings in <code>.env</code>.</li>{% endif %}
+                {% if reason == "sales_disabled" %}<li>Sales are explicitly closed. Set <code>BURN_API_ENABLED=1</code> in the project <code>.env</code> and restart NESS SUITE.</li>
+                {% elif reason == "key_pepper_missing" %}<li><code>BURN_API_KEY_PEPPER</code> is missing or too short in the project <code>.env</code>. It must contain at least 32 random bytes. Preserve the original value: changing it invalidates previously issued API credentials.</li>
+                {% elif reason == "rate_limit_pepper_missing_or_reused" %}<li><code>BURN_API_RATE_LIMIT_PEPPER</code> is missing, too short or reused. Put an independent value of at least 32 random bytes in the same project <code>.env</code>.</li>
+                {% elif reason == "price_not_positive" %}<li>Set a positive private commercial price anchor in the project <code>.env</code>. Customers still pay only the calculated NCH amount.</li>
+                {% elif reason == "pricing_oracle_disabled" %}<li>Set <code>NESS_XBTS_ORACLE_ENABLED=1</code>. The XBTS oracle calculates the NCH price; it does not receive the customer's NCH payment.</li>
+                {% elif reason == "pricing_activation_unconfirmed" %}<li>Set <code>NESS_XBTS_PRICING_ACTIVATION_CONFIRMED=1</code> only after approving the XBTS pricing policy, then restart NESS SUITE.</li>
+                {% elif reason == "subscription_term_invalid" %}<li>The Developer API Month is fixed at 30 days. Set <code>BURN_API_MONTH_DAYS=30</code> and restart.</li>
+                {% elif reason == "upload_limit_mismatch" %}<li>Align <code>BURN_API_MAX_DROP_MB</code> with the Burn Month file cap and <code>MAX_CONTENT_LENGTH_MB</code>. The HTTP body limit needs at least 1 MB of multipart headroom.</li>
+                {% elif reason == "monthly_quota_below_drop_limit" %}<li>Set <code>BURN_API_MONTHLY_BYTES_MB</code> at or above <code>BURN_API_MAX_DROP_MB</code>.</li>
+                {% elif reason == "treasury_xpub_missing" %}<li><code>NCH_XPUB_ENABLED=1</code> requires the PrivateNess Account xPub in <code>NCH_ACCOUNT_XPUB</code>.</li>
+                {% elif reason == "treasury_xpub_wallet_id_missing" %}<li>Set the stable wallet identifier in <code>NCH_XPUB_WALLET_ID</code>.</li>
+                {% elif reason == "treasury_address_missing" %}<li>Set <code>NCH_PAYMENT_ADDRESS</code> or enable the PrivateNess Account xPub mode.</li>
+                {% elif reason == "chain_explorer_https_invalid" %}<li>Configure at least one valid HTTPS PrivateNess Explorer origin in <code>NESS_EXPLORER_URLS</code>.</li>
+                {% elif reason == "nch_price_unavailable" %}<li>The XBTS oracle currently has no valid NCH price reference. The purchase stays protected; retry after the oracle recovers.</li>
+                {% else %}<li>Review the Developer API settings in the project <code>.env</code>.</li>{% endif %}
               {% endfor %}
             </ul>
-            <p class="burn-api-env-hint">The exact activation and price variables are documented in the <code>NESS BURN — PAID DEVELOPER API MONTH</code> block of <code>.env.example</code>. Copy the approved settings into the server's private <code>.env</code>, provision the pepper, then restart NESS SUITE; editing the example file alone does not change a running service.</p>
+            <p class="burn-api-env-hint">Burn Developer API reads both peppers directly from the project <code>.env</code>; no second secrets file or <code>NESS_PRIVATE_ENV_FILE</code> setting is required for Burn. Keep the original API pepper backup safe and never include your real <code>.env</code> in shared archives. After editing it, restart NESS SUITE. The feature audit now uses the same readiness rules as this purchase panel.</p>
           </details>
         {% endif %}
       </div>
@@ -178,7 +187,7 @@
       <div class="burn-api-panel-heading"><span>NCH SETTLEMENT</span><h3>Complete your payment</h3><p>Send the exact amount to this unique receiving address. The intent expires and cannot be extended.</p></div>
       <div class="burn-api-payment-grid">
         <div><span class="burn-api-small-label">UNIQUE NCH RECEIVING ADDRESS</span><div class="pay-addr-row"><div class="pay-addr" id="burn-api-address">—</div><button type="button" class="pay-icon-btn" id="btn-burn-api-copy-address" aria-label="Copy API payment address">Copy</button></div></div>
-        <div class="burn-api-payment-total"><span class="burn-api-small-label">AMOUNT DUE</span><strong id="burn-api-amount">—</strong></div>
+        <div class="burn-api-payment-total"><span class="burn-api-small-label">AMOUNT DUE</span><strong id="burn-api-amount">—</strong><button type="button" class="btn btn-ghost btn-sm pay-copy-amount" data-copy-nch-from="burn-api-amount" aria-label="Copy exact NCH amount">Copy amount</button></div>
       </div>
       <div class="burn-api-field"><label for="burn-api-tx-hash">NCH transaction hash</label><input type="text" id="burn-api-tx-hash" placeholder="Paste the confirmed transaction hash" autocomplete="off" spellcheck="false"></div>
       <label class="burn-api-recovery-ack" id="burn-api-recovery-ack" hidden><input type="checkbox" id="burn-api-secret-saved"><span>I have securely saved the new license recovery secret outside this browser. I understand it cannot be recovered by the server.</span></label>
@@ -454,11 +463,13 @@ const PAY_ADDRESS = {{ pay_address|tojson }};
 const TIERS = {{ tiers|tojson }};
 const BURN_API = {{ burn_api|tojson }};
 </script>
-<script src="/static/js/ness-crypto.js?v=2"></script>
+<script src="/static/js/ness-crypto.js?v=3"></script>
 <script src="/static/js/confirm-modal.js"></script>
 <script src="/static/js/suite-nav.js?v=9"></script>
 <script src="/static/js/ness-native-host-adapter.js?v=8"></script>
 <script src="/static/js/ness-suite-runtime.js?v=22" defer></script>
-<script src="/static/js/burn.js?v=6"></script>
+<script src="/static/js/payment-checkout.js?v=4"></script>
+<script src="/static/js/burn.js?v=12"></script>
+{% include 'partials/_xbts-market-link.html' %}
 </body>
 </html>

@@ -240,11 +240,6 @@ native/android/app/build-config.properties
 native/ios/Config/Native.xcconfig
 
 # -----------------------------------------------------------------------------
-# User-managed local Open Graph artwork (kept outside Git and release archives)
-# -----------------------------------------------------------------------------
-/static/og/
-
-# -----------------------------------------------------------------------------
 # Generic build, packaging, logs and temporary output
 # -----------------------------------------------------------------------------
 build/
@@ -278,28 +273,6 @@ nohup.out
 *.bak.zip
 
 # -----------------------------------------------------------------------------
-# Browser automation traces, test reports and diagnostic captures
-# -----------------------------------------------------------------------------
-playwright-report/
-test-results/
-blob-report/
-playwright/.cache/
-.vite/
-.parcel-cache/
-.turbo/
-*.har
-*.trace
-*.trace.zip
-*.pcap
-*.pcapng
-*.prof
-*.stackdump
-core
-core.*
-junit.xml
-nosetests.xml
-
-# -----------------------------------------------------------------------------
 # OS / IDE / editor metadata
 # -----------------------------------------------------------------------------
 .DS_Store
@@ -323,3 +296,7 @@ Desktop.ini
 *.backup
 *_backup/
 *.merge_backup
+
+# XBTS public market-data shadow artifacts
+reports/xbts_market_probe_*.json
+reports/xbts-pricing-shadow*

@@ -4,7 +4,8 @@ The service deliberately has no phone-number, email, or signup dependency.
 Identity is a client-generated P-256 signing key. The server stores only its
 public key and an opaque wallet identifier derived from that key.
 
-Media is peer-to-peer WebRTC (DTLS-SRTP). The signaling server never receives
+Media is normally peer-to-peer WebRTC (DTLS-SRTP), with an optional paid
+Coturn relay mode for 1:1 IP masking. The signaling server never receives
 media. Signed SDP binds the WebRTC DTLS certificate fingerprint to the
 caller/callee identity key, preventing a signaling relay from silently
 substituting a media endpoint. This is classical cryptography, not PQC.
@@ -13,6 +14,8 @@ Billing is server-authoritative, based on server monotonic wall-clock intervals
 between fresh, two-sided media heartbeats. No browser clock determines charges.
 """
 from __future__ import annotations
+
+from payment_verification_errors import public_payment_verification_error
 
 import base64
 import hashlib
@@ -29,13 +32,20 @@ import socket
 import ipaddress
 from urllib.parse import urlparse
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
 from config import DB_PATH
-from payment_security import payment_intent_is_live
+from payment_security import payment_intent_is_live, payment_intent_can_be_verified
 from payment_intents import (create_payment_intent as persist_payment_intent, PaymentIntentError,
-                              payment_intent_failure_response)
+                              payment_intent_failure_response, find_payment_checkout)
+from voip_conferences import init_schema as _init_voip_conference_schema, cleanup as _cleanup_voip_conferences
+from voip_ipmask import (
+    init_schema as _init_voip_ipmask_schema,
+    active_subscription as _active_ipmask_subscription,
+    register_routes as _register_ipmask_subscription_routes,
+)
 
 try:
     from cryptography.hazmat.primitives import hashes
@@ -55,6 +65,7 @@ _HEARTBEAT_FRESH_SEC = 5
 _HEARTBEAT_MAX_DELTA_SEC = 2
 _RECONNECT_GRACE_SEC = 25
 _RING_TIMEOUT_SEC = 45
+_CALL_FOREGROUND_LEASE_SEC = 9.0
 _RESERVE_TARGET_SECONDS = 60
 _PUSH_WORKER_STARTED = False
 _PUSH_WORKER_LOCK = threading.Lock()
@@ -97,13 +108,460 @@ def _revoke_native_suite_push_registration(db, device_id: str, now: float) -> No
 
 
 def _voip_prepaid_required() -> bool:
-    """Whether outgoing calls require purchased NCH time.
+    """Whether outgoing direct calls require purchased Voice time.
 
     The default is deliberately free. Turning prepaid billing on is an
     explicit operator decision and does not bypass the purchase-binding gate.
     """
     value = os.environ.get("NESS_VOIP_PREPAID_REQUIRED", "0").strip().lower()
     return value in ("1", "true", "yes", "on")
+
+
+def _env_enabled(name: str, default: str = "0") -> bool:
+    return os.environ.get(name, default).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _voip_turn_urls() -> list[str]:
+    """Return only syntactically valid TURN/TURNS endpoints from operator config."""
+    valid: list[str] = []
+    for raw in os.environ.get("NESS_VOIP_TURN_URLS", "").split(","):
+        value = raw.strip()
+        match = re.match(r"^(turn|turns):(.+)$", value, re.IGNORECASE)
+        if not match or any(ch.isspace() for ch in value):
+            continue
+        authority_and_query = match.group(2).split("?", 1)
+        authority = authority_and_query[0].strip()
+        query = authority_and_query[1].strip().lower() if len(authority_and_query) > 1 else ""
+        if not authority or authority.startswith("//"):
+            continue
+        try:
+            parsed = urlparse(f"//{authority}")
+            if not parsed.hostname or not parsed.port or not 1 <= int(parsed.port) <= 65535:
+                continue
+            if parsed.username or parsed.password or parsed.path or parsed.fragment:
+                continue
+        except ValueError:
+            continue
+        scheme = match.group(1).lower()
+        if query and query not in ("transport=udp", "transport=tcp"):
+            continue
+        if scheme == "turns" and query == "transport=udp":
+            continue
+        if value not in valid:
+            valid.append(value)
+        if len(valid) >= 4:
+            break
+    return valid
+
+
+def _legacy_voip_turn_relay_ips() -> tuple[str, ...]:
+    """Read the deprecated one-relay allowlist for diagnostics only.
+
+    Paid IP Privacy never uses this legacy configuration. It remains solely so
+    older direct-mode tooling and migrations can inspect historic settings.
+    """
+    raw = os.environ.get("NESS_VOIP_TURN_RELAY_IPS", "")
+    if len(raw) > 2048:
+        return ()
+    result: list[str] = []
+    for item in raw.split(","):
+        value = item.strip()
+        if not value:
+            continue
+        if "%" in value:
+            return ()
+        try:
+            parsed = ipaddress.ip_address(value)
+        except ValueError:
+            return ()
+        if not parsed.is_global:
+            return ()
+        canonical = parsed.compressed
+        if canonical not in result:
+            result.append(canonical)
+        if len(result) > 16:
+            return ()
+    return tuple(result)
+
+
+def _privacy_route_urls(raw_urls: Any) -> tuple[str, ...]:
+    """Accept only explicit turns: TCP ingress URLs, never STUN/plain TURN."""
+    if not isinstance(raw_urls, list) or not 1 <= len(raw_urls) <= 4:
+        return ()
+    result: list[str] = []
+    for raw in raw_urls:
+        if not isinstance(raw, str):
+            return ()
+        value = raw.strip()
+        if len(value) > 300 or any(ch.isspace() for ch in value):
+            return ()
+        match = re.fullmatch(r"turns:(.+)", value, re.IGNORECASE)
+        if not match:
+            return ()
+        authority_query = match.group(1).split("?", 1)
+        authority = authority_query[0].strip()
+        query = authority_query[1].strip().lower() if len(authority_query) > 1 else ""
+        if query != "transport=tcp" or not authority or authority.startswith("//"):
+            return ()
+        try:
+            parsed = urlparse(f"//{authority}")
+            if (not parsed.hostname or not parsed.port or not 1 <= int(parsed.port) <= 65535
+                    or parsed.username or parsed.password or parsed.path or parsed.fragment):
+                return ()
+        except ValueError:
+            return ()
+        normalized = f"turns:{authority}?transport=tcp"
+        if normalized in result:
+            return ()
+        result.append(normalized)
+    return tuple(result)
+
+
+def _privacy_route_ip_list(raw_ips: Any) -> tuple[str, ...]:
+    if not isinstance(raw_ips, list) or not 1 <= len(raw_ips) <= 8:
+        return ()
+    result: list[str] = []
+    for raw in raw_ips:
+        if not isinstance(raw, str) or "%" in raw:
+            return ()
+        try:
+            parsed = ipaddress.ip_address(raw.strip())
+        except ValueError:
+            return ()
+        if not parsed.is_global:
+            return ()
+        canonical = parsed.compressed
+        if canonical in result:
+            return ()
+        result.append(canonical)
+    return tuple(result)
+
+
+def _voip_privacy_relay_routes() -> tuple[dict, ...]:
+    """Load and strictly validate the reciprocal two-operator relay topology.
+
+    A client enters operator A's raw-TCP L4 ingress. Its browser TURN TLS
+    session passes unchanged through an outer mTLS tunnel to operator B's
+    Coturn. The other participant uses the reciprocal route. The ingress
+    cannot inspect TURN metadata; Coturn sees the partner ingress address and
+    the opposite Coturn relay address, never the original client source IP.
+    """
+    raw = os.environ.get("NESS_VOIP_PRIVACY_RELAY_ROUTES_JSON", "").strip()
+    if not raw or len(raw.encode("utf-8")) > 16_384:
+        return ()
+    try:
+        decoded = json.loads(raw)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return ()
+    if not isinstance(decoded, list) or len(decoded) != 2:
+        return ()
+    routes: list[dict] = []
+    ids: set[str] = set()
+    all_urls: set[str] = set()
+    all_ips: set[str] = set()
+    required = {"operator_id", "ingress_urls", "egress_operator_id", "egress_relay_ips", "turn_secret"}
+    for item in decoded:
+        if not isinstance(item, dict) or set(item.keys()) != required:
+            return ()
+        operator_id = item.get("operator_id")
+        egress_operator_id = item.get("egress_operator_id")
+        secret = item.get("turn_secret")
+        if (not isinstance(operator_id, str) or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{2,63}", operator_id)
+                or operator_id in ids):
+            return ()
+        if (not isinstance(egress_operator_id, str)
+                or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{2,63}", egress_operator_id)):
+            return ()
+        if not isinstance(secret, str) or len(secret.encode("utf-8")) < 32:
+            return ()
+        try:
+            secret.encode("ascii")
+        except UnicodeEncodeError:
+            return ()
+        urls = _privacy_route_urls(item.get("ingress_urls"))
+        relay_ips = _privacy_route_ip_list(item.get("egress_relay_ips"))
+        if not urls or not relay_ips:
+            return ()
+        if any(url in all_urls for url in urls) or any(ip in all_ips for ip in relay_ips):
+            return ()
+        ids.add(operator_id)
+        all_urls.update(urls)
+        all_ips.update(relay_ips)
+        routes.append({
+            "operator_id": operator_id,
+            "ingress_urls": list(urls),
+            "egress_operator_id": egress_operator_id,
+            "egress_relay_ips": list(relay_ips),
+            "turn_secret": secret,
+        })
+    by_id = {route["operator_id"]: route for route in routes}
+    if len(by_id) != 2:
+        return ()
+    for route in routes:
+        peer_id = route["egress_operator_id"]
+        if peer_id == route["operator_id"] or peer_id not in by_id:
+            return ()
+        if by_id[peer_id]["egress_operator_id"] != route["operator_id"]:
+            return ()
+    # Canonical ordering is essential: route assignment must be deterministic
+    # on every app worker and every request for the same call.
+    return tuple(sorted(routes, key=lambda route: route["operator_id"]))
+
+
+def _privacy_route_fingerprint(routes: tuple[dict, ...] | None = None) -> str:
+    routes = routes if routes is not None else _voip_privacy_relay_routes()
+    if len(routes) != 2:
+        return ""
+    canonical = []
+    for route in routes:
+        canonical.append({
+            "operator_id": route["operator_id"],
+            "ingress_urls": route["ingress_urls"],
+            "egress_operator_id": route["egress_operator_id"],
+            "egress_relay_ips": route["egress_relay_ips"],
+            # Hash the secret into the configuration fingerprint without ever
+            # persisting or exposing the raw secret in a call snapshot.
+            "turn_secret_sha256": hashlib.sha256(route["turn_secret"].encode("ascii")).hexdigest(),
+        })
+    return hashlib.sha256(_json(canonical).encode("utf-8")).hexdigest()
+
+
+def _voip_privacy_route_pair_snapshot(call_id: str) -> str:
+    routes = _voip_privacy_relay_routes()
+    fingerprint = _privacy_route_fingerprint(routes)
+    if len(routes) != 2 or not fingerprint:
+        return ""
+    # Stable per-call ordering; caller/callee receive different ingress
+    # operators, and retries/workers cannot independently choose another pair.
+    offset = hashlib.sha256(str(call_id).encode("utf-8")).digest()[0] & 1
+    caller_route, callee_route = routes[offset], routes[1 - offset]
+    return _json({
+        "v": 2,
+        "caller_operator_id": caller_route["operator_id"],
+        "callee_operator_id": callee_route["operator_id"],
+        "route_fingerprint": fingerprint,
+    })
+
+
+def _voip_privacy_route_for_member(call, wallet_id: str) -> dict | None:
+    """Resolve this call member's immutable cross-operator route or fail closed."""
+    try:
+        snapshot_raw = str(call["privacy_route_pair_json"] or "")
+        snapshot = json.loads(snapshot_raw)
+        if not isinstance(snapshot, dict) or snapshot.get("v") != 2:
+            return None
+        routes = _voip_privacy_relay_routes()
+        if (len(routes) != 2 or not hmac.compare_digest(
+                str(snapshot.get("route_fingerprint") or ""), _privacy_route_fingerprint(routes))):
+            return None
+        if wallet_id == str(call["caller_id"]):
+            operator_id = snapshot.get("caller_operator_id")
+        elif wallet_id == str(call["callee_id"]):
+            operator_id = snapshot.get("callee_operator_id")
+        else:
+            return None
+        route = next((item for item in routes if item["operator_id"] == operator_id), None)
+        if not route:
+            return None
+        other_id = route["egress_operator_id"]
+        if wallet_id == str(call["caller_id"]):
+            if other_id != snapshot.get("callee_operator_id"):
+                return None
+        elif other_id != snapshot.get("caller_operator_id"):
+            return None
+        return route
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+        return None
+
+
+def _voip_turn_relay_ips(route_operator_id: str | None = None) -> tuple[str, ...]:
+    """Pinned public egress addresses for the crossed TURN route pool."""
+    routes = _voip_privacy_relay_routes()
+    if routes:
+        selected = [route for route in routes if route_operator_id is None or route["operator_id"] == route_operator_id]
+        return tuple(ip for route in selected for ip in route["egress_relay_ips"])
+    # Deprecated diagnostic fallback; never qualifies paid relay mode.
+    return _legacy_voip_turn_relay_ips()
+
+
+def _turn_configured() -> bool:
+    """Legacy syntactic TURN readiness (not sufficient for paid IP Privacy)."""
+    secret = os.environ.get("NESS_VOIP_TURN_SECRET", "")
+    return len(secret.encode("utf-8")) >= 32 and bool(_voip_turn_urls()) and bool(_legacy_voip_turn_relay_ips())
+
+
+def _voip_turn_privacy_urls(route: dict | None = None) -> tuple[str, ...]:
+    """Return the public TLS/TCP ingress URL list for one crossed relay route."""
+    if route is not None:
+        return tuple(route.get("ingress_urls") or ())
+    return ()
+
+
+def _voip_privacy_operator_separation_confirmed() -> bool:
+    routes = _voip_privacy_relay_routes()
+    return bool(
+        _env_enabled("NESS_VOIP_PRIVACY_CROSS_RELAY_CONFIRMED")
+        and len(routes) == 2
+        and routes[0]["operator_id"] != routes[1]["operator_id"]
+        and routes[0]["egress_operator_id"] == routes[1]["operator_id"]
+        and routes[1]["egress_operator_id"] == routes[0]["operator_id"]
+    )
+
+
+def _turn_privacy_configured() -> bool:
+    """Require two reciprocal, independently operated crossed TURN paths."""
+    return bool(
+        os.environ.get("NESS_VOIP_TURN_TOPOLOGY", "").strip().lower() == "crossed_split_tls_v2"
+        and _voip_privacy_relay_routes()
+        and _voip_privacy_operator_separation_confirmed()
+    )
+
+def _voip_turn_credential_ttl() -> int | None:
+    try:
+        ttl = int(os.environ.get("NESS_VOIP_TURN_CREDENTIAL_TTL_SEC", "3600"))
+    except (TypeError, ValueError):
+        return None
+    return ttl if 600 <= ttl <= 86400 else None
+
+
+def _voip_turn_credential_renew_before(ttl: int | None = None) -> int | None:
+    """Return the bounded renewal window for call-scoped TURN credentials.
+
+    The same credential username is reused for the lifetime of a lease. This
+    matters because Coturn quotas are keyed by username: minting a fresh
+    timestamp on every ICE-config request would let retries evade per-user
+    allocation quotas. A new username is only issued near expiry, once per
+    participant/call lease generation.
+    """
+    ttl = ttl if ttl is not None else _voip_turn_credential_ttl()
+    if ttl is None:
+        return None
+    try:
+        renew_before = int(os.environ.get("NESS_VOIP_TURN_CREDENTIAL_RENEW_BEFORE_SEC", "180"))
+    except (TypeError, ValueError):
+        return None
+    # At least 30 seconds of overlap is useful for both peers to negotiate an
+    # ICE restart, but renewal may not consume half or more of the credential's
+    # useful lifetime.
+    if not 30 <= renew_before <= min(900, ttl // 2):
+        return None
+    return renew_before
+
+
+def _voip_ip_masking_policy() -> dict:
+    """Operational availability for the monthly 1:1 privacy subscription.
+
+    Direct calls remain free. A relay-mode call has no per-minute wallet debit;
+    the caller must hold an active 30-day subscription, snapshot into the call.
+    """
+    enabled = _env_enabled("NESS_VOIP_IP_MASKING_ENABLED")
+    configured = _turn_privacy_configured()
+    credential_ttl = _voip_turn_credential_ttl()
+    renew_before = _voip_turn_credential_renew_before(credential_ttl)
+    guardrails_confirmed = _env_enabled("NESS_VOIP_TURN_RELAY_GUARDRAILS_CONFIRMED")
+    operator_separation_confirmed = _voip_privacy_operator_separation_confirmed()
+    try:
+        price = Decimal(str(os.environ.get("NESS_VOIP_IP_MASKING_SUBSCRIPTION_PRICE_USDT", "1.50")).strip())
+        price_valid = price.is_finite() and Decimal("0") < price <= Decimal("1000")
+    except (InvalidOperation, TypeError, ValueError):
+        price = None
+        price_valid = False
+    relay_path_ready = bool(configured and guardrails_confirmed and credential_ttl and renew_before)
+    return {
+        "enabled": enabled,
+        "available": bool(enabled and relay_path_ready),
+        "relay_path_ready": relay_path_ready,
+        "subscription_required": True,
+        "subscription_days": 30,
+        "credential_ttl_sec": credential_ttl,
+        "credential_renew_before_sec": renew_before,
+        "billing_payer": "caller",
+        "billing_model": "monthly_subscription",
+        "turn_configured": configured,
+        "turn_topology": "crossed_split_tls_v2" if configured else "not_qualified",
+        "cross_operator_separation_confirmed": operator_separation_confirmed,
+        "turn_relay_ip_allowlist_configured": bool(_voip_turn_relay_ips()) if configured else False,
+        "turn_relay_ip_count": len(_voip_turn_relay_ips()) if configured else 0,
+        "relay_guardrails_confirmed": guardrails_confirmed,
+    }
+
+
+def _voip_group_call_policy() -> dict:
+    """Expose the owner-paid group-call policy using the real PWA/SFU gates.
+
+    Group media is browser/PWA-first and does not require an Android native host.
+    The API must report ready only when the operator requested the feature, a
+    positive owner-subscription price exists, and the exact SFU/client/revocation
+    release gates pass. Subscription sales have an additional payment-binding gate
+    in voip_conferences.py.
+    """
+    from decimal import Decimal, InvalidOperation
+    raw_price_usdt = str(os.environ.get("NESS_VOIP_GROUP_SUBSCRIPTION_PRICE_USDT", "")).strip()
+    try:
+        price_usdt = Decimal(raw_price_usdt)
+        price_valid = price_usdt.is_finite() and Decimal("0") < price_usdt <= Decimal("100000")
+    except (InvalidOperation, ValueError):
+        price_usdt = None
+        price_valid = False
+    try:
+        maximum = int(os.environ.get("NESS_VOIP_GROUP_CALL_MAX_PARTICIPANTS", "4"))
+    except (TypeError, ValueError):
+        maximum = 4
+    requested = _env_enabled("NESS_VOIP_GROUP_CALLS_ENABLED")
+    try:
+        from ness_voice_sfu import release_ready
+        media_ready = bool(release_ready())
+    except Exception:
+        media_ready = False
+    if not requested:
+        reason = "group_calls_disabled"
+    elif not price_valid:
+        reason = "group_monthly_price_not_configured"
+    elif not media_ready:
+        reason = "sfu_or_client_release_gate_not_ready"
+    else:
+        reason = "ready"
+    available = bool(requested and price_valid and media_ready)
+    return {
+        "enabled": available,
+        "available": available,
+        "operator_requested": requested,
+        "subscription_plan": "monthly_30_day",
+        "max_participants": max(3, min(8, maximum)),
+        "billing_payer": "initiator_only",
+        "billing_model": "monthly_owner_subscription",
+        "invitees_pay": False,
+        "participant_minute_billing": False,
+        "reason": reason,
+        "native_android_host_required": False,
+        "client_platform": "browser_pwa",
+    }
+
+
+def _call_billing_enabled(call) -> bool:
+    """Use the immutable call snapshot; NULL is legacy behavior only."""
+    try:
+        snapshot = call["billing_enabled"]
+    except (KeyError, IndexError, TypeError):
+        snapshot = None
+    if snapshot is None:
+        return _voip_prepaid_required()
+    if snapshot not in (0, 1):
+        raise sqlite3.IntegrityError("call billing snapshot is not boolean")
+    return bool(snapshot)
+
+
+def _call_billing_rate(call) -> int:
+    try:
+        value = int(call["billing_credit_seconds_per_minute"] or 0)
+        snapshot = call["billing_enabled"]
+    except (KeyError, IndexError, TypeError, ValueError):
+        value, snapshot = 60, None
+    if snapshot is None and value <= 0:
+        return 60
+    if value <= 0 or value > 3600:
+        raise sqlite3.IntegrityError("billable call has an invalid snapshotted credit rate")
+    return value
 
 
 def _voip_sales_enabled() -> bool:
@@ -429,6 +887,11 @@ def _schema(conn: sqlite3.Connection) -> None:
         billable_millis INTEGER NOT NULL DEFAULT 0,
         billed_seconds INTEGER NOT NULL DEFAULT 0,
         reserved_seconds INTEGER NOT NULL DEFAULT 0,
+        privacy_mode TEXT NOT NULL DEFAULT 'direct' CHECK(privacy_mode IN ('direct','relay')) ,
+        privacy_route_pair_json TEXT NOT NULL DEFAULT '',
+        billing_enabled INTEGER,
+        billing_credit_seconds_per_minute INTEGER NOT NULL DEFAULT 60 CHECK(billing_credit_seconds_per_minute BETWEEN 0 AND 3600),
+        billing_rate_remainder INTEGER NOT NULL DEFAULT 0 CHECK(billing_rate_remainder BETWEEN 0 AND 59),
         caller_seq INTEGER NOT NULL DEFAULT -1,
         callee_seq INTEGER NOT NULL DEFAULT -1,
         request_key TEXT,
@@ -442,6 +905,23 @@ def _schema(conn: sqlite3.Connection) -> None:
     );
     CREATE INDEX IF NOT EXISTS idx_voip_calls_caller_state ON voip_calls(caller_id, state);
     CREATE INDEX IF NOT EXISTS idx_voip_calls_callee_state ON voip_calls(callee_id, state);
+    -- One stable Coturn REST username per active call participant. Repeated
+    -- /ice requests reuse the same expiry/username and therefore cannot mint
+    -- unbounded per-user quota buckets by varying the timestamp.
+    CREATE TABLE IF NOT EXISTS voip_turn_credential_leases (
+        call_id TEXT NOT NULL REFERENCES voip_calls(call_id) ON DELETE CASCADE,
+        wallet_id TEXT NOT NULL REFERENCES voip_identities(wallet_id) ON DELETE CASCADE,
+        device_id TEXT NOT NULL,
+        tab_id TEXT NOT NULL,
+        generation INTEGER NOT NULL DEFAULT 1 CHECK(generation >= 1),
+        expires_at INTEGER NOT NULL CHECK(expires_at > 0),
+        issued_at REAL NOT NULL,
+        updated_at REAL NOT NULL,
+        opaque_tag TEXT NOT NULL DEFAULT '',
+        route_operator_id TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY(call_id, wallet_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_voip_turn_lease_expiry ON voip_turn_credential_leases(expires_at);
     CREATE TABLE IF NOT EXISTS voip_signals (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         call_id TEXT NOT NULL REFERENCES voip_calls(call_id) ON DELETE CASCADE,
@@ -500,6 +980,21 @@ def _schema(conn: sqlite3.Connection) -> None:
     );
     CREATE INDEX IF NOT EXISTS idx_voip_call_audio_live
         ON voip_call_audio_sessions(call_id, stopped_at, last_seen_at);
+    -- A visible, authenticated Voice page temporarily owns presentation of a
+    -- ringing invitation. This is separate from the Web Audio lease: foreground
+    -- UI can be active even when audio is unavailable or not user-enabled.
+    -- The short lease expires automatically if the page is frozen or killed.
+    CREATE TABLE IF NOT EXISTS voip_call_foreground_sessions (
+        call_id TEXT NOT NULL REFERENCES voip_calls(call_id) ON DELETE CASCADE,
+        device_id TEXT NOT NULL,
+        tab_id TEXT NOT NULL,
+        started_at REAL NOT NULL,
+        last_seen_at REAL NOT NULL,
+        stopped_at REAL,
+        PRIMARY KEY(call_id, device_id, tab_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_voip_call_foreground_live
+        ON voip_call_foreground_sessions(call_id, stopped_at, last_seen_at);
     -- Hiding a history item is identity-scoped. The immutable call audit trail
     -- remains available to the other participant and to operational retention.
     CREATE TABLE IF NOT EXISTS voip_call_history_hidden (
@@ -552,7 +1047,7 @@ def _schema(conn: sqlite3.Connection) -> None:
         event_id TEXT NOT NULL REFERENCES voip_push_outbox(event_id) ON DELETE CASCADE,
         alert_seq INTEGER NOT NULL CHECK(alert_seq BETWEEN 0 AND 14),
         source TEXT NOT NULL CHECK(source IN ('push','page_handoff')),
-        stage TEXT NOT NULL CHECK(stage IN ('push_received','notification_posted','notification_failed','duplicate_suppressed','handoff_received','handoff_notification_posted','handoff_notification_failed')),
+        stage TEXT NOT NULL CHECK(stage IN ('push_received','notification_posted','notification_failed','duplicate_suppressed','foreground_suppressed','handoff_received','handoff_notification_posted','handoff_notification_failed')),
         created_at REAL NOT NULL,
         UNIQUE(event_id,alert_seq,source,stage)
     );
@@ -695,6 +1190,11 @@ def _schema(conn: sqlite3.Connection) -> None:
         ("callee_device_id", "TEXT"),
         ("caller_tab_id", "TEXT"),
         ("callee_tab_id", "TEXT"),
+        ("privacy_mode", "TEXT NOT NULL DEFAULT 'direct'"),
+        ("privacy_route_pair_json", "TEXT NOT NULL DEFAULT ''"),
+        ("billing_enabled", "INTEGER"),
+        ("billing_credit_seconds_per_minute", "INTEGER NOT NULL DEFAULT 60"),
+        ("billing_rate_remainder", "INTEGER NOT NULL DEFAULT 0"),
         ("caller_media_engine", "TEXT"),
         ("callee_media_engine", "TEXT"),
         ("caller_media_engine_claimed_at", "REAL"),
@@ -705,6 +1205,11 @@ def _schema(conn: sqlite3.Connection) -> None:
     ):
         if col not in call_cols:
             conn.execute(f"ALTER TABLE voip_calls ADD COLUMN {col} {definition}")
+    turn_lease_cols = {r[1] for r in conn.execute("PRAGMA table_info(voip_turn_credential_leases)").fetchall()}
+    if "opaque_tag" not in turn_lease_cols:
+        conn.execute("ALTER TABLE voip_turn_credential_leases ADD COLUMN opaque_tag TEXT NOT NULL DEFAULT ''")
+    if "route_operator_id" not in turn_lease_cols:
+        conn.execute("ALTER TABLE voip_turn_credential_leases ADD COLUMN route_operator_id TEXT NOT NULL DEFAULT ''")
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_voip_call_request_key ON voip_calls(caller_id,request_key) WHERE request_key IS NOT NULL")
     # Database-level safety net: an identity can participate in only one live call,
     # regardless of whether it is the caller or callee. BEGIN IMMEDIATE serializes
@@ -726,6 +1231,47 @@ def _schema(conn: sqlite3.Connection) -> None:
         AND (c.caller_id IN (NEW.caller_id,NEW.callee_id) OR c.callee_id IN (NEW.caller_id,NEW.callee_id))
       ) THEN RAISE(ABORT, 'identity already has an active call') END;
     END;
+    CREATE TRIGGER IF NOT EXISTS voip_call_privacy_route_snapshot_guard
+    BEFORE UPDATE OF privacy_route_pair_json ON voip_calls
+    WHEN OLD.privacy_route_pair_json <> NEW.privacy_route_pair_json
+    BEGIN SELECT RAISE(ABORT, 'call privacy route snapshot is immutable'); END;
+    CREATE TRIGGER IF NOT EXISTS voip_call_relay_billing_guard_insert
+    BEFORE INSERT ON voip_calls WHEN NEW.privacy_mode='relay'
+      AND (COALESCE(NEW.billing_enabled,0)<>1 OR NEW.billing_credit_seconds_per_minute NOT BETWEEN 1 AND 3600)
+    BEGIN SELECT RAISE(ABORT, 'relay calls must have a positive caller-funded billing snapshot'); END;
+    CREATE TRIGGER IF NOT EXISTS voip_call_relay_billing_guard_update
+    BEFORE UPDATE OF privacy_mode,billing_enabled,billing_credit_seconds_per_minute ON voip_calls
+    WHEN NEW.privacy_mode IS NOT OLD.privacy_mode
+      OR NEW.billing_enabled IS NOT OLD.billing_enabled
+      OR NEW.billing_credit_seconds_per_minute IS NOT OLD.billing_credit_seconds_per_minute
+    BEGIN SELECT RAISE(ABORT, 'call privacy and billing terms are immutable'); END;
+    CREATE TRIGGER IF NOT EXISTS voip_turn_lease_insert_guard
+    BEFORE INSERT ON voip_turn_credential_leases
+    BEGIN
+      SELECT CASE WHEN NOT EXISTS (
+        SELECT 1 FROM voip_calls c WHERE c.call_id=NEW.call_id
+          AND c.privacy_mode='relay' AND c.state IN ('accepted','connected')
+          AND ((c.caller_id=NEW.wallet_id AND c.caller_device_id=NEW.device_id AND c.caller_tab_id=NEW.tab_id)
+            OR (c.callee_id=NEW.wallet_id AND c.callee_device_id=NEW.device_id AND c.callee_tab_id=NEW.tab_id))
+      ) THEN RAISE(ABORT, 'TURN lease requires the accepted call member device binding') END;
+    END;
+    CREATE TRIGGER IF NOT EXISTS voip_turn_lease_update_guard
+    BEFORE UPDATE ON voip_turn_credential_leases
+    BEGIN
+      SELECT CASE WHEN NEW.call_id IS NOT OLD.call_id OR NEW.wallet_id IS NOT OLD.wallet_id
+        OR NEW.device_id IS NOT OLD.device_id OR NEW.tab_id IS NOT OLD.tab_id
+        OR NEW.generation <> OLD.generation + 1 OR NEW.expires_at <= OLD.expires_at
+        OR NEW.opaque_tag = OLD.opaque_tag
+        OR NEW.route_operator_id <> OLD.route_operator_id
+        OR NEW.issued_at < OLD.issued_at OR NEW.updated_at < OLD.updated_at
+      THEN RAISE(ABORT, 'TURN lease renewal must advance one immutable member lease') END;
+      SELECT CASE WHEN NOT EXISTS (
+        SELECT 1 FROM voip_calls c WHERE c.call_id=NEW.call_id
+          AND c.privacy_mode='relay' AND c.state IN ('accepted','connected')
+          AND ((c.caller_id=NEW.wallet_id AND c.caller_device_id=NEW.device_id AND c.caller_tab_id=NEW.tab_id)
+            OR (c.callee_id=NEW.wallet_id AND c.callee_device_id=NEW.device_id AND c.callee_tab_id=NEW.tab_id))
+      ) THEN RAISE(ABORT, 'TURN lease renewal requires the accepted call member device binding') END;
+    END;
     """)
     wallet_cols = {r[1] for r in conn.execute("PRAGMA table_info(voip_wallets)").fetchall()}
     if "fractional_millis" not in wallet_cols:
@@ -742,7 +1288,11 @@ def _schema(conn: sqlite3.Connection) -> None:
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='voip_push_client_receipts'"
     ).fetchone()
     receipt_schema = " ".join(str(receipt_schema_row[0] or "").lower().split()) if receipt_schema_row else ""
-    if re.search(r"check\s*\(\s*alert_seq\s+between\s+0\s+and\s+4\s*\)", receipt_schema):
+    receipt_needs_migration = (
+        bool(re.search(r"check\s*\(\s*alert_seq\s+between\s+0\s+and\s+4\s*\)", receipt_schema))
+        or "foreground_suppressed" not in receipt_schema
+    )
+    if receipt_needs_migration:
         conn.execute("SAVEPOINT migrate_voip_push_receipt_sequence")
         try:
             conn.execute("DROP INDEX IF EXISTS idx_voip_push_receipts_event")
@@ -751,7 +1301,7 @@ def _schema(conn: sqlite3.Connection) -> None:
                 event_id TEXT NOT NULL REFERENCES voip_push_outbox(event_id) ON DELETE CASCADE,
                 alert_seq INTEGER NOT NULL CHECK(alert_seq BETWEEN 0 AND 14),
                 source TEXT NOT NULL CHECK(source IN ('push','page_handoff')),
-                stage TEXT NOT NULL CHECK(stage IN ('push_received','notification_posted','notification_failed','duplicate_suppressed','handoff_received','handoff_notification_posted','handoff_notification_failed')),
+                stage TEXT NOT NULL CHECK(stage IN ('push_received','notification_posted','notification_failed','duplicate_suppressed','foreground_suppressed','handoff_received','handoff_notification_posted','handoff_notification_failed')),
                 created_at REAL NOT NULL,
                 UNIQUE(event_id,alert_seq,source,stage)
             )""")
@@ -771,19 +1321,38 @@ def _schema(conn: sqlite3.Connection) -> None:
             conn.execute("ROLLBACK TO SAVEPOINT migrate_voip_push_receipt_sequence")
             conn.execute("RELEASE SAVEPOINT migrate_voip_push_receipt_sequence")
             raise
+    # Conference governance uses the same identity and SQLite database as 1:1 Voice.
+    # The schema is additive and idempotent on both Termux and VPS.
+    _init_voip_conference_schema(conn)
+    _init_voip_ipmask_schema(conn)
     conn.commit()
 
 
 def init_voip_schema(db_path: str | None = None) -> None:
     path = db_path or DB_PATH
-    conn = sqlite3.connect(path, timeout=10)
+    private_file = str(path) not in (":memory:", "") and not str(path).startswith("file:")
+    if private_file:
+        parent = os.path.dirname(os.path.abspath(os.path.expanduser(str(path))))
+        if parent:
+            os.makedirs(parent, mode=0o700, exist_ok=True)
+    previous_umask = os.umask(0o077) if private_file else None
     try:
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA foreign_keys=ON")
-        conn.execute("PRAGMA busy_timeout=5000")
-        _schema(conn)
+        conn = sqlite3.connect(path, timeout=10)
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("PRAGMA busy_timeout=5000")
+            _schema(conn)
+        finally:
+            conn.close()
     finally:
-        conn.close()
+        if previous_umask is not None:
+            os.umask(previous_umask)
+    if private_file:
+        try:
+            os.chmod(os.path.expanduser(str(path)), 0o600)
+        except OSError as exc:
+            raise RuntimeError("Could not enforce private SQLite database permissions") from exc
 
 
 def _db():
@@ -895,6 +1464,16 @@ def _require_call_device(call, wallet_id: str, device_id: str | None, tab_id: st
     if registered_tab is not None:
         return bool(tab_id and hmac.compare_digest(str(registered_tab), tab_id))
     return True
+
+
+def _has_live_call_foreground_session(db, call_id: str, now: float | None = None) -> bool:
+    """Return whether a callee Voice page has a fresh foreground-presentation lease."""
+    current = time.time() if now is None else float(now)
+    return bool(db.execute(
+        "SELECT 1 FROM voip_call_foreground_sessions "
+        "WHERE call_id=? AND stopped_at IS NULL AND last_seen_at>=? LIMIT 1",
+        (str(call_id), current - _CALL_FOREGROUND_LEASE_SEC),
+    ).fetchone())
 
 
 def _bind_callee_alert_device(db, call, call_id: str, device_id: str, tab_id: str, now: float) -> bool:
@@ -1089,11 +1668,16 @@ def _charge_seconds(db, call, seconds: int) -> int:
 
 
 def _tick_billing(db, call, now: float) -> None:
-    """Accrue only funded connected time; carry sub-second remainder across calls."""
-    if not _voip_prepaid_required():
-        # Free mode is a true no-ledger mode: no reservations, accruals, wallet
-        # lookups or balance-triggered termination. Keep the marker current so
-        # switching the flag at runtime cannot bill the preceding free interval.
+    """Accrue funded connected wall time into wallet-credit seconds.
+
+    billing_credit_seconds_per_minute is snapshotted on each call. Rate 60
+    preserves the historical one-credit-second-per-real-second behavior.
+    Higher/lower positive rates apply proportionally without floating-point
+    drift; wallet fractional_millis remains expressed in credit milliseconds.
+    """
+    if not _call_billing_enabled(call):
+        # True free mode is a no-ledger mode. Keep the marker current so an
+        # operator toggle cannot bill an interval that began in free mode.
         db.execute("UPDATE voip_calls SET last_billed_at=? WHERE call_id=?", (now, call["call_id"]))
         return
     fresh_caller = bool(call["caller_heartbeat"] and now - call["caller_heartbeat"] <= _HEARTBEAT_FRESH_SEC)
@@ -1106,51 +1690,84 @@ def _tick_billing(db, call, now: float) -> None:
     if not last:
         db.execute("UPDATE voip_calls SET last_billed_at = ? WHERE call_id = ?", (now, call["call_id"]))
         return
-    delta = max(0.0, min(now - float(last), _HEARTBEAT_MAX_DELTA_SEC))
-    requested_ms = int(delta * 1000)
-    if requested_ms <= 0:
+    requested_wall_ms = int(max(0.0, min(now - float(last), _HEARTBEAT_MAX_DELTA_SEC)) * 1000)
+    if requested_wall_ms <= 0:
         return
 
-    wallet = db.execute("SELECT balance_seconds,reserved_seconds,fractional_millis FROM voip_wallets WHERE wallet_id = ?",
-                        (call["caller_id"],)).fetchone()
+    rate = _call_billing_rate(call)
+    rate_remainder = int(call["billing_rate_remainder"] or 0)
+    if not 0 <= rate_remainder < 60:
+        raise sqlite3.IntegrityError("call billing rate remainder is outside 0..59")
+    wallet = db.execute(
+        "SELECT balance_seconds,reserved_seconds,fractional_millis FROM voip_wallets WHERE wallet_id = ?",
+        (call["caller_id"],),
+    ).fetchone()
     if not wallet:
         _end_call(db, call, "ended", "wallet_unavailable", call["caller_id"])
         return
     fraction = int(wallet["fractional_millis"] or 0)
-    funded_capacity_ms = max(0, (int(wallet["balance_seconds"]) + int(wallet["reserved_seconds"])) * 1000 - fraction)
-    accrued_ms = min(requested_ms, funded_capacity_ms)
-    if accrued_ms <= 0:
+    funded_capacity_credit_ms = max(
+        0, (int(wallet["balance_seconds"]) + int(wallet["reserved_seconds"])) * 1000 - fraction
+    )
+
+    numerator = requested_wall_ms * rate + rate_remainder
+    requested_credit_ms, next_rate_remainder = divmod(numerator, 60)
+    accrued_wall_ms = requested_wall_ms
+    accrued_credit_ms = requested_credit_ms
+    exhausted = False
+    if requested_credit_ms > funded_capacity_credit_ms:
+        # Largest whole wall-millisecond interval whose floored credit charge
+        # remains within the wallet's exact funded capacity.
+        accrued_wall_ms = max(
+            0,
+            min(requested_wall_ms,
+                ((funded_capacity_credit_ms + 1) * 60 - 1 - rate_remainder) // rate),
+        )
+        accrued_credit_ms, next_rate_remainder = divmod(
+            accrued_wall_ms * rate + rate_remainder, 60
+        )
+        exhausted = True
+    if accrued_wall_ms <= 0 or accrued_credit_ms <= 0:
         _end_call(db, call, "ended", "balance_exhausted", call["caller_id"])
         return
 
-    combined_ms = fraction + accrued_ms
-    due_seconds, new_fraction = divmod(combined_ms, 1000)
-    db.execute("UPDATE voip_wallets SET fractional_millis = ?, updated_at = ? WHERE wallet_id = ?",
-               (new_fraction, _iso(), call["caller_id"]))
-    db.execute("INSERT INTO voip_ledger(wallet_id,event_type,seconds,elapsed_millis,call_id,idempotency_key,metadata_json,created_at) "
-               "VALUES (?,?,?,?,?,?,?,?)",
-               (call["caller_id"], "TIME_ACCRUAL", 0, accrued_ms, call["call_id"],
-                f"time:{call['call_id']}:{int(time.time() * 1000)}:{secrets.token_hex(4)}",
-                _json({"requested_millis": requested_ms}), _iso()))
-    db.execute("UPDATE voip_calls SET billable_millis = billable_millis + ?, last_billed_at = ? WHERE call_id = ?",
-               (accrued_ms, now, call["call_id"]))
-
+    combined_credit_ms = fraction + accrued_credit_ms
+    due_seconds, new_fraction = divmod(combined_credit_ms, 1000)
+    db.execute(
+        "UPDATE voip_wallets SET fractional_millis = ?, updated_at = ? WHERE wallet_id = ?",
+        (new_fraction, _iso(), call["caller_id"]),
+    )
+    db.execute(
+        "INSERT INTO voip_ledger(wallet_id,event_type,seconds,elapsed_millis,call_id,idempotency_key,metadata_json,created_at) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        (call["caller_id"], "TIME_ACCRUAL", 0, accrued_credit_ms, call["call_id"],
+         f"time:{call['call_id']}:{int(time.time() * 1000)}:{secrets.token_hex(4)}",
+         _json({"requested_wall_millis": requested_wall_ms,
+                "accrued_wall_millis": accrued_wall_ms,
+                "credit_rate_seconds_per_minute": rate,
+                "privacy_mode": str(call["privacy_mode"] or "direct")}), _iso()),
+    )
+    db.execute(
+        "UPDATE voip_calls SET billable_millis = billable_millis + ?, billing_rate_remainder = ?, last_billed_at = ? WHERE call_id = ?",
+        (accrued_wall_ms, next_rate_remainder, now, call["call_id"]),
+    )
     if due_seconds:
         charged = _charge_seconds(db, call, due_seconds)
         if charged < due_seconds:
-            # This should be unreachable because accrual is capped to funded capacity.
             _end_call(db, call, "failed", "wallet_ledger_invariant", call["caller_id"])
             return
-    if accrued_ms < requested_ms:
-        # The wallet's prepaid time has been exhausted. No unfunded milliseconds are accrued.
+    if exhausted:
         latest = db.execute("SELECT * FROM voip_calls WHERE call_id = ?", (call["call_id"],)).fetchone()
         _end_call(db, latest, "ended", "balance_exhausted", call["caller_id"])
 
 
 def _package_catalog() -> list[dict]:
-    raw = os.environ.get("NESS_VOIP_PACKAGE_PRICES_NCH", "{}").strip() or "{}"
+    """Voice credit packages use USDT catalog anchors, never configured NCH amounts."""
+    raw = os.environ.get("NESS_VOIP_PACKAGE_PRICES_USDT", "{}").strip() or "{}"
     try:
         prices = json.loads(raw)
+        if not isinstance(prices, dict):
+            prices = {}
     except Exception:
         prices = {}
     packages = [
@@ -1164,27 +1781,264 @@ def _package_catalog() -> list[dict]:
     out = []
     for pid, label, seconds in packages:
         try:
-            price = int(prices.get(pid, 0))
-        except (TypeError, ValueError):
-            price = 0
+            price = Decimal(str(prices.get(pid, "0")).strip())
+            if not price.is_finite() or price < 0 or price > Decimal("1000000"):
+                price = Decimal("0")
+        except (InvalidOperation, TypeError, ValueError):
+            price = Decimal("0")
         out.append({"id": pid, "label": label, "seconds": seconds, "minutes": seconds // 60,
-                    "price_nch": price if price > 0 else None, "available": price > 0})
+                    "is_paid": price > 0, "price_nch": None,
+                    "available": price > 0})
     return out
 
 
-def _ice_servers(wallet_id: str) -> list[dict]:
+def _voip_paid_settlement_consistent(db: sqlite3.Connection, intent, tx_hash: str) -> bool:
+    """Verify a settled Voice purchase across core intent, receipt and wallet ledger.
+
+    This check is intentionally read-only. A paid flag by itself is not enough
+    to report success after restart or a lost HTTP response.
+    """
+    try:
+        txid = str(tx_hash or "").strip().lower()
+        wallet_id = str(intent["wallet_id"] or "").strip()
+        intent_id = str(intent["intent_id"] or "").strip()
+        package_id = str(intent["package_id"] or "").strip()
+        seconds = int(intent["credited_seconds"])
+        amount = int(intent["amount_nch"])
+        if (not re.fullmatch(r"[0-9a-f]{64}", txid)
+                or not wallet_id or not intent_id or not package_id
+                or seconds <= 0 or amount <= 0
+                or str(intent["status"] or "").lower() != "paid"
+                or str(intent["tx_hash"] or "").lower() != txid
+                or str(intent["core_status"] or "").lower() != "paid"
+                or str(intent["suite_tx_hash"] or "").lower() != txid
+                or str(intent["suite_product"] or "").lower() != "voip"
+                or str(intent["suite_plan"] or "") != package_id
+                or int(intent["suite_amount_nch"]) != amount
+                or str(intent["suite_wallet_id"] or "") != wallet_id):
+            return False
+
+        receipt_rows = db.execute(
+            """SELECT * FROM payment_address_credits
+                 WHERE tx_hash=? OR intent_id=?""", (txid, intent_id)
+        ).fetchall()
+        if len(receipt_rows) != 1:
+            return False
+        receipt = receipt_rows[0]
+        stable_receipt_fields = (
+            str(receipt["tx_hash"] or "").lower() == txid
+            and str(receipt["intent_id"] or "") == intent_id
+            and str(receipt["product"] or "").lower() == "voip"
+            and str(receipt["plan"] or "") == package_id
+            and str(receipt["pay_address"] or "") == str(intent["suite_pay_address"] or "")
+            and str(receipt["address_source"] or "").lower() == str(intent["suite_address_source"] or "").lower()
+            and str(receipt["wallet_id"] or "") == wallet_id
+            and (receipt["derivation_branch"] == intent["suite_derivation_branch"])
+            and (receipt["derivation_index"] == intent["suite_derivation_index"])
+            and int(receipt["expected_amount_nch"]) == amount
+            and int(receipt["received_amount_nch"]) == amount
+            and str(receipt["asset_code"] or "") == "FIBER_COIN_HOURS"
+            and str(receipt["chain_genesis_hash"] or "") == str(intent["suite_chain_genesis_hash"] or "")
+            and int(receipt["block_seq"]) > 0
+            and bool(re.fullmatch(r"[0-9a-f]{64}", str(receipt["block_hash"] or "").lower()))
+            and int(receipt["confirmations"]) >= 1
+            and int(receipt["block_timestamp"]) > 0
+        )
+        if not stable_receipt_fields:
+            return False
+        outputs = json.loads(receipt["outputs_json"] or "[]")
+        if (not isinstance(outputs, list) or not outputs
+                or any(not isinstance(item, dict)
+                       or item.get("dst") != str(intent["suite_pay_address"] or "")
+                       or isinstance(item.get("amount_atomic"), bool)
+                       or not isinstance(item.get("amount_atomic"), int)
+                       or item["amount_atomic"] <= 0 for item in outputs)
+                or sum(item["amount_atomic"] for item in outputs) != amount):
+            return False
+
+        purchases = db.execute(
+            """SELECT * FROM voip_ledger
+                 WHERE intent_id=? OR tx_hash=? OR idempotency_key=?""",
+            (intent_id, txid, f"purchase:{txid}"),
+        ).fetchall()
+        if len(purchases) != 1:
+            return False
+        purchase = purchases[0]
+        metadata = json.loads(purchase["metadata_json"] or "{}")
+        return bool(
+            str(purchase["wallet_id"] or "") == wallet_id
+            and str(purchase["event_type"] or "").upper() == "PURCHASE"
+            and int(purchase["seconds"]) == seconds
+            and int(purchase["delta_available"]) == seconds
+            and int(purchase["delta_reserved"]) == 0
+            and str(purchase["intent_id"] or "") == intent_id
+            and str(purchase["tx_hash"] or "").lower() == txid
+            and str(purchase["idempotency_key"] or "") == f"purchase:{txid}"
+            and str(metadata.get("package_id") or "") == package_id
+            and int(metadata.get("amount_nch") or 0) == amount
+        )
+    except (sqlite3.Error, KeyError, IndexError, TypeError, ValueError, json.JSONDecodeError):
+        return False
+
+
+def _ice_servers(wallet_id: str, call_id: str | None = None, *, allow_turn: bool = False,
+                 credential_expires_at: int | None = None, opaque_tag: str | None = None,
+                 privacy_route: dict | None = None) -> list[dict]:
+    """Return STUN for direct calls or crossed-route TURN credentials for privacy calls."""
     servers: list[dict] = []
-    stun = [x.strip() for x in os.environ.get("NESS_VOIP_STUN_URLS", "stun:stun.l.google.com:19302").split(",") if x.strip()]
-    if stun:
-        servers.append({"urls": stun})
-    turn_urls = [x.strip() for x in os.environ.get("NESS_VOIP_TURN_URLS", "").split(",") if x.strip()]
-    secret = os.environ.get("NESS_VOIP_TURN_SECRET", "")
-    if turn_urls and secret:
-        expiry = int(time.time()) + 3600
-        username = f"{expiry}:{wallet_id}"
-        credential = base64.b64encode(hmac.new(secret.encode(), username.encode(), hashlib.sha1).digest()).decode()
-        servers.append({"urls": turn_urls, "username": username, "credential": credential})
+    if not allow_turn:
+        stun = [x.strip() for x in os.environ.get("NESS_VOIP_STUN_URLS", "stun:stun.l.google.com:19302").split(",") if x.strip()]
+        if stun:
+            servers.append({"urls": stun})
+        return servers
+    if not call_id or not _turn_privacy_configured() or not isinstance(privacy_route, dict):
+        return servers
+    turn_urls = list(_voip_turn_privacy_urls(privacy_route))
+    secret = str(privacy_route.get("turn_secret") or "")
+    credential_ttl = _voip_turn_credential_ttl()
+    if not turn_urls or len(secret.encode("utf-8")) < 32 or credential_ttl is None:
+        return servers
+    expiry = int(credential_expires_at or (int(time.time()) + credential_ttl))
+    if expiry <= int(time.time()):
+        return servers
+    # Each egress operator receives a random, call-member-scoped username only.
+    # It is stable for one lease generation to preserve Coturn quota accounting.
+    tag = str(opaque_tag or "").strip()
+    if not re.fullmatch(r"[a-f0-9]{48}", tag):
+        return servers
+    username = f"{expiry}:{tag}"
+    credential = base64.b64encode(hmac.new(secret.encode("ascii"), username.encode(), hashlib.sha1).digest()).decode()
+    servers.append({"urls": turn_urls, "username": username, "credential": credential})
     return servers
+
+def _relay_candidate_is_safe(candidate: str, allowed_ips: tuple[str, ...] | set[str] | None = None) -> bool:
+    """Require a syntactically valid relay candidate on a pinned public TURN IP."""
+    if not isinstance(candidate, str):
+        return False
+    value = candidate.strip()
+    if not value:
+        # Empty trickle candidate marks end-of-candidates and carries no IP.
+        return True
+    if value.startswith("a="):
+        value = value[2:]
+    tokens = value.split()
+    # ICE candidate grammar: foundation component transport priority address
+    # port typ relay. This service requires RTCP mux, so component 1 only.
+    if len(tokens) < 8 or not tokens[0].lower().startswith("candidate:"):
+        return False
+    if tokens[1] != "1" or tokens[2].lower() not in ("udp", "tcp"):
+        return False
+    try:
+        priority = int(tokens[3])
+        port = int(tokens[5])
+        typ_index = next(i for i, token in enumerate(tokens) if token.lower() == "typ")
+        candidate_ip = ipaddress.ip_address(tokens[4])
+    except (ValueError, StopIteration):
+        return False
+    if not 0 <= priority <= 0xFFFFFFFF or not 1 <= port <= 65535:
+        return False
+    if typ_index != 6 or typ_index + 1 >= len(tokens) or tokens[typ_index + 1].lower() != "relay":
+        return False
+    # A relay candidate's raddr/rport fields can reveal the peer's host or
+    # server-reflexive address. They are not needed for NESS relay-only routing.
+    extensions = tokens[typ_index + 2:]
+    if any(token.lower() in ("raddr", "rport") for token in extensions):
+        return False
+    allowed = set(allowed_ips if allowed_ips is not None else _voip_turn_relay_ips())
+    return candidate_ip.is_global and candidate_ip.compressed in allowed
+
+
+def _relay_sdp_is_safe(sdp: str, allowed_ips: tuple[str, ...] | set[str] | None = None) -> bool:
+    """Reject SDP that can reveal host/srflx addresses in a paid relay call."""
+    if not isinstance(sdp, str) or len(sdp.encode("utf-8")) > _MAX_SIGNAL_BYTES:
+        return False
+    for raw_line in sdp.replace("\r\n", "\n").split("\n"):
+        line = raw_line.strip()
+        lower = line.lower()
+        if lower.startswith("a=candidate:"):
+            if not _relay_candidate_is_safe(line[2:], allowed_ips):
+                return False
+        elif lower.startswith("a=remote-candidates:"):
+            # This legacy SDP attribute contains explicit remote candidate IPs.
+            return False
+        elif lower.startswith("o="):
+            # The SDP origin line also carries an address and is not an ICE candidate.
+            fields = line[2:].split()
+            if len(fields) < 6 or fields[5] not in ("0.0.0.0", "::", "0:0:0:0:0:0:0:0"):
+                return False
+        elif lower.startswith("c="):
+            # WebRTC SDP normally uses the unspecified connection address. A
+            # concrete connection address in relay mode is an IP disclosure.
+            fields = line[2:].split()
+            if len(fields) >= 3 and fields[2].split("/", 1)[0] not in ("0.0.0.0", "::", "0:0:0:0:0:0:0:0"):
+                return False
+        elif lower.startswith("a=rtcp:"):
+            fields = line[len("a=rtcp:"):].split()
+            if len(fields) >= 4 and fields[-1] not in ("0.0.0.0", "::", "0:0:0:0:0:0:0:0"):
+                return False
+    return True
+
+
+def _validate_relay_signal(db: sqlite3.Connection, call, sender: str,
+                           signal_type: str, envelope: dict) -> tuple[bool, str]:
+    """Verify identity signature and enforce relay-only, IP-safe signaling.
+
+    This is an additional server-side policy gate for paid relay calls. The
+    receiver still verifies the same signature independently before applying
+    remote descriptions/candidates.
+    """
+    if not isinstance(envelope, dict):
+        return False, "Signed relay signaling envelope is required."
+    message = envelope.get("message")
+    signature = envelope.get("signature")
+    if not isinstance(message, dict) or not isinstance(signature, str):
+        return False, "Malformed relay signaling envelope."
+    recipient = str(call["callee_id"] if sender == call["caller_id"] else call["caller_id"])
+    if (message.get("v") != 1 or message.get("call_id") != str(call["call_id"])
+            or message.get("from") != sender or message.get("to") != recipient
+            or message.get("type") != signal_type or not isinstance(message.get("data"), dict)):
+        return False, "Relay signaling identity or call binding mismatch."
+    identity = db.execute("SELECT public_jwk FROM voip_identities WHERE wallet_id=? AND status='active'",
+                          (sender,)).fetchone()
+    if not identity:
+        return False, "Relay signaling identity is unavailable."
+    try:
+        public_jwk = json.loads(identity["public_jwk"])
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return False, "Relay signaling identity is invalid."
+    if not _verify_signature(public_jwk, message, signature):
+        return False, "Relay signaling signature verification failed."
+    route = _voip_privacy_route_for_member(call, sender)
+    if not route:
+        return False, "The call's crossed privacy route is missing, changed or no longer qualified."
+    allowed_ips = tuple(route["egress_relay_ips"])
+    payload_data = message["data"]
+    if signal_type in ("offer", "answer", "ice-restart"):
+        if not _relay_sdp_is_safe(payload_data.get("sdp"), allowed_ips):
+            return False, "Paid relay SDP contains a non-relay candidate or a private-address disclosure."
+    elif signal_type == "ice":
+        candidate = payload_data.get("candidate")
+        if not _relay_candidate_is_safe(candidate, allowed_ips):
+            return False, "Paid relay ICE candidate is not relay-only or contains a related-address disclosure."
+    elif signal_type == "relay-renewal-request":
+        # Only the callee may request that the caller (the designated offerer)
+        # perform an ICE restart after the callee has rotated its own TURN lease.
+        generation = payload_data.get("generation")
+        if sender != str(call["callee_id"]) or set(payload_data) != {"generation"}:
+            return False, "Relay renewal requests are restricted to the callee and one generation field."
+        if type(generation) is not int or not 1 <= generation <= 2_147_483_647:
+            return False, "Relay renewal request generation is invalid."
+        lease = db.execute(
+            "SELECT generation,expires_at,route_operator_id FROM voip_turn_credential_leases WHERE call_id=? AND wallet_id=?",
+            (str(call["call_id"]), sender),
+        ).fetchone()
+        if (not lease or int(lease["generation"]) != generation
+                or int(lease["expires_at"]) <= int(time.time())
+                or not hmac.compare_digest(str(lease["route_operator_id"] or ""), str(route["operator_id"]))):
+            return False, "Relay renewal request does not match the callee's current active TURN lease."
+    else:
+        return False, "Unsupported relay signaling type."
+    return True, ""
 
 
 def _push_storage_key() -> bytes | None:
@@ -1424,9 +2278,12 @@ def _push_dispatch_once() -> None:
             "WHERE state='sending' AND next_attempt_at<=?", (now,)
         )
         rows = conn.execute(
-            "SELECT * FROM voip_push_outbox WHERE state='pending' "
-            "AND next_attempt_at<=? AND expires_at>? ORDER BY created_at LIMIT 20",
-            (now, now),
+            "SELECT o.* FROM voip_push_outbox o WHERE o.state='pending' "
+            "AND o.next_attempt_at<=? AND o.expires_at>? "
+            "AND NOT EXISTS (SELECT 1 FROM voip_call_foreground_sessions f "
+            "WHERE f.call_id=o.call_id AND f.stopped_at IS NULL AND f.last_seen_at>=?) "
+            "ORDER BY o.created_at LIMIT 20",
+            (now, now, now - _CALL_FOREGROUND_LEASE_SEC),
         ).fetchall()
         for row in rows:
             conn.execute(
@@ -1437,6 +2294,15 @@ def _push_dispatch_once() -> None:
         conn.commit()
 
         for row in rows:
+            dispatch_now = time.time()
+            if _has_live_call_foreground_session(conn, row["call_id"], dispatch_now):
+                conn.execute(
+                    "UPDATE voip_push_outbox SET state='pending',next_attempt_at=? "
+                    "WHERE event_id=? AND state='sending'",
+                    (dispatch_now + _voip_push_reminder_interval(), row["event_id"]),
+                )
+                conn.commit()
+                continue
             live_call = conn.execute(
                 "SELECT state,ringing_until FROM voip_calls WHERE call_id=?",
                 (row["call_id"],),
@@ -1494,11 +2360,13 @@ def _push_dispatch_once() -> None:
             reminder_now = time.time()
             conn.execute("BEGIN IMMEDIATE")
             due_reminders = conn.execute(
-                "SELECT * FROM voip_push_outbox WHERE state='sent' "
-                "AND reminder_count<? AND reminder_next_at IS NOT NULL "
-                "AND reminder_next_at<=? AND expires_at>? "
-                "ORDER BY reminder_next_at LIMIT 20",
-                (reminder_limit, reminder_now, reminder_now),
+                "SELECT o.* FROM voip_push_outbox o WHERE o.state='sent' "
+                "AND o.reminder_count<? AND o.reminder_next_at IS NOT NULL "
+                "AND o.reminder_next_at<=? AND o.expires_at>? "
+                "AND NOT EXISTS (SELECT 1 FROM voip_call_foreground_sessions f "
+                "WHERE f.call_id=o.call_id AND f.stopped_at IS NULL AND f.last_seen_at>=?) "
+                "ORDER BY o.reminder_next_at LIMIT 20",
+                (reminder_limit, reminder_now, reminder_now, reminder_now - _CALL_FOREGROUND_LEASE_SEC),
             ).fetchall()
             claimed = []
             for row in due_reminders:
@@ -1515,6 +2383,14 @@ def _push_dispatch_once() -> None:
 
             for row, alert_seq in claimed:
                 reminder_time = time.time()
+                if _has_live_call_foreground_session(conn, row["call_id"], reminder_time):
+                    conn.execute(
+                        "UPDATE voip_push_outbox SET reminder_count=?,reminder_next_at=? "
+                        "WHERE event_id=? AND state='sent'",
+                        (alert_seq - 1, reminder_time + _voip_push_reminder_interval(), row["event_id"]),
+                    )
+                    conn.commit()
+                    continue
                 live_call = conn.execute(
                     "SELECT state,ringing_until FROM voip_calls WHERE call_id=?",
                     (row["call_id"],),
@@ -1583,6 +2459,10 @@ def _push_dispatch_once() -> None:
             (cleanup_now - 7 * 86400,),
         )
         conn.execute(
+            "DELETE FROM voip_call_foreground_sessions WHERE stopped_at IS NOT NULL OR last_seen_at<?",
+            (cleanup_now - 86400,),
+        )
+        conn.execute(
             "DELETE FROM voip_push_subscriptions WHERE revoked_at IS NOT NULL AND revoked_at<?",
             (cleanup_now - 30 * 86400,),
         )
@@ -1626,6 +2506,17 @@ def register(app, deps: dict) -> None:
     _deps = deps
     init_voip_schema()
     _mount_routes(app)
+    from voip_conferences import register_routes as _register_conference_routes
+    _register_conference_routes(app, deps, {
+        "auth": _auth,
+        "device_for_request": _device_for_request,
+        "tab_for_request": _tab_for_request,
+    })
+    _register_ipmask_subscription_routes(app, deps, {
+        "auth": _auth,
+        "ip_masking_policy": _voip_ip_masking_policy,
+        "execution_buffer_bps": lambda: max(0, min(5000, int(os.environ.get("NESS_XBTS_EXECUTION_BUFFER_BPS", "250")))),
+    })
     _start_push_dispatcher()
 
 
@@ -2599,7 +3490,7 @@ def _mount_routes(app) -> None:
             return jsonify({"success": False, "error": "Invalid alert sequence."}), 400
         alert_seq = alert_seq_raw
         allowed = {
-            "push": {"push_received", "notification_posted", "notification_failed", "duplicate_suppressed"},
+            "push": {"push_received", "notification_posted", "notification_failed", "duplicate_suppressed", "foreground_suppressed"},
             "page_handoff": {"handoff_received", "handoff_notification_posted", "handoff_notification_failed"},
         }
         if (not re.fullmatch(r"[A-Za-z0-9_-]{20,100}", event_id)
@@ -2647,26 +3538,175 @@ def _mount_routes(app) -> None:
 
     @app.route("/api/voip/config", methods=["GET"])
     def voip_config():
-        turn_configured = bool(os.environ.get("NESS_VOIP_TURN_URLS", "").strip() and os.environ.get("NESS_VOIP_TURN_SECRET", ""))
+        turn_configured = _turn_privacy_configured()
         sales_enabled = _voip_sales_enabled()
         prepaid_required = _voip_prepaid_required()
-        transport_policy = os.environ.get("NESS_VOIP_ICE_TRANSPORT_POLICY", "relay" if turn_configured else "all").strip().lower()
-        if transport_policy not in ("all", "relay"):
-            transport_policy = "all"
+        ip_masking = _voip_ip_masking_policy()
+        group_calls = _voip_group_call_policy()
+        # TURN is never silently forced for all users. Relay-only ICE is a
+        # per-call paid choice and is enforced from the immutable call row.
         return jsonify({"success": True, "packages": _package_catalog(), "sales_enabled": sales_enabled,
                         "prepaid_required": prepaid_required,
-                        "ice_transport_policy": transport_policy,
+                        "ice_transport_policy": "all",
                         "turn_configured": turn_configured,
+                        "ip_masking": ip_masking,
+                        "group_calls": group_calls,
                         "security": {"media": "WebRTC DTLS-SRTP", "signaling": "signed identity-bound SDP",
                                      "post_quantum": False,
-                                     "note": "Classical P-256 identity signatures; post-quantum key establishment is not enabled."}})
+                                     "ip_privacy_topology": "crossed_split_tls_v2" if turn_configured else "not_qualified",
+                                     "note": "Each participant enters one independent operator and is relayed by the other operator; public IP candidates are not disclosed to the call partner. ISP, NESS HTTPS edge and timing-correlation visibility are outside this guarantee."}})
 
     @app.route("/api/voip/ice", methods=["POST"])
     def voip_ice_credentials():
         data = _body(); db = _db(); wallet_id = _auth(db, data)
         if not wallet_id:
             return jsonify({"success": False, "error": "Authentication failed"}), 401
-        return jsonify({"success": True, "ice_servers": _ice_servers(wallet_id)})
+        rate_ok = _deps.get("_rate_ok"); rate_key = _deps.get("_rate_key")
+        if rate_ok and rate_key and not rate_ok(rate_key(f"voip_ice:{wallet_id}"), limit=12, window=60):
+            return jsonify({"success": False, "error": "TURN credential request rate limit reached."}), 429
+        call_id = str(data.get("call_id") or "").strip()
+        if not call_id:
+            # Bootstrap gets STUN only. No reusable TURN credential is exposed
+            # before an accepted call exists.
+            return jsonify({"success": True, "privacy_mode": "direct",
+                            "ice_transport_policy": "all", "ice_servers": _ice_servers(wallet_id)})
+        device_id = _device_for_request(data)
+        tab_id = _tab_for_request(data)
+        call = db.execute("SELECT * FROM voip_calls WHERE call_id=?", (call_id,)).fetchone()
+        if not call or not _is_member(call, wallet_id) or call["state"] not in ("accepted", "connected"):
+            return jsonify({"success": False, "error": "An accepted call is required for call-scoped ICE credentials."}), 404
+        if not _require_call_device(call, wallet_id, device_id, tab_id):
+            return jsonify({"success": False, "error": "This call is controlled by another registered device or tab."}), 409
+        privacy_mode = str(call["privacy_mode"] or "direct")
+        if privacy_mode != "relay":
+            return jsonify({"success": True, "privacy_mode": "direct", "ice_transport_policy": "all",
+                            "ice_servers": _ice_servers(wallet_id)})
+
+        if not _voip_ip_masking_policy().get("relay_path_ready"):
+            return jsonify({"success": False, "error": "The crossed IP privacy relay is not qualified. The call cannot fall back to direct media."}), 503
+        privacy_route = _voip_privacy_route_for_member(call, wallet_id)
+        if not privacy_route:
+            return jsonify({"success": False, "error": "The crossed privacy route is no longer qualified; direct fallback is forbidden."}), 503
+        peer_privacy_route = next((route for route in _voip_privacy_relay_routes()
+                                   if route["operator_id"] == privacy_route["egress_operator_id"]), None)
+        if not peer_privacy_route:
+            return jsonify({"success": False, "error": "The opposite relay route is unavailable; direct fallback is forbidden."}), 503
+        configured_credential_ttl = _voip_turn_credential_ttl()
+        configured_renew_before = _voip_turn_credential_renew_before(configured_credential_ttl)
+        if configured_credential_ttl is None or configured_renew_before is None:
+            return jsonify({"success": False, "error": "TURN credential lease policy is invalid; relay credentials were not issued."}), 503
+
+        # BEGIN IMMEDIATE makes lease creation/renewal one stable generation per
+        # call member. Repeated /ice requests now return the exact same TURN
+        # username until the renewal window, preventing timestamp-based quota
+        # bucket multiplication against Coturn user-quota.
+        db.execute("BEGIN IMMEDIATE")
+        call = db.execute("SELECT * FROM voip_calls WHERE call_id=?", (call_id,)).fetchone()
+        if (not call or not _is_member(call, wallet_id)
+                or call["state"] not in ("accepted", "connected")
+                or str(call["privacy_mode"] or "direct") != "relay"):
+            db.rollback()
+            return jsonify({"success": False, "error": "The accepted relay call is no longer active."}), 404
+        if not _require_call_device(call, wallet_id, device_id, tab_id):
+            db.rollback()
+            return jsonify({"success": False, "error": "This call is controlled by another registered device or tab."}), 409
+        now_epoch = int(time.time())
+        now_mono = time.time()
+        subscription_id = str(call["privacy_subscription_id"] or "")
+        subscription_expires_at = float(call["privacy_subscription_expires_at"] or 0)
+        active_subscription = _active_ipmask_subscription(db, str(call["caller_id"]), now_mono)
+        if (not subscription_id or subscription_expires_at <= now_mono or not active_subscription
+                or not hmac.compare_digest(str(active_subscription["subscription_id"]), subscription_id)
+                or abs(float(active_subscription["expires_at"]) - subscription_expires_at) > 0.001):
+            db.rollback()
+            return jsonify({"success": False, "error_code": "IP_PRIVACY_SUBSCRIPTION_EXPIRED",
+                            "error": "The monthly IP Privacy subscription is no longer active."}), 403
+        subscription_expiry_epoch = int(subscription_expires_at)
+        remaining_subscription_sec = subscription_expiry_epoch - now_epoch
+        if remaining_subscription_sec < 1:
+            db.rollback()
+            return jsonify({"success": False, "error_code": "IP_PRIVACY_SUBSCRIPTION_EXPIRED",
+                            "error": "The monthly IP Privacy subscription has expired."}), 403
+        credential_ttl = min(int(configured_credential_ttl), remaining_subscription_sec)
+        # Shorten the final lease to the exact subscription boundary. When that
+        # lease reaches the entitlement expiry it is marked non-renewable; the
+        # client ends the call at that boundary without requesting credentials
+        # that would outlive the paid subscription.
+        renew_before = min(int(configured_renew_before), max(30, credential_ttl // 2))
+        lease = db.execute(
+            "SELECT * FROM voip_turn_credential_leases WHERE call_id=? AND wallet_id=?",
+            (call_id, wallet_id),
+        ).fetchone()
+        if lease is None:
+            if remaining_subscription_sec < 60:
+                db.rollback()
+                return jsonify({"success": False, "error_code": "IP_PRIVACY_SUBSCRIPTION_EXPIRING",
+                                "error": "The monthly IP Privacy subscription is too close to expiry to start a protected call."}), 403
+            expiry = min(now_epoch + credential_ttl, subscription_expiry_epoch)
+            generation = 1
+            opaque_tag = secrets.token_hex(24)
+            db.execute(
+                "INSERT INTO voip_turn_credential_leases(call_id,wallet_id,device_id,tab_id,generation,expires_at,issued_at,updated_at,opaque_tag,route_operator_id) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (call_id, wallet_id, device_id, tab_id, generation, expiry, now_mono, now_mono, opaque_tag,
+                 privacy_route["operator_id"]),
+            )
+            lease_event = "turn_credentials_issued"
+        else:
+            if (not hmac.compare_digest(str(lease["device_id"]), str(device_id))
+                    or not hmac.compare_digest(str(lease["tab_id"]), str(tab_id))):
+                db.rollback()
+                return jsonify({"success": False, "error": "TURN credentials are bound to another device or tab."}), 409
+            if not hmac.compare_digest(str(lease["route_operator_id"] or ""), str(privacy_route["operator_id"])):
+                db.rollback()
+                return jsonify({"success": False, "error": "The call's TURN route changed; reconnect to preserve privacy."}), 409
+            expiry = int(lease["expires_at"])
+            generation = int(lease["generation"])
+            opaque_tag = str(lease["opaque_tag"] or "")
+            if expiry > subscription_expiry_epoch:
+                db.rollback()
+                return jsonify({"success": False, "error_code": "IP_PRIVACY_LEASE_EXCEEDS_ENTITLEMENT",
+                                "error": "The existing TURN lease exceeds the paid subscription boundary."}), 409
+            if expiry <= now_epoch + renew_before and expiry < subscription_expiry_epoch:
+                next_expiry = min(now_epoch + int(configured_credential_ttl), subscription_expiry_epoch)
+                next_generation = generation + 1
+                next_opaque_tag = secrets.token_hex(24)
+                if next_expiry <= expiry:
+                    db.rollback()
+                    return jsonify({"success": False, "error": "The subscription does not permit a safe TURN credential renewal."}), 403
+                changed = db.execute(
+                    "UPDATE voip_turn_credential_leases SET generation=?,expires_at=?,issued_at=?,updated_at=?,opaque_tag=? "
+                    "WHERE call_id=? AND wallet_id=? AND generation=? AND expires_at=?",
+                    (next_generation, next_expiry, now_mono, now_mono, next_opaque_tag, call_id, wallet_id, generation, expiry),
+                ).rowcount
+                if changed != 1:
+                    db.rollback()
+                    return jsonify({"success": False, "error": "TURN credential lease changed concurrently; retry safely."}), 409
+                expiry, generation, opaque_tag = next_expiry, next_generation, next_opaque_tag
+                lease_event = "turn_credentials_renewed"
+            else:
+                lease_event = None
+        if lease_event:
+            _record_call_event(db, call_id, lease_event, call["state"], call["state"], wallet_id,
+                               {"generation": generation, "expires_at": expiry,
+                                "credential_ttl_sec": credential_ttl})
+        servers = _ice_servers(wallet_id, call_id, allow_turn=True, credential_expires_at=expiry,
+                               opaque_tag=opaque_tag, privacy_route=privacy_route)
+        has_turn = any(any(str(url).lower().startswith(("turn:", "turns:")) for url in (item.get("urls") if isinstance(item.get("urls"), list) else [item.get("urls")])) for item in servers)
+        if not has_turn:
+            db.rollback()
+            return jsonify({"success": False, "error": "TURN credentials could not be generated."}), 503
+        credential_renewable = bool(int(expiry) < int(subscription_expiry_epoch))
+        db.commit()
+        return jsonify({"success": True, "privacy_mode": "relay", "ice_transport_policy": "relay",
+                        "billing_payer": "monthly_subscription", "billing_credit_seconds_per_minute": 0,
+                        "turn_credential_expires_at": expiry,
+                        "turn_credential_generation": generation,
+                        "turn_credential_renew_before_sec": renew_before,
+                        "turn_credential_renewable": credential_renewable,
+                        "expected_local_relay_ips": list(privacy_route["egress_relay_ips"]),
+                        "expected_remote_relay_ips": list(peer_privacy_route["egress_relay_ips"]),
+                        "ice_servers": servers})
 
     @app.route("/api/voip/identity", methods=["POST"])
     def voip_identity_register():
@@ -2750,31 +3790,71 @@ def _mount_routes(app) -> None:
         if rate_ok and rate_key and not rate_ok(rate_key("voip_purchase_intent"), limit=10, window=60):
             return jsonify({"success": False, "error": "Too many purchase attempts"}), 429
         package_id = str(data.get("package_id") or "")
+        checkout_key = str(data.get("checkout_key") or "").strip()
+        if not checkout_key or len(checkout_key) < 32 or len(checkout_key) > 128:
+            return jsonify({"success": False, "error": "checkout_key_required"}), 400
         package = next((p for p in _package_catalog() if p["id"] == package_id and p["available"]), None)
         if not package:
             return jsonify({"success": False, "error": "Package is not configured for sale"}), 400
-        now = _now(); expires = now + timedelta(minutes=15); intent_id = secrets.token_urlsafe(24)
+        checkout_owner = f"voip:{wallet_id}"
+        plan = package_id
         try:
-            created_intent = persist_payment_intent(
-                db, intent_id=intent_id, product="voip", plan=package_id,
-                amount_nch=int(package["price_nch"]), created_at=now.isoformat(),
-                expires_at=expires.isoformat(), commit=False,
+            # Resume the immutable amount/address first; a changed market quote
+            # must never strand a previously created wallet purchase.
+            created_intent = find_payment_checkout(
+                db, product="voip", plan=plan,
+                checkout_key=checkout_key, checkout_owner=checkout_owner,
             )
-            db.execute("""INSERT INTO voip_payment_intents
-                (intent_id,wallet_id,package_id,credited_seconds,amount_nch,status,created_at,expires_at)
-                VALUES (?,?,?,?,?,'pending',?,?)""",
-                (intent_id, wallet_id, package_id, int(package["seconds"]), int(package["price_nch"]), now.isoformat(), expires.isoformat()))
-            db.commit()
-        except (sqlite3.Error, PaymentIntentError) as exc:
+            if created_intent is None:
+                from catalog_pricing import quote_catalog_item
+                pricing_snapshot = quote_catalog_item("voip", package_id)
+                now = _now(); expires = now + timedelta(minutes=15)
+                created_intent = persist_payment_intent(
+                    db, intent_id=secrets.token_urlsafe(24), product="voip", plan=plan,
+                    amount_nch=int(pricing_snapshot["settlement_amount"]),
+                    created_at=now.isoformat(), expires_at=expires.isoformat(), commit=False,
+                    checkout_key=checkout_key, checkout_owner=checkout_owner,
+                    pricing_snapshot=pricing_snapshot,
+                )
+                db.execute("""INSERT INTO voip_payment_intents
+                    (intent_id,wallet_id,package_id,credited_seconds,amount_nch,status,created_at,expires_at)
+                    VALUES (?,?,?,?,?,'pending',?,?)""",
+                    (created_intent["intent_id"], wallet_id, package_id, int(package["seconds"]),
+                     int(created_intent["amount_nch"]), now.isoformat(), expires.isoformat()))
+                db.commit()
+            else:
+                existing_voice = db.execute(
+                    "SELECT * FROM voip_payment_intents WHERE intent_id=?", (created_intent["intent_id"],)
+                ).fetchone()
+                if (not existing_voice or existing_voice["wallet_id"] != wallet_id
+                        or existing_voice["package_id"] != package_id
+                        or int(existing_voice["amount_nch"]) != int(created_intent["amount_nch"])):
+                    return jsonify({"success": False, "error": "Payment checkout binding conflict"}), 409
+        except Exception as exc:
             db.rollback()
-            payload, status = payment_intent_failure_response("voip_checkout", exc)
-            return jsonify(payload), status
-        return jsonify({"success": True, "intent_id": intent_id, "amount_nch": package["price_nch"],
-                        "pay_address": created_intent["pay_address"], "expires_at": expires.isoformat(),
-                        "package": package})
+            if isinstance(exc, PaymentIntentError):
+                payload, status = payment_intent_failure_response("voip_checkout", exc)
+                return jsonify(payload), status
+            from catalog_pricing import CatalogPricingError
+            if isinstance(exc, CatalogPricingError):
+                return jsonify({"success": False, "error": exc.code, "message": str(exc)}), 503
+            return jsonify({"success": False, "error": "payment_unavailable", "message": "Voice pricing is temporarily unavailable."}), 503
+        # Repeated requests return the original immutable intent binding.
+        intent_id = created_intent["intent_id"]
+        expires_value = created_intent["expires_at"]
+        amount_value = int(created_intent["amount_nch"])
+        address_value = created_intent["pay_address"]
+        return jsonify({"success": True, "intent_id": intent_id, "amount_nch": amount_value,
+                        "pay_address": address_value, "expires_at": expires_value,
+                        "package": package, "address_source": created_intent.get("address_source", "unknown"),
+                        "recoverable_after_expiry": created_intent.get("address_source") == "xpub",
+                        "status": created_intent.get("status", "pending"),
+                        "resumed": bool(created_intent.get("resumed", False))})
 
     @app.route("/api/voip/payment-verify", methods=["POST"])
     def voip_payment_verify():
+        if not callable(_deps.get("_record_payment_address_credit")):
+            return jsonify({"success": False, "error": "Payment address credit ledger unavailable. Keep the same TXID; do not pay again."}), 503
         data = _body(); db = _db(); wallet_id = _auth(db, data)
         if not wallet_id:
             return jsonify({"success": False, "error": "Authentication failed"}), 401
@@ -2785,15 +3865,44 @@ def _mount_routes(app) -> None:
         if not _deps["_is_plausible_txid"](tx_hash):
             return jsonify({"success": False, "error": "Invalid transaction hash"}), 400
         intent = db.execute("""SELECT v.*,p.status AS core_status,p.expires_at AS core_expires,
-            p.created_at AS suite_created_at, p.chain_genesis_hash AS suite_chain_genesis_hash
+            p.product AS suite_product,p.plan AS suite_plan,p.amount_nch AS suite_amount_nch,
+            p.pay_address AS suite_pay_address,p.address_source AS suite_address_source,
+            p.wallet_id AS suite_wallet_id,p.derivation_branch AS suite_derivation_branch,
+            p.derivation_index AS suite_derivation_index,p.tx_hash AS suite_tx_hash,
+            p.created_at AS suite_created_at,p.chain_genesis_hash AS suite_chain_genesis_hash
             FROM voip_payment_intents v JOIN payment_intents p ON p.intent_id=v.intent_id
             WHERE v.intent_id=? AND v.wallet_id=? AND p.product='voip'""", (intent_id,wallet_id)).fetchone()
         if not intent:
             return jsonify({"success": False, "error": "Payment intent not found"}), 404
         if intent["status"] == "paid":
-            return jsonify({"success": True, "already_paid": True, "credited_seconds": int(intent["credited_seconds"])})
-        if intent["status"] != "pending" or not payment_intent_is_live(intent, now=_now()):
-            return jsonify({"success": False, "error": "Payment intent expired or closed"}), 410
+            if str(intent["tx_hash"] or "").lower() != tx_hash.lower():
+                return jsonify({"success": False, "error": "Payment intent was settled by a different transaction."}), 409
+            if not _voip_paid_settlement_consistent(db, intent, tx_hash):
+                return jsonify({
+                    "success": False,
+                    "error": "voice_payment_settlement_integrity_mismatch",
+                    "message": "This Voice purchase is marked paid, but its permanent address receipt and wallet purchase ledger do not agree. Do not pay again; contact support with the same transaction hash.",
+                    "recovery_required": True,
+                    "txid": tx_hash,
+                }), 503
+            return jsonify({"success": True, "already_paid": True,
+                            "credited_seconds": int(intent["credited_seconds"]),
+                            "receipt_verified": True, "wallet_ledger_verified": True})
+        suite_intent = {
+            "intent_id": intent_id, "product": intent["suite_product"],
+            "plan": intent["suite_plan"], "amount_nch": intent["suite_amount_nch"],
+            "pay_address": intent["suite_pay_address"], "status": intent["core_status"],
+            "tx_hash": intent["suite_tx_hash"], "created_at": intent["suite_created_at"],
+            "expires_at": intent["core_expires"], "address_source": intent["suite_address_source"],
+            "wallet_id": intent["suite_wallet_id"],
+            "derivation_branch": intent["suite_derivation_branch"],
+            "derivation_index": intent["suite_derivation_index"],
+            "chain_genesis_hash": intent["suite_chain_genesis_hash"],
+        }
+        policy = _deps.get("_payment_intent_verification_policy")
+        allowed, late_xpub = policy(db, suite_intent, product="voip") if policy else (payment_intent_can_be_verified(intent, now=_now()), False)
+        if intent["status"] not in ("pending", "expired") or not allowed:
+            return jsonify({"success": False, "error": "Payment intent expired or is not safely recoverable"}), 410
         if _deps["_tx_already_used"](db, tx_hash, product="voip", intent_id=intent_id):
             return jsonify({"success": False, "error": "Transaction already used"}), 409
         try:
@@ -2801,27 +3910,51 @@ def _mount_routes(app) -> None:
                 tx_hash, expected_address=intent["pay_address"],
                 min_hours=int(intent["amount_nch"]), exact_amount=True,
                 not_before=intent["suite_created_at"],
-                expected_chain_genesis_hash=intent["suite_chain_genesis_hash"])
+                expected_chain_genesis_hash=intent["suite_chain_genesis_hash"],
+                allow_late_xpub_recovery=late_xpub)
         except _deps["ExplorerUnavailable"] as exc:
             return jsonify(_deps["_explorer_unavailable_payload"](exc)), 503
         except _deps["PaymentVerificationError"] as exc:
-            return jsonify({"success": False, "error": str(exc)}), getattr(exc, "http_status", 400) or 400
+            return jsonify(public_payment_verification_error(exc)), getattr(exc, "http_status", 400) or 400
         except Exception as exc:
             print(f"[VOIP] payment verification error: {exc}")
             return jsonify({"success": False, "error": "Payment verification failed"}), 500
         try:
+            persist_credit = _deps.get("_persist_verified_payment_address_credit")
+            if not callable(persist_credit):
+                raise RuntimeError("Durable payment receipt service unavailable")
+            persist_credit(db, intent=suite_intent, tx_hash=tx_hash, chain=chain,
+                           product="voip", plan=str(suite_intent["plan"]),
+                           fulfillment_reference=wallet_id)
+        except Exception as exc:
+            db.rollback()
+            print(f"[VOIP] address receipt could not be committed: {type(exc).__name__}")
+            return jsonify({"success": False, "error": "Payment was verified but its permanent address receipt could not be saved. Keep the same TXID; do not pay again.", "recovery_required": True, "txid": tx_hash}), 503
+        try:
             db.execute("BEGIN IMMEDIATE")
             current = db.execute("SELECT * FROM voip_payment_intents WHERE intent_id=?", (intent_id,)).fetchone()
-            if not current or current["status"] != "pending" or current["wallet_id"] != wallet_id:
+            current_suite_row = db.execute("SELECT * FROM payment_intents WHERE intent_id=? AND product='voip'", (intent_id,)).fetchone()
+            if not current or current["status"] not in ("pending", "expired") or current["wallet_id"] != wallet_id or not current_suite_row:
                 db.rollback()
                 return jsonify({"success": False, "error": "Intent already processed"}), 409
+            current_suite = dict(current_suite_row)
+            if _deps.get("_payment_intent_snapshot_unchanged") and not _deps["_payment_intent_snapshot_unchanged"](current_suite, suite_intent):
+                raise RuntimeError("VoIP suite payment intent snapshot changed")
+            allowed_now, late_now = policy(db, current_suite, product="voip") if policy else (payment_intent_can_be_verified(current, now=_now()), False)
+            if not allowed_now or bool(chain.get("late_xpub_recovery")) and not bool(late_now):
+                raise PermissionError("VoIP payment intent is no longer recoverable")
+            actual_nch = int(chain["hours_received"])
             if not _deps["_claim_tx"](
-                db, tx_hash, "voip", amount_nch=int(intent["amount_nch"]), ref_id=None,
+                db, tx_hash, "voip", amount_nch=actual_nch, ref_id=None,
                 intent_id=intent_id, block_seq=chain.get("block_seq"),
                 block_hash=chain.get("block_hash"), confirmations=chain.get("confirmations"),
             ):
-                db.rollback()
-                return jsonify({"success": False, "error": "Transaction already used"}), 409
+                raise FileExistsError("Transaction already used")
+            if _deps.get("_record_payment_address_credit"):
+                _deps["_record_payment_address_credit"](
+                    db, intent=current_suite, tx_hash=tx_hash, chain=chain,
+                    product="voip", plan=str(current_suite["plan"]), fulfillment_reference=wallet_id,
+                )
             seconds = int(current["credited_seconds"])
             wallet_update = db.execute("UPDATE voip_wallets SET balance_seconds=balance_seconds+?,version=version+1,updated_at=? WHERE wallet_id=?",
                                         (seconds, _iso(), wallet_id))
@@ -2830,17 +3963,20 @@ def _mount_routes(app) -> None:
             db.execute("""INSERT INTO voip_ledger(wallet_id,event_type,seconds,delta_available,intent_id,tx_hash,idempotency_key,metadata_json,created_at)
                        VALUES (?,'PURCHASE',?,?,?, ?,?,?,?)""",
                        (wallet_id, seconds, seconds, intent_id, tx_hash, f"purchase:{tx_hash}",
-                        _json({"package_id": current["package_id"], "amount_nch": int(intent["amount_nch"])}), _iso()))
+                        _json({"package_id": current["package_id"], "amount_nch": actual_nch}), _iso()))
             voip_intent_update = db.execute("UPDATE voip_payment_intents SET status='paid',tx_hash=?,paid_at=? WHERE intent_id=? AND status='pending'",
                                             (tx_hash, _iso(), intent_id))
-            suite_intent_update = db.execute("UPDATE payment_intents SET status='paid',tx_hash=?,verified_at=? WHERE intent_id=? AND status='pending' AND product='voip'",
+            suite_intent_update = db.execute("UPDATE payment_intents SET status='paid',tx_hash=?,verified_at=? WHERE intent_id=? AND status IN ('pending','expired') AND product='voip'",
                                              (tx_hash, _iso(), intent_id))
             if voip_intent_update.rowcount != 1 or suite_intent_update.rowcount != 1:
                 raise RuntimeError("VoIP payment intent changed during credit")
             db.commit()
+        except (PermissionError, FileExistsError) as exc:
+            db.rollback()
+            return jsonify({"success": False, "error": "Payment intent is no longer eligible or transaction is already used"}), 409
         except Exception as exc:
             db.rollback()
-            print(f"[VOIP] atomic credit error: {exc}")
+            print(f"[VOIP] atomic credit error: {type(exc).__name__}")
             return jsonify({"success": False, "error": "Could not credit wallet; transaction is not acknowledged"}), 500
         return jsonify({"success": True, "credited_seconds": seconds,
                         "hours_received": chain.get("hours_received")})
@@ -2858,6 +3994,9 @@ def _mount_routes(app) -> None:
         if not device_id or not tab_id:
             return jsonify({"success": False, "error": "A registered device and tab session are required to create a call."}), 400
         request_key = str(data.get("request_key") or "")
+        privacy_mode = str(data.get("privacy_mode") or "direct").strip().lower()
+        if privacy_mode not in ("direct", "relay"):
+            return jsonify({"success": False, "error": "Invalid call privacy mode."}), 400
         if not (22 <= len(request_key) <= 80 and _B64URL_RE.fullmatch(request_key)):
             return jsonify({"success": False, "error": "A valid idempotency key is required for every call attempt."}), 400
         rate_ok = _deps.get("_rate_ok"); rate_key = _deps.get("_rate_key"); rate_global = _deps.get("_rate_global")
@@ -2866,18 +4005,48 @@ def _mount_routes(app) -> None:
         if rate_ok and rate_key and not rate_ok(rate_key("voip_calls"), limit=12, window=60):
             return jsonify({"success": False, "error": "Call attempt limit reached"}), 429
         db.execute("BEGIN IMMEDIATE")
-        prior = db.execute("SELECT call_id,callee_id,state,ringing_until,caller_device_id,caller_tab_id FROM voip_calls WHERE caller_id=? AND request_key=?",
+        prior = db.execute("SELECT call_id,callee_id,state,ringing_until,caller_device_id,caller_tab_id,privacy_mode,billing_credit_seconds_per_minute,privacy_subscription_id,privacy_subscription_expires_at FROM voip_calls WHERE caller_id=? AND request_key=?",
                            (caller, request_key)).fetchone()
         if prior:
             db.rollback()
             if prior["callee_id"] != callee:
                 return jsonify({"success": False, "error": "This call request key is already bound to another recipient."}), 409
+            if str(prior["privacy_mode"] or "direct") != privacy_mode:
+                return jsonify({"success": False, "error": "This call request key is already bound to a different privacy/billing mode."}), 409
             if prior["caller_device_id"] is not None and not hmac.compare_digest(prior["caller_device_id"], device_id):
                 return jsonify({"success": False, "error": "This request key belongs to another registered device."}), 409
             if prior["caller_tab_id"] is not None and not hmac.compare_digest(prior["caller_tab_id"], tab_id):
                 return jsonify({"success": False, "error": "This request key belongs to another browser tab."}), 409
             return jsonify({"success": True, "call_id": prior["call_id"], "state": prior["state"],
+                            "privacy_mode": str(prior["privacy_mode"] or "direct"),
+                            "billing_credit_seconds_per_minute": int(prior["billing_credit_seconds_per_minute"] or 0),
+                            "privacy_subscription_expires_at": prior["privacy_subscription_expires_at"],
                             "deduplicated": True, "expires_in": max(0, int((datetime.fromisoformat(prior["ringing_until"]) - _now()).total_seconds()))}), 200
+        # Idempotent retries above return the immutable call snapshot even when
+        # an operator has disabled new relay calls since the original request.
+        # Current policy is evaluated only for a genuinely new call.
+        privacy_subscription_id = None
+        privacy_subscription_expires_at = None
+        if privacy_mode == "relay":
+            relay_policy = _voip_ip_masking_policy()
+            if not relay_policy["available"]:
+                db.rollback()
+                return jsonify({"success": False, "error_code": "IP_MASKING_UNAVAILABLE",
+                    "error": "The privacy option is temporarily unavailable."}), 503
+            privacy_subscription = _active_ipmask_subscription(db, caller, time.time())
+            if not privacy_subscription:
+                db.rollback()
+                return jsonify({"success": False, "error_code": "IP_MASKING_SUBSCRIPTION_REQUIRED",
+                    "error": "Activate the monthly privacy plan to hide your network address during this call."}), 402
+            # Monthly subscription covers relay use for its validity window.
+            # It is not additionally debited from the prepaid Voice-time wallet.
+            billing_enabled = 0
+            billing_rate = 0
+            privacy_subscription_id = str(privacy_subscription["subscription_id"])
+            privacy_subscription_expires_at = float(privacy_subscription["expires_at"])
+        else:
+            billing_enabled = 1 if _voip_prepaid_required() else 0
+            billing_rate = 60 if billing_enabled else 0
         if not db.execute("SELECT 1 FROM voip_identities WHERE wallet_id=? AND status='active'", (callee,)).fetchone():
             db.rollback()
             return jsonify({"success": False, "error": "Recipient identity not found"}), 404
@@ -2894,23 +4063,40 @@ def _mount_routes(app) -> None:
         if db.execute("SELECT 1 FROM voip_calls WHERE state IN ('ringing','accepted','connected') AND (caller_id=? OR callee_id=?)", (callee,callee)).fetchone():
             db.rollback()
             return jsonify({"success": False, "error": "Recipient is busy"}), 409
-        if _voip_prepaid_required():
-            wallet = db.execute("SELECT balance_seconds FROM voip_wallets WHERE wallet_id=?", (caller,)).fetchone()
+        if billing_enabled:
+            wallet = db.execute("SELECT balance_seconds,reserved_seconds FROM voip_wallets WHERE wallet_id=?", (caller,)).fetchone()
             if not wallet or int(wallet["balance_seconds"]) <= 0:
                 db.rollback()
-                return jsonify({"success": False, "error": "No available minutes. Add NCH voice credit before calling."}), 402
+                message = ("IP masking requires prepaid Voice credits. Add Voice credit before placing a relayed call."
+                           if privacy_mode == "relay" else "No available minutes. Add NCH voice credit before calling.")
+                return jsonify({"success": False, "error": message}), 402
         # Count only attempts that passed identity, block, busy and funding checks.
         # This limits distributed inbox flooding without leaking the local contact book.
         if rate_ok and not rate_ok(f"voip_calls_target:{callee}", limit=8, window=60):
             db.rollback()
             return jsonify({"success": False, "error": "Recipient is temporarily unavailable"}), 429
         call_id = secrets.token_urlsafe(24); now = _now(); now_epoch = time.time()
+        privacy_route_pair_json = _voip_privacy_route_pair_snapshot(call_id) if privacy_mode == "relay" else ""
+        if privacy_mode == "relay" and not privacy_route_pair_json:
+            db.rollback()
+            return jsonify({"success": False, "error_code": "IP_MASKING_ROUTE_SNAPSHOT_FAILED",
+                            "error": "A crossed privacy route could not be reserved for this call."}), 503
         try:
-            db.execute("""INSERT INTO voip_calls(call_id,caller_id,callee_id,state,created_at,ringing_until,request_key,caller_device_id,caller_tab_id)
-                       VALUES (?,?,?,'ringing',?,?,?,?,?)""",
-                       (call_id, caller, callee, now.isoformat(), (now + timedelta(seconds=_RING_TIMEOUT_SEC)).isoformat(), request_key, device_id, tab_id))
+            db.execute("""INSERT INTO voip_calls(call_id,caller_id,callee_id,state,created_at,ringing_until,request_key,caller_device_id,caller_tab_id,
+                       privacy_mode,privacy_route_pair_json,billing_enabled,billing_credit_seconds_per_minute,billing_rate_remainder,
+                       privacy_subscription_id,privacy_subscription_expires_at)
+                       VALUES (?,?,?,'ringing',?,?,?,?,?,?,?,?,?,0,?,?)""",
+                       (call_id, caller, callee, now.isoformat(), (now + timedelta(seconds=_RING_TIMEOUT_SEC)).isoformat(),
+                        request_key, device_id, tab_id, privacy_mode, privacy_route_pair_json, billing_enabled, billing_rate,
+                        privacy_subscription_id, privacy_subscription_expires_at))
             _record_call_event(db, call_id, "call_created", None, "ringing", caller,
-                               {"direction": "outgoing", "request_key_hash": hashlib.sha256(request_key.encode()).hexdigest()})
+                               {"direction": "outgoing", "privacy_mode": privacy_mode,
+                                "billing_enabled": bool(billing_enabled),
+                                "billing_credit_seconds_per_minute": billing_rate,
+                                "billing_payer": "caller" if billing_enabled else ("monthly_privacy_subscription" if privacy_mode == "relay" else None),
+                                "privacy_subscription_id": privacy_subscription_id,
+                                "privacy_subscription_expires_at": privacy_subscription_expires_at,
+                                "request_key_hash": hashlib.sha256(request_key.encode()).hexdigest()})
             # Push is a wake-up hint only. The recipient must fetch and authenticate
             # the live invitation; the payload contains no identity or call authority.
             push_event_id = secrets.token_urlsafe(24)
@@ -2926,7 +4112,10 @@ def _mount_routes(app) -> None:
         except sqlite3.Error:
             db.rollback()
             return jsonify({"success": False, "error": "Could not create call"}), 500
-        return jsonify({"success": True, "call_id": call_id, "state": "ringing", "expires_in": _RING_TIMEOUT_SEC, "deduplicated": False})
+        return jsonify({"success": True, "call_id": call_id, "state": "ringing", "expires_in": _RING_TIMEOUT_SEC,
+                        "privacy_mode": privacy_mode, "billing_credit_seconds_per_minute": billing_rate,
+                        "privacy_subscription_expires_at": privacy_subscription_expires_at,
+                        "deduplicated": False})
 
     @app.route("/api/voip/incoming", methods=["POST"])
     def voip_incoming():
@@ -2934,6 +4123,7 @@ def _mount_routes(app) -> None:
         if not wallet_id:
             return jsonify({"success": False, "error": "Authentication failed"}), 401
         rows = db.execute("""SELECT c.call_id,c.caller_id,c.state,c.created_at,c.ringing_until,
+                   c.privacy_mode,c.billing_credit_seconds_per_minute,
                    i.public_jwk,i.fingerprint,po.event_id AS push_event_id,
                    CAST(po.expires_at AS INTEGER) AS push_expires_at,
                    (SELECT MAX(r.created_at) FROM voip_push_client_receipts r
@@ -2967,8 +4157,14 @@ def _mount_routes(app) -> None:
                                and tab_id and call["callee_tab_id"] and hmac.compare_digest(call["callee_tab_id"], tab_id))
             db.rollback()
             if same_device:
-                return jsonify({"success": True, "call_id": call_id, "state": call["state"], "deduplicated": True})
+                return jsonify({"success": True, "call_id": call_id, "state": call["state"],
+                                "privacy_mode": str(call["privacy_mode"] or "direct"),
+                                "billing_credit_seconds_per_minute": int(call["billing_credit_seconds_per_minute"] or 0),
+                                "deduplicated": True})
             return jsonify({"success": False, "error": "This call was already accepted on another device."}), 409
+        if str(call["privacy_mode"] or "direct") == "relay" and not _voip_ip_masking_policy()["available"]:
+            db.rollback()
+            return jsonify({"success": False, "error": "This paid IP-masking call is no longer available under the current relay configuration. No call credits were charged."}), 503
         if call["state"] != "ringing" or datetime.fromisoformat(call["ringing_until"]) <= _now():
             _end_call(db, call, "missed", "no_answer")
             db.commit()
@@ -2997,7 +4193,10 @@ def _mount_routes(app) -> None:
         db.execute("UPDATE voip_push_outbox SET state='expired' WHERE call_id=? AND state IN ('pending','sending')", (call_id,))
         _enqueue_native_call_control(db, call, "answered")
         db.commit()
-        return jsonify({"success": True, "call_id": call_id, "state": "accepted", "deduplicated": False})
+        return jsonify({"success": True, "call_id": call_id, "state": "accepted",
+                        "privacy_mode": str(call["privacy_mode"] or "direct"),
+                        "billing_credit_seconds_per_minute": int(call["billing_credit_seconds_per_minute"] or 0),
+                        "deduplicated": False})
 
     @app.route("/api/voip/calls/<call_id>/reject", methods=["POST"])
     @app.route("/api/voip/calls/<call_id>/cancel", methods=["POST"])
@@ -3091,6 +4290,85 @@ def _mount_routes(app) -> None:
                                    {"presentation": "foreground_ui"})
         db.commit()
         return jsonify({"success": True, "alerted": True, "deduplicated": not bool(changed)})
+
+    @app.route("/api/voip/calls/<call_id>/foreground-presence", methods=["POST"])
+    def voip_call_foreground_presence(call_id):
+        """Lease foreground handling of a ringing call so Web Push cannot compete.
+
+        This is intentionally separate from the Web Audio lease: a visible call
+        screen owns foreground presentation even if the user has not enabled
+        in-page audio. The lease expires quickly if the browser is frozen/killed.
+        """
+        data = _body(); db = _db(); wallet_id = _auth(db, data)
+        if not wallet_id:
+            return jsonify({"success": False, "error": "Authentication failed"}), 401
+        device_id = _device_for_request(data); tab_id = _tab_for_request(data)
+        if not device_id or not tab_id:
+            return jsonify({"success": False, "error": "A registered device and tab session are required."}), 400
+        action = str(data.get("action") or "").strip().lower()
+        if action not in ("start", "heartbeat", "stop"):
+            return jsonify({"success": False, "error": "Invalid foreground alert action."}), 400
+        rate_ok = _deps.get("_rate_ok"); rate_key = _deps.get("_rate_key")
+        if rate_ok and rate_key and not rate_ok(rate_key("voip_call_foreground_presence"), limit=45, window=60):
+            return jsonify({"success": False, "error": "Foreground call-presence rate limit reached."}), 429
+
+        db.execute("BEGIN IMMEDIATE")
+        call = db.execute("SELECT * FROM voip_calls WHERE call_id=?", (call_id,)).fetchone()
+        if not call or call["callee_id"] != wallet_id:
+            db.rollback()
+            return jsonify({"success": False, "error": "Call not found"}), 404
+
+        now = time.time()
+        session = db.execute(
+            "SELECT started_at,last_seen_at,stopped_at FROM voip_call_foreground_sessions "
+            "WHERE call_id=? AND device_id=? AND tab_id=?",
+            (call_id, device_id, tab_id),
+        ).fetchone()
+        if action == "stop":
+            changed = db.execute(
+                "UPDATE voip_call_foreground_sessions SET stopped_at=?,last_seen_at=? "
+                "WHERE call_id=? AND device_id=? AND tab_id=? AND stopped_at IS NULL",
+                (now, now, call_id, device_id, tab_id),
+            ).rowcount
+            if changed:
+                _record_call_event(db, call_id, "recipient_foreground_alert_stopped", "ringing", "ringing", wallet_id,
+                                   {"device_bound": True})
+            db.commit()
+            return jsonify({"success": True, "action": action, "active": False, "changed": bool(changed)})
+
+        _cleanup_one_call(db, call)
+        call = db.execute("SELECT state FROM voip_calls WHERE call_id=?", (call_id,)).fetchone()
+        if not call or call["state"] != "ringing":
+            db.commit()
+            return jsonify({"success": False, "error": "The call is no longer ringing."}), 410 if call else 404
+
+        was_live = bool(session and session["stopped_at"] is None and
+                        float(session["last_seen_at"]) >= now - _CALL_FOREGROUND_LEASE_SEC)
+        db.execute(
+            "INSERT INTO voip_call_foreground_sessions(call_id,device_id,tab_id,started_at,last_seen_at,stopped_at) "
+            "VALUES(?,?,?,?,?,NULL) ON CONFLICT(call_id,device_id,tab_id) DO UPDATE SET "
+            "started_at=CASE WHEN voip_call_foreground_sessions.stopped_at IS NOT NULL "
+            "THEN excluded.started_at ELSE voip_call_foreground_sessions.started_at END, "
+            "last_seen_at=excluded.last_seen_at,stopped_at=NULL",
+            (call_id, device_id, tab_id, now, now),
+        )
+        if not was_live:
+            _record_call_event(db, call_id, "recipient_foreground_alert_started", "ringing", "ringing", wallet_id,
+                               {"device_bound": True})
+        # Pause pending delivery and the next reminder while this page owns the
+        # live invitation. On stop/lease expiry the next alert resumes after one
+        # normal reminder interval instead of immediately stacking over the UI.
+        resume_after = now + _voip_push_reminder_interval()
+        db.execute(
+            "UPDATE voip_push_outbox SET "
+            "next_attempt_at=CASE WHEN state IN ('pending','sending') THEN MAX(next_attempt_at,?) ELSE next_attempt_at END, "
+            "reminder_next_at=CASE WHEN state='sent' AND reminder_next_at IS NOT NULL THEN MAX(reminder_next_at,?) ELSE reminder_next_at END "
+            "WHERE call_id=? AND expires_at>?",
+            (resume_after, resume_after, call_id, now),
+        )
+        db.commit()
+        return jsonify({"success": True, "action": action, "active": True,
+                        "lease_expires_in": int(_CALL_FOREGROUND_LEASE_SEC), "changed": not was_live})
 
     @app.route("/api/voip/calls/<call_id>/alert-audio", methods=["POST"])
     def voip_call_alert_audio(call_id):
@@ -3217,22 +4495,48 @@ def _mount_routes(app) -> None:
         peer_id = call["callee_id"] if wallet_id == call["caller_id"] else call["caller_id"]
         peer = db.execute("SELECT public_jwk,fingerprint FROM voip_identities WHERE wallet_id=?", (peer_id,)).fetchone()
         recipient_audio_active = False
+        recipient_foreground_active = False
+        recipient_push_alerted_at = None
+        recipient_push_alert_seq = None
         if wallet_id == call["caller_id"] and call["state"] == "ringing":
+            now = time.time()
             live_audio = db.execute(
                 "SELECT 1 FROM voip_call_audio_sessions WHERE call_id=? AND stopped_at IS NULL AND last_seen_at>=? LIMIT 1",
-                (call_id, time.time() - 7.0),
+                (call_id, now - 7.0),
             ).fetchone()
             recipient_audio_active = bool(live_audio)
+            recipient_foreground_active = _has_live_call_foreground_session(db, call_id, now)
+            push_alert = db.execute(
+                "SELECT r.created_at AS posted_at,r.alert_seq "
+                "FROM voip_push_outbox o JOIN voip_push_client_receipts r ON r.event_id=o.event_id "
+                "WHERE o.call_id=? AND o.recipient_id=? AND ((r.source='push' AND r.stage='notification_posted') "
+                "OR (r.source='page_handoff' AND r.stage='handoff_notification_posted')) "
+                "ORDER BY r.created_at DESC,r.id DESC LIMIT 1",
+                (call_id, call["callee_id"]),
+            ).fetchone()
+            recipient_push_alerted_at = push_alert["posted_at"] if push_alert else None
+            recipient_push_alert_seq = push_alert["alert_seq"] if push_alert else None
+        caller_view = wallet_id == call["caller_id"]
+        recipient_push_alerted = bool(recipient_push_alerted_at) if caller_view else False
+        recipient_foreground_ui_presented = bool(call["callee_alerted_at"]) if caller_view else False
+        recipient_alerted = recipient_push_alerted or recipient_foreground_ui_presented or recipient_foreground_active
+        recipient_alert_state = (
+            "ringing" if recipient_audio_active else
+            "foreground_active" if recipient_foreground_active else
+            "background_alerted" if recipient_push_alerted else
+            "presented" if recipient_foreground_ui_presented else "pending"
+        ) if caller_view else "private"
         return jsonify({"success": True, "call": {"call_id": call_id, "state": call["state"],
             "end_reason": call["end_reason"], "billed_seconds": int(call["billed_seconds"]),
             "billable_millis": int(call["billable_millis"]), "peer_id": peer_id,
-            # Only the caller needs this signal. It means the callee's foreground
-            # Voice UI displayed the invite, not that a device ringtone was heard.
-            "recipient_alerted": bool(call["callee_alerted_at"]) if wallet_id == call["caller_id"] else False,
+            # These observations are caller-visible but never prove human hearing.
+            "recipient_alerted": recipient_alerted,
+            "recipient_push_alerted": recipient_push_alerted,
+            "recipient_push_alerted_at": recipient_push_alerted_at,
+            "recipient_push_alert_seq": recipient_push_alert_seq,
+            "recipient_foreground_active": recipient_foreground_active if caller_view else False,
             "recipient_ring_audio_active": recipient_audio_active,
-            "recipient_alert_state": ("ringing" if recipient_audio_active else
-                                      "presented" if call["callee_alerted_at"] else "pending")
-                                      if wallet_id == call["caller_id"] else "private",
+            "recipient_alert_state": recipient_alert_state,
             "peer_public_jwk": json.loads(peer["public_jwk"]) if peer else None,
             "peer_fingerprint": peer["fingerprint"] if peer else None}})
 
@@ -3314,13 +4618,23 @@ def _mount_routes(app) -> None:
             return jsonify({"success": False, "error": "This call is controlled by another device for this identity."}), 409
         kind = str(data.get("signal_type") or "")
         payload = data.get("payload")
-        if kind not in ("offer", "answer", "ice", "ice-restart") or not isinstance(payload, dict):
+        if kind not in ("offer", "answer", "ice", "ice-restart", "relay-renewal-request") or not isinstance(payload, dict):
             db.rollback()
             return jsonify({"success": False, "error": "Invalid signaling payload"}), 400
+        if kind == "relay-renewal-request" and rate_ok and rate_key:
+            renewal_key = rate_key(f"voip_relay_renewal:{call_id}:{sender}")
+            if not rate_ok(renewal_key, limit=3, window=60):
+                db.rollback()
+                return jsonify({"success": False, "error": "Relay renewal request rate limit reached."}), 429
         raw = _json(payload)
         if len(raw.encode("utf-8")) > _MAX_SIGNAL_BYTES:
             db.rollback()
             return jsonify({"success": False, "error": "Signaling payload too large"}), 413
+        if str(call["privacy_mode"] or "direct") == "relay":
+            valid_relay_signal, relay_error = _validate_relay_signal(db, call, sender, kind, payload)
+            if not valid_relay_signal:
+                db.rollback()
+                return jsonify({"success": False, "error": relay_error or "Unsafe paid relay signaling payload."}), 422
         recipient = call["callee_id"] if sender == call["caller_id"] else call["caller_id"]
         now = time.time()
         db.execute("INSERT INTO voip_signals(call_id,sender_id,recipient_id,signal_type,payload_json,created_at,expires_at) VALUES (?,?,?,?,?,?,?)",
@@ -3425,7 +4739,7 @@ def _mount_routes(app) -> None:
                 _record_call_event(db, call_id, "media_interrupted", "connected", "recovering", wallet_id,
                                    {"participant": side})
             if fresh_both and call["state"] == "accepted":
-                if _voip_prepaid_required():
+                if _call_billing_enabled(call):
                     wallet = db.execute("SELECT balance_seconds FROM voip_wallets WHERE wallet_id=?", (call["caller_id"],)).fetchone()
                     if not wallet or int(wallet["balance_seconds"]) <= 0:
                         _end_call(db, call, "ended", "balance_exhausted", call["caller_id"])
@@ -3724,6 +5038,7 @@ def _cleanup_db(db) -> None:
     rows = db.execute("SELECT * FROM voip_calls WHERE state IN ('ringing','accepted','connected')").fetchall()
     for call in rows:
         _cleanup_one_call(db, call, now)
+    _cleanup_voip_conferences(db, now)
     db.execute("DELETE FROM voip_calls WHERE state NOT IN ('ringing','accepted','connected') AND ended_at < ?",
                ((_now() - timedelta(days=90)).isoformat(),))
     db.commit()

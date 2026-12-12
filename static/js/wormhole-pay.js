@@ -1,3 +1,5 @@
+function compactNch(value) { return window.NessPaymentCheckout ? NessPaymentCheckout.formatNchCompact(value) : String(value == null ? "—" : value).replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
+function exactNch(value) { return window.NessPaymentCheckout ? NessPaymentCheckout.formatNchExact(value) : String(value == null ? "—" : value).replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
 /* NESS Wormhole — access gate + NCH payment (intent → verify → license) */
 (function () {
   "use strict";
@@ -80,7 +82,7 @@
     } else if (data.allowed && data.expires_at) {
       text = "Licensed until " + fmtExpiry(data.expires_at);
     } else {
-      text = (data.price_nch || "?") + " NCH · access license";
+      text = "NCH payment · paid access license";
     }
     labels.forEach(function (label) {
       label.textContent = text;
@@ -88,13 +90,48 @@
   }
 
   var pendingIntent = null;
+  var pendingCheckout = null;
   var currentTool = toolFromPath();
+  var wormholeNchQuotes = null;
+
+  function loadWormholeNchQuotes() {
+    if (wormholeNchQuotes) return Promise.resolve(wormholeNchQuotes);
+    if (!window.NessPaymentCheckout) return Promise.reject(new Error("NCH pricing unavailable"));
+    return NessPaymentCheckout.loadCatalogPrices("wormhole").then(function (quotes) {
+      wormholeNchQuotes = quotes || {};
+      return wormholeNchQuotes;
+    });
+  }
+
+  function renderWormholeCardPrices(quotes) {
+    document.querySelectorAll(".suite-product-card[data-tool]").forEach(function (card) {
+      var tool = card.getAttribute("data-tool");
+      var node = card.querySelector(".spc-price");
+      var q = quotes && quotes[tool];
+      if (!node || node.textContent === "Free") return;
+      node.textContent = q && q.status === "quoted" ? compactNch(q.amount_nch) + " NCH" : "NCH price unavailable";
+    });
+  }
 
   function openPay(tool) {
     currentTool = tool || currentTool;
     if (!currentTool) return;
     var modal = qs("#wh-pay-modal");
+    var amountNode = qs("#wh-pay-amount");
+    if (amountNode) {
+      amountNode.removeAttribute("data-amount-nch");
+      amountNode.textContent = "Preparing exact NCH amount…";
+    }
     if (modal) modal.style.display = "flex";
+    try {
+      if (!window.NessPaymentCheckout) throw new Error("Payment recovery module unavailable");
+      pendingCheckout = NessPaymentCheckout.begin("wormhole", "tool_" + currentTool, currentTool);
+    } catch (e) { toast(e.message || "Payment recovery storage unavailable", "err"); if (modal) modal.style.display = "none"; return; }
+    var txNode = qs("#wh-tx-hash");
+    if (txNode) {
+      txNode.value = pendingCheckout.tx_hash || "";
+      txNode.oninput = function () { try { NessPaymentCheckout.saveTx(pendingCheckout, this.value); } catch (e) {} };
+    }
     var btn = qs("#wh-btn-verify");
     if (btn) {
       btn.disabled = true;
@@ -102,6 +139,7 @@
     }
     var fd = new FormData();
     fd.append("tool", currentTool);
+    fd.append("checkout_key", pendingCheckout.checkout_key);
     fetch("/api/wormhole/intent", { method: "POST", headers: headers(), body: fd, credentials: "same-origin" })
       .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
       .then(function (res) {
@@ -119,25 +157,30 @@
           if (modal) modal.style.display = "none";
           return;
         }
+        pendingCheckout = NessPaymentCheckout.saveIntent(pendingCheckout, res.j);
         pendingIntent = res.j;
-        try {
-          sessionStorage.setItem("ness_pay_intent_wormhole_" + currentTool, JSON.stringify({
-            intent_id: res.j.intent_id,
-            amount_nch: res.j.amount_nch,
-            expires_at: res.j.expires_at,
-            tool: currentTool,
-          }));
-        } catch (e) {}
+        if (txNode) txNode.value = pendingCheckout.tx_hash || "";
+        var checkoutState = NessPaymentCheckout.state(res.j);
+        if (btn) {
+          btn.disabled = checkoutState === "closed";
+          btn.textContent = checkoutState === "paid" ? "Recover access" : checkoutState === "recover" ? "Recover payment" : checkoutState === "closed" ? "Verification unavailable" : "Verify & unlock";
+        }
         var addr = qs("#wh-pay-address");
         var amt = qs("#wh-pay-amount");
         if (addr) addr.textContent = res.j.pay_address;
-        if (amt) amt.textContent = res.j.amount_nch + " NCH";
+        var rawAmount = String(res.j.amount_nch == null ? "" : res.j.amount_nch);
+        if (!/^\d+$/.test(rawAmount) || /^0+$/.test(rawAmount)) throw new Error("Invalid exact NCH amount returned by payment service.");
+        if (amt) { amt.setAttribute("data-amount-nch", rawAmount); amt.textContent = exactNch(rawAmount) + " NCH"; }
         var sub = qs("#wh-pay-sub");
         if (sub) {
-          sub.textContent = "Send exactly the amount (or more) in NCH, then paste the transaction hash. Access lasts " +
-            (res.j.ttl_minutes >= 1440
-              ? Math.round(res.j.ttl_minutes / 1440) + " day(s)"
-              : res.j.ttl_minutes + " min") + ".";
+          sub.textContent = checkoutState === "paid"
+            ? "Already settled. Paste the SAME original TXID and verify to recover the exact access result. Do not pay again."
+            : checkoutState === "recover"
+              ? "Expired for new transfers. The original xPub address remains bound to this intent. Submit the SAME TXID if you already paid. Do not send another payment."
+              : checkoutState === "closed"
+                ? "This address cannot be safely recovered. Do not pay again; contact support with the original transaction details."
+                : "Send exactly " + exactNch(res.j.amount_nch) + " NCH, then paste the transaction hash. Access lasts " +
+                  (res.j.ttl_minutes >= 1440 ? Math.round(res.j.ttl_minutes / 1440) + " day(s)" : res.j.ttl_minutes + " min") + ".";
         }
       })
       .catch(function () {
@@ -159,8 +202,8 @@
     }
     if (!pendingIntent || !pendingIntent.intent_id) {
       try {
-        var raw = sessionStorage.getItem("ness_pay_intent_wormhole_" + currentTool);
-        if (raw) pendingIntent = JSON.parse(raw);
+        pendingCheckout = NessPaymentCheckout.read("wormhole", "tool_" + currentTool, String(currentTool));
+        if (pendingCheckout) pendingIntent = { intent_id: pendingCheckout.intent_id, amount_nch: pendingCheckout.amount_nch, expires_at: pendingCheckout.expires_at, tool: currentTool };
       } catch (e) {}
     }
     if (!pendingIntent || !pendingIntent.intent_id) {
@@ -175,25 +218,27 @@
       btn.textContent = "Verifying…";
     }
     var fd = new FormData();
+    try { NessPaymentCheckout.saveTx(pendingCheckout, tx); } catch (e) {}
     fd.append("tool", currentTool);
     fd.append("tx_hash", tx);
     fd.append("intent_id", pendingIntent.intent_id);
-    fetch("/api/wormhole/verify", { method: "POST", headers: headers(), body: fd, credentials: "same-origin" })
-      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, status: r.status, j: j }; }); })
-      .then(function (res) {
+    NessPaymentCheckout.verifyFetch("/api/wormhole/verify", {
+      method: "POST", headers: headers(), body: fd, credentials: "same-origin"
+    }, {
+      maxAttempts: 3,
+      onAttempt: function (attempt, maxAttempts) {
+        if (btn) btn.textContent = "Checking transfer (" + attempt + "/" + maxAttempts + ")…";
+      }
+    })
+      .then(function (j) {
         if (btn) {
           btn.disabled = false;
           btn.classList.remove("busy");
           btn.textContent = "Verify & unlock";
         }
-        var j = res.j || {};
-        if (!j.success) {
-          var msg = j.error || "Verification failed";
-          if (j.connectivity === "offline") msg = "Check your network connection";
-          else if (j.explorer_ok === false) msg = "PrivateNess explorer is down — try again later";
-          toast(msg, "err");
-          return;
-        }
+        j = j || {};
+        try { NessPaymentCheckout.clear(pendingCheckout); } catch (e) {}
+        pendingCheckout = null;
         try { sessionStorage.removeItem("ness_pay_intent_wormhole_" + currentTool); } catch (e) {}
         pendingIntent = null;
         var modal = qs("#wh-pay-modal");
@@ -209,13 +254,13 @@
         });
         checkAccess(currentTool);
       })
-      .catch(function () {
+      .catch(function (error) {
         if (btn) {
           btn.disabled = false;
           btn.classList.remove("busy");
           btn.textContent = "Verify & unlock";
         }
-        toast("Network error during verification", "err");
+        toast((error && error.message) || "Payment verification could not be completed. Keep the same TXID.", "err");
       });
   }
 
@@ -223,22 +268,23 @@
     tool = tool || currentTool;
     if (!tool) {
       // Hub: check both
-      Promise.all(["dpo", "offline"].map(function (t) {
+      Promise.all([loadWormholeNchQuotes(), Promise.all(["dpo", "offline"].map(function (t) {
         return fetch("/api/wormhole/access?tool=" + encodeURIComponent(t), {
           headers: headers(),
           credentials: "same-origin",
         }).then(function (r) { return r.json(); }).then(function (j) {
           return { tool: t, j: j };
         });
-      })).then(function (rows) {
+      }))]).then(function (results) {
+        var quotes = results[0] || {};
+        var rows = results[1] || [];
+        renderWormholeCardPrices(quotes);
         rows.forEach(function (row) {
           var card = qs('.suite-product-card[data-tool="' + row.tool + '"]');
           if (!card) return;
           var j = row.j || {};
           var badge = card.querySelector(".spc-price");
-          if (badge) {
-            badge.textContent = j.free ? "Free" : ((j.price_nch || "?") + " NCH");
-          }
+          if (badge && j.free) badge.textContent = "Free";
           if (j.allowed) {
             card.classList.remove("is-locked");
             card.setAttribute("href", card.getAttribute("data-href") || card.href);
@@ -260,12 +306,18 @@
           return;
         }
         renderAccessMeta(j);
+        loadWormholeNchQuotes().then(renderWormholeCardPrices).catch(function () {});
         if (j.allowed) {
           setToolsVisible(true);
         } else {
           setToolsVisible(false);
           var priceEl = qs("#wh-gate-price");
-          if (priceEl) priceEl.textContent = (j.price_nch || "?") + " NCH";
+          if (priceEl) {
+            loadWormholeNchQuotes().then(function (quotes) {
+              var quote = quotes[tool] || {};
+              priceEl.textContent = quote.status === "quoted" ? compactNch(quote.amount_nch) + " NCH" : "NCH price unavailable";
+            }).catch(function () { priceEl.textContent = "NCH price unavailable"; });
+          }
           var ttlEl = qs("#wh-gate-ttl");
           if (ttlEl && j.ttl_minutes) {
             ttlEl.textContent = j.ttl_minutes >= 1440

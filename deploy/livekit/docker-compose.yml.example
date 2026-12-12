@@ -1,0 +1,13 @@
+services:
+  livekit:
+    image: ${LIVEKIT_SERVER_IMAGE:?Set a security-reviewed, patched and digest-pinned LiveKit image before deployment}
+    command: ["--config", "/etc/livekit/livekit.yaml"]
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./livekit.yaml:/etc/livekit/livekit.yaml:ro
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    # Firewall TCP 7881 and UDP 50000-50100. Terminate WSS on the reverse proxy.

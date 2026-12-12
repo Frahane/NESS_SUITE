@@ -117,12 +117,12 @@ Implemented in `verify_fiber_asset_payment_on_chain()`; `verify_nch_payment_on_c
 1. **Txid format** — normalized lowercase hex; reject implausible lengths early.
 2. **Fetch** — `fetch_transaction(txid)` via `_explorer_get`.
 3. **Confirmed** — `confirmed=true`, `unconfirmed=false`, `unknown=false`; all three flags must be explicit.
-4. **Canonical inclusion and confirmations (mandatory)** — TXID must appear in the canonical verbose block at `status.block_seq`. The same explorer is queried for chain head and the block is fetched a second time to detect a block replacement during verification. The calculated depth is `head.seq - block_seq + 1`. Default minimum is 6; zero-confirmation settlement is forbidden.
+4. **Canonical inclusion and confirmations (mandatory)** — TXID must be explicitly marked confirmed (`confirmed=true`, `unconfirmed=false`) and appear in the canonical verbose block at `status.block_seq`. The same source is queried for chain head before/mid/after verification and the inclusion block is fetched twice; any changing block identity, chain-head rollback or contradictory metadata fails closed. The calculated depth is `head.seq - block_seq + 1`. Default minimum is 1 canonical confirmation for the PrivateNess Skycoin/Fiber Obelisk rail; zero-confirmation/mempool settlement is forbidden. Operators may raise `PAYMENT_MIN_CONFIRMATIONS` to 2 or more for a stricter risk policy.
 5. **Intent binding and freshness (mandatory)** — the inclusion block must expose a valid timestamp. That timestamp must be within `PAYMENT_TX_MAX_AGE_SEC` (30 minutes in the supplied example/deployment configuration) and must not precede the server-created payment intent; invoices use their own server-created invoice timestamp. A previously mined transaction cannot be attached to a newly created intent.
 6. **Outputs** — parse the intent's explicitly selected Fiber asset field: `hours` for coin-hours or `coins` for base coin, where `dst` equals the server-selected payment address.
 7. **Amount** — compare integer atomic units only. Coin-hours are whole integer hours; base coins use six decimal places. The current product catalogue and intents remain NCH/coin-hours-only until an asset code and fixed-point price are persisted on each intent.
 8. **Anti-replay and atomic entitlement** — bind each TXID permanently in `used_transactions` to one allowed product and a mandatory payment-intent ID. Claims require a valid block hash, positive inclusion sequence, positive confirmation depth and positive NCH amount. The TXID claim and the entitlement write are committed together in SQLite. A narrow `provisioning_failed` → `provisioning` compare-and-set exists for Storage recovery; a second concurrent retry cannot claim it.
-9. **Intent lifetime** — every paid product's server-side intent must have valid creation/expiry timestamps and must still be unexpired at verification time. Missing, malformed, inverted or expired timestamps are rejected; parsing errors no longer silently bypass expiry checks.
+9. **Intent lifetime and immutable late-payment recovery** — every intent must have valid creation/expiry timestamps and a consistent address source. A live `pending` intent can be verified normally. An expired intent may be verified only when the permanent record proves the same intent's complete, unique xPub allocation (wallet, receiving branch, derivation index, address and original product/plan/amount). Under the enforced `source-bound` Fiber policy, an empty `chain_genesis_hash` is intentional and valid only when both the operational intent and permanent ledger are empty; the verifier then pins the TX, canonical block, repeated block reads and chain-head checks to the same configured/allow-listed source. If a genesis hash is present in either record, both records must contain the same valid 64-hex value. One-sided, malformed or conflicting values fail closed. Static/shared, legacy, incomplete or conflicting allocation records remain closed. Expiration never changes the destination, amount, product or plan and never permits a new transfer to an old address. Missing, malformed or inverted timestamps fail closed.
 10. **Durability** — SQLite connections use WAL with `synchronous=FULL` so a committed payment claim and entitlement are not traded for the lower write latency of `NORMAL` durability.
 
 Failure modes returned to the client:
@@ -167,7 +167,8 @@ If the client sends an existing mailbox `token`:
 |-------|------|
 | `mailboxes` | Address, plan, expiry, `public_token`, capacity |
 | `subscriptions` | One row per successful payment; **UNIQUE** `transaction_hash` |
-| `payment_intents` | Short-lived server-side intent (15-minute expiry); old audit rows are purged after 90 days |
+| `payment_intents` | Operational server-side intent (15-minute payment window); expired rows are retained for 90 days |
+| `payment_intent_ledger` | Permanent financial-intent history: receiving address, product/plan/amount binding, lifecycle state and xPub derivation; survives operational pruning |
 | `used_transactions` | Permanent TXID replay ledger, with product/intent binding and chain inclusion metadata |
 
 Mailbox public API uses `public_token` only — never sequential integer IDs.
@@ -225,7 +226,17 @@ The Account xPub string re-pasted in the 2026-11-24 conversation failed Base58Ch
 
 The actual `/0/0`, `/0/1`, `/0/2` derivation against the three wallet-address vectors is also pending because `bip_utils==2.9.3` could not be installed in the offline build environment. The pinned library remains the production derivation dependency; no curve arithmetic has been added to the application.
 
-### 7.4 Remaining production gates
+### 7.4 Expiration and late-payment evidence
+
+- A 15-minute payment window controls whether an intent can be settled automatically. It does not authorize deletion of the address/price/product evidence.
+- Cleanup now changes expired `pending` intents to `expired` and retains the operational row for 90 days. The permanent `payment_intent_ledger` mirrors inserts and updates via SQLite triggers and retains the complete snapshot after the operational row is pruned.
+- The ledger is backfilled from existing `payment_intents` rows. For legacy xPub allocator entries whose operational intent was already deleted by earlier cleanup, it creates a `legacy_incomplete` record containing only the allocator facts (wallet, branch, index, address, intent ID and allocation time). Product, plan and price are deliberately left unknown; they must not be inferred from the received amount.
+- A complete expired xPub intent can be reloaded by its original intent ID and verified against its original immutable address and price. This is a verification retry, not automatic crediting: all normal canonical-chain, destination, amount, six-confirmation, intent-age and TXID anti-replay controls still apply. Static/shared, legacy, `legacy_incomplete`, malformed or conflicting historical records remain ineligible and require explicit operator reconciliation.
+- The xPub allocator remains permanent and never recycles an index. A chain output to a previously allocated address is not, by itself, sufficient to select a product or activate a service.
+- `scripts/inspect_payment_intent_snapshot.py` can inspect a verified, restored SQLite backup read-only by intent ID or receiving address. Restore encrypted backups to a new isolated path; never overwrite the live DB. Recovered metadata is evidence for manual reconciliation only and is not automatically imported or credited.
+- Startup reconciliation repairs missing ledger mirrors from existing operational/allocator rows. If an existing ledger binding conflicts with the immutable xPub allocator address/path, startup fails closed rather than silently changing financial evidence.
+
+### 7.5 Remaining production gates
 
 - Corrected Account xPub; `/0/0`, `/0/1` and `/0/2` must match all three wallet vectors exactly. Optional branch hierarchy checks may be run separately.
 - Install and run the pinned BIP32 dependency in a controlled environment.
@@ -236,6 +247,34 @@ The actual `/0/0`, `/0/1`, `/0/2` derivation against the three wallet-address ve
 - Keep NESS Voice package sales hard-locked until its specific end-to-end acceptance review.
 
 The application and `.env.example` default is `NCH_XPUB_ENABLED=1`; an empty/invalid key blocks paid-intent creation. Deployment scripts validate the Account xPub against all three wallet reference addresses before writing the protected configuration. This code integration is not yet production-activated. See `docs/NCH_XPUB_PAYMENT_INTENT_INTEGRATION_2026-11-24.md` for implementation and test details.
+
+
+### 7.5 Canonical confirmation policy for PrivateNess Fiber
+
+The default `PAYMENT_MIN_CONFIRMATIONS=1` requires a confirmed transaction in a canonical block; it does not accept a mempool-only transaction. Before settlement the verifier binds the transaction to one chain source, checks the exact TXID in the inclusion block, fetches that block twice, checks the chain head before/mid/after, rejects inconsistent metadata or a changing block, and verifies the exact intent destination and amount. Operators can raise the depth to `2` or more. `0` is never accepted. This setting is specific to the PrivateNess Skycoin/Fiber rail and must not be copied to unrelated chains without a chain-specific finality review.
+
+### 7.6 Checkout continuity across reloads and application restarts
+
+M5.3.1.38 adds an explicit checkout identity that is created and persisted by the browser **before** the first intent request. The identity is 256-bit random material generated by Web Crypto. It is stored with its product, operation scope and resource context in `localStorage`; the resource context is part of the storage key, so separate mailboxes, storage objects, BURN drops and Wormhole tools cannot overwrite one another’s recovery pointers even when they use the same plan. The TXID is saved as the user enters it. A storage failure or corrupted record blocks checkout instead of silently generating a replacement key.
+
+The server binds `product + checkout owner + SHA-256(checkout key)` to exactly one intent, plan and server-priced amount in `payment_checkout_keys`. The raw browser key is not stored in that table. The mapping is permanent and transactional with the original intent/address allocation. Repeating the request with the same key returns the same intent/address/status; a changed plan or amount is a 409 binding conflict. A new intent requires a genuinely new commercial operation and a new checkout key. Replaying an existing checkout bypasses current treasury/explorer discovery because it must retrieve the original decision, not allocate a new address.
+
+The browser uses the shared `NessPaymentCheckout` runtime across TempMail, NESS Storage, NESS BURN, NESS SSH, Wormhole and the NESS BURN Developer API. Fulfillment receipts bind the exact intent, product, owner, resource and TXID so a lost verification response can be retried without a second entitlement or an alternate TXID. NESS Voice has the continuity client/runtime wired, but package sales remain hard-locked and are not an enabled production checkout.
+
+| Surface | Continuity / address policy |
+|---|---|
+| TempMail | Stable intent and unique xPub address per checkout; same TXID can be retried after reload |
+| NESS Storage | Stable purchase/renewal intent; replayed successful fulfillment returns the same resource receipt without uploading again |
+| NESS BURN | Stable publish/renewal intent; paid replay returns the exact drop; E2E link key stays client-side and is stored only encrypted in NESS Vault |
+| NESS SSH | Stable per-device plan intent; same TXID/receipt replay, no replacement address on reload |
+| Wormhole | Stable per-tool intent; exact license result replay |
+| BURN Developer API | Stable per-device/license subscription intent; pending license recovery secret is encrypted at rest and destroyed on activation |
+| NESS Voice | Shared checkout continuity code is prepared, but sales are disabled; no production purchase claim |
+| NESS Pay / Invoice | Separate merchant-created invoice flow. The merchant's configured pay-to address remains authoritative; this flow does not use the suite treasury xPub allocator |
+
+The browser key is a recovery handle, not proof of payment or authorization to change ownership. The server still validates the device/owner binding, intent, original plan/amount/address, TXID, chain proof and configured non-zero canonical confirmation threshold (one by default for the PrivateNess Fiber rail). Clearing browser data, changing browser profile/device identity, or losing the encrypted NESS Vault can remove client-side recovery material; support must not guess an intent from a similar amount or another service's address.
+
+For BURN in link-encryption mode, the share key is generated and saved encrypted in NESS Vault before the paid upload. It is never sent to the server. A pre-existing paid link-mode drop created before this safeguard may not have a recoverable client share key; the UI now disables sharing and states the limitation rather than producing a dead link.
 
 ## 8. Local development notes
 
@@ -250,7 +289,7 @@ Environment variables (payment-related):
 NCH_PAYMENT_ADDRESS=...
 NESS_EXPLORER_URLS=https://ness-explorer.magnetosphere.net
 PAYMENT_TX_MAX_AGE_SEC=1800
-PAYMENT_MIN_CONFIRMATIONS=6
+PAYMENT_MIN_CONFIRMATIONS=1
 EXPLORER_TIMEOUT_SEC=12
 PRICE_FLASH_NCH=80
 PRICE_SESSION_NCH=350
@@ -312,3 +351,10 @@ Remaining product/ops risks:
 ---
 
 *Document aligned with the NESS Suite multi-file tree. If code and this guide diverge, trust the code paths named above and update this file in the same change set.*
+
+
+### Customer-facing verification outcomes
+
+The checkout treats an HTTP response as an application result, never as a network outage. Only a request that receives no HTTP response (`status 0`) is presented as a connectivity failure. Business rejections use stable response codes so the UI can distinguish a transaction that is not yet confirmed, a confirmation-depth delay, an address mismatch and an insufficient amount. These outcomes never activate the service or consume the payment intent. A retryable confirmation delay must reuse the same transaction hash; the customer must not submit another transfer.
+
+The primary checkout accepts exactly 64 hexadecimal characters from the wallet. It does not ask customers to add or interpret serialization prefixes. The server retains normalization compatibility for existing integrations, but that detail is not part of the customer workflow.

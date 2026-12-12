@@ -47,5 +47,5 @@ def test_recovery_registration_precedes_finalize_and_secondary_refreshes_do_not_
 def test_storage_module_is_loaded_before_voice_runtime():
     html = (ROOT / "templates/voip.html").read_text(encoding="utf-8")
     storage = html.index("voice-identity-storage.js?v=1")
-    runtime = html.index("voip.js?v=61")
+    runtime = html.index("voip.js?v=72")
     assert storage < runtime

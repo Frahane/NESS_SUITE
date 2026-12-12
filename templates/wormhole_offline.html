@@ -26,10 +26,11 @@
 <script src="/static/js/theme.js?v=3"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/css/app.css?v=3">
+<link rel="stylesheet" href="/static/css/app.css?v=4">
 <link rel="stylesheet" href="/static/css/wormhole.css">
  <link rel="stylesheet" href="/static/css/suite-nav.css?v=8">
   <link rel="stylesheet" href="/static/css/ness-suite-runtime.css?v=3">
+<link rel="stylesheet" href="/static/css/xbts-market-link.css?v=2">
 </head>
 <body>
 <div id="toasts"></div>
@@ -37,7 +38,7 @@
 <div class="overlay" id="wh-pay-modal" style="display:none;">
   <div class="modal">
     <h3 id="wh-pay-title">Unlock with NESS Coin-hours</h3>
-    <p class="sub" id="wh-pay-sub">Send the amount in NCH, then paste the transaction hash.</p>
+    <p class="sub" id="wh-pay-sub">The exact NCH amount is shown below. Send that amount and paste the transaction hash.</p>
     <div class="pay-box">
       <div class="pay-label">Payment address</div>
       <div class="pay-addr-row">
@@ -47,7 +48,7 @@
         </button>
       </div>
       <div class="pay-label">Amount</div>
-      <div class="pay-amount" id="wh-pay-amount">—</div>
+      <div class="pay-amount-row"><div class="pay-amount" id="wh-pay-amount">—</div><button type="button" class="btn btn-ghost btn-sm pay-copy-amount" data-copy-nch-from="wh-pay-amount" aria-label="Copy exact NCH amount">Copy amount</button></div>
     </div>
     <label class="field" for="wh-tx-hash">Transaction hash</label>
     <input type="text" id="wh-tx-hash" class="field" placeholder="Paste transaction hash" autocomplete="off" spellcheck="false">
@@ -87,12 +88,12 @@
   <div class="card" id="wh-pay-gate" style="display:none;">
     <div class="section-label">Access license</div>
     <p style="margin:0 0 0.5rem;color:var(--text);line-height:1.45;">
-      This Wormhole tool is unlocked with NESS Coin-hours (NCH). Payment is verified on-chain; access is bound to this device for the license window.
+      Pay in NCH. The exact amount is calculated from the live market when you unlock this tool; access is bound to this device for the license window.
     </p>
     <div class="gate-price" id="wh-gate-price">—</div>
     <div class="gate-ttl" id="wh-gate-ttl">—</div>
     <div class="actions">
-      <button type="button" class="btn" id="wh-btn-unlock" data-tool="offline">Pay with NCH</button>
+      <button type="button" class="btn" id="wh-btn-unlock" data-tool="offline">Unlock with NCH</button>
     </div>
     <p class="fineprint" id="wh-access-label" style="margin-top:0.75rem;"></p>
   </div>
@@ -227,6 +228,8 @@
 <script src="/static/js/wormhole-core.js"></script>
 <script src="/static/js/wormhole-offline.js"></script>
 <script src="/static/js/wormhole-suite.js?v=2"></script>
-<script src="/static/js/wormhole-pay.js?v=2"></script>
+<script src="/static/js/payment-checkout.js?v=4"></script>
+<script src="/static/js/wormhole-pay.js?v=6"></script>
+{% include 'partials/_xbts-market-link.html' %}
 </body>
 </html>

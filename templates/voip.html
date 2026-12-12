@@ -28,9 +28,11 @@
   <meta name="twitter:title" content="NESS Voice — PrivateNess Network">
   <meta name="twitter:description" content="Private voice communication by cryptographic identity. No phone number or conventional account required.">
   <meta name="twitter:image" content="{{ og_image | default('/static/og/og-suite.png') }}">
-  <link rel="stylesheet" href="/static/css/voip.css?v=32">
+  <link rel="stylesheet" href="/static/css/voip.css?v=34">
+  <link rel="stylesheet" href="/static/css/voip-conferences.css?v=6">
   <link rel="stylesheet" href="/static/css/suite-nav.css?v=8">
   <link rel="stylesheet" href="/static/css/ness-suite-runtime.css?v=3">
+<link rel="stylesheet" href="/static/css/xbts-market-link.css?v=2">
 </head>
 <body>
   <svg class="voice-icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
@@ -130,8 +132,11 @@
         <button class="voice-view-tab" id="voice-tab-history" type="button" role="tab" data-voice-tab="history" aria-controls="voice-view-history" aria-selected="false" tabindex="-1">
           <span class="voice-view-tab-index">03</span><span class="voice-view-tab-copy"><strong>Activity</strong><small>Call history</small></span>
         </button>
+        <button class="voice-view-tab" id="voice-tab-groups" type="button" role="tab" data-voice-tab="groups" aria-controls="voice-view-groups" aria-selected="false" tabindex="-1">
+          <span class="voice-view-tab-index">04</span><span class="voice-view-tab-copy"><strong>Groups</strong><small>Group calls &amp; monthly plan</small></span>
+        </button>
         <button class="voice-view-tab" id="voice-tab-settings" type="button" role="tab" data-voice-tab="settings" aria-controls="voice-view-settings" aria-selected="false" tabindex="-1">
-          <span class="voice-view-tab-index">04</span><span class="voice-view-tab-copy"><strong>Settings</strong><small>Wallet &amp; audio</small></span>
+          <span class="voice-view-tab-index">05</span><span class="voice-view-tab-copy"><strong>Settings</strong><small>Wallet &amp; audio</small></span>
         </button>
       </nav>
 
@@ -186,6 +191,21 @@
             <div class="panel-heading"><div><div class="eyebrow">START A PRIVATE CALL</div><h3>Call a contact</h3></div><span class="call-cost-label" id="call-access-label">Private calling</span></div>
             <label for="call-contact">Recipient identity</label>
             <select id="call-contact"><option value="">Choose a trusted contact…</option></select>
+            <section class="ip-masking-option" id="ip-masking-option" aria-label="IP privacy protection" hidden>
+              <div class="ip-masking-heading">
+                <label class="ip-masking-toggle" for="call-ip-masking">
+                  <input id="call-ip-masking" type="checkbox" aria-describedby="ip-masking-price-note ip-masking-subscription-status">
+                  <span><b>Hide my IP address</b><small>Keep your public IP hidden from the other caller.</small></span>
+                </label>
+                <span class="ip-masking-shield" aria-hidden="true"><svg class="voice-icon"><use href="#voice-icon-shield-check"></use></svg></span>
+              </div>
+              <div class="ip-masking-subscription-row">
+                <span id="ip-masking-price-note" class="ip-masking-price">Checking NCH price…</span>
+                <button class="button button-primary button-sm" id="ip-masking-subscribe" type="button" disabled>Activate protection</button>
+              </div>
+              <p id="ip-masking-subscription-status" class="ip-masking-state" role="status" aria-live="polite">Checking protection status…</p>
+              <p class="microcopy ip-masking-privacy-note" id="ip-masking-privacy-note" hidden>The other caller cannot see your public IP. The relay provider still processes connection metadata.</p>
+            </section>
             <div class="dial-actions"><button class="button button-primary button-call" id="start-call" type="button" disabled><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-call-outgoing"></use></svg><span>Start voice call</span></button><span class="hint-text">No charge for ringing, unanswered or failed connections.</span></div>
           </section>
 <section class="panel incoming-panel" id="incoming-panel">
@@ -359,7 +379,159 @@
             </details>
           </section>
         </section>
-        <section class="voice-view" id="voice-view-settings" data-voice-view="settings" role="tabpanel" aria-labelledby="voice-tab-settings" tabindex="0" hidden>
+        <section class="voice-view" id="voice-view-groups" data-voice-view="groups" role="tabpanel" aria-labelledby="voice-tab-groups" tabindex="0" hidden>
+<section class="panel conference-governance-panel" id="conference-governance-panel" aria-labelledby="conference-governance-title">
+  <div class="panel-heading">
+    <div><div class="eyebrow">ROOMS · ADMISSION · MODERATION</div><h3 id="conference-governance-title">Group calls &amp; conferences</h3></div>
+    <span class="tiny-status" id="conference-service-state" role="status" aria-live="polite">Connecting…</span>
+  </div>
+  <p class="panel-intro">Create a room and share one private link. Guests join with one tap; invited guests and moderators join free.</p>
+  <p class="conference-status" id="conference-status" data-state="info" role="status" aria-live="polite">Preparing your NESS Voice profile…</p>
+  <button class="button button-quiet button-sm" id="conference-identity-retry" type="button" hidden>Try again</button>
+  <div class="conference-availability-note" id="conference-availability-note" role="status" aria-live="polite">Getting your group call space ready…</div>
+
+  <div class="conference-create-grid" id="conference-create-grid" hidden>
+    <div class="conference-room-setup">
+      <div class="conference-room-setup-heading">
+        <span class="eyebrow">START A PRIVATE GROUP CALL</span>
+        <h4>Create your room</h4>
+        <p>Choose how many people can join. NESS creates a private invitation link automatically.</p>
+      </div>
+      <fieldset class="conference-capacity-fieldset">
+        <legend><span>Room size</span><small>Including you</small></legend>
+        <div class="conference-capacity-options" role="radiogroup" aria-required="true" aria-label="Maximum people in the room, including the host">
+          <label class="conference-capacity-option"><input type="radio" name="conference-capacity" value="3"><span class="conference-capacity-number">3</span><span class="conference-capacity-unit">people</span></label>
+          <label class="conference-capacity-option"><input type="radio" name="conference-capacity" value="4" checked><span class="conference-capacity-number">4</span><span class="conference-capacity-unit">people</span></label>
+          <label class="conference-capacity-option"><input type="radio" name="conference-capacity" value="5"><span class="conference-capacity-number">5</span><span class="conference-capacity-unit">people</span></label>
+          <label class="conference-capacity-option"><input type="radio" name="conference-capacity" value="6"><span class="conference-capacity-number">6</span><span class="conference-capacity-unit">people</span></label>
+          <label class="conference-capacity-option"><input type="radio" name="conference-capacity" value="7"><span class="conference-capacity-number">7</span><span class="conference-capacity-unit">people</span></label>
+          <label class="conference-capacity-option"><input type="radio" name="conference-capacity" value="8"><span class="conference-capacity-number">8</span><span class="conference-capacity-unit">people</span></label>
+        </div>
+      </fieldset>
+      <div class="conference-create-actions">
+        <button class="button button-primary" id="conference-create-button" type="button" disabled>Create room &amp; invitation link <span aria-hidden="true">→</span></button>
+        <details class="conference-optional-settings">
+          <summary>Room name <span>(optional)</span></summary>
+          <div class="conference-field"><label for="conference-title-input">Name shown to participants</label><input id="conference-title-input" type="text" maxlength="80" value="NESS Voice conference" autocomplete="off"></div>
+        </details>
+      </div>
+    </div>
+  </div>
+
+  <div class="conference-join-grid" id="conference-join-grid" hidden>
+    <p id="conference-invite-ready-note">You have a group invitation. Join the room with one tap.</p>
+    <input id="conference-join-id" type="hidden"><input id="conference-join-token" type="hidden">
+    <input id="conference-display-name" type="hidden" value="Guest">
+    <button class="button button-secondary" id="conference-join-button" type="button" disabled>Join group</button>
+  </div>
+  <div class="conference-reconnect-row">
+    <button class="button button-quiet" id="conference-resume-button" type="button" disabled>Resume my previous room session</button>
+    <button class="button button-quiet" id="conference-refresh-list" type="button" disabled>Refresh rooms</button>
+  </div>
+
+  <section class="conference-subpanel" id="conference-subscription-panel" aria-labelledby="conference-subscription-title" hidden>
+    <div class="conference-subheading"><strong id="conference-subscription-title">Group plan · 30 days</strong><button class="button button-quiet button-sm" id="conference-subscription-refresh" type="button">Refresh plan</button></div>
+    <p id="conference-subscription-status" role="status">Checking the initiator subscription…</p>
+    <p class="conference-help">The room owner pays for the 30-day plan. Everyone invited to the room joins free.</p>
+    <div class="conference-toolbar">
+      <button class="button button-secondary" id="conference-subscription-buy" type="button" disabled>Buy / renew monthly access</button>
+    </div>
+    <div id="conference-subscription-checkout" hidden>
+      <label for="conference-subscription-address">NCH receiving address</label>
+      <textarea id="conference-subscription-address" rows="2" readonly spellcheck="false"></textarea>
+      <div class="conference-toolbar">
+        <button class="button button-quiet button-sm" id="conference-subscription-copy-address" type="button">Copy address</button>
+      </div>
+      <div class="pay-amount-row conference-subscription-amount-row"><p id="conference-subscription-amount"></p><button class="button button-quiet button-sm pay-copy-amount" id="conference-subscription-copy-amount" data-copy-nch-from="conference-subscription-amount" type="button" aria-label="Copy exact NCH amount" disabled>Copy amount</button></div>
+      <label for="conference-subscription-txid">Payment transaction ID</label>
+      <input id="conference-subscription-txid" type="text" maxlength="128" autocomplete="off" spellcheck="false" placeholder="Paste NCH transaction ID">
+      <button class="button button-primary" id="conference-subscription-verify" type="button">Verify payment and activate</button>
+    </div>
+  </section>
+
+  <div class="conference-room-list-block">
+    <div class="conference-subheading"><strong>My rooms</strong><span id="conference-room-count">0</span></div>
+    <div id="conference-room-list" class="conference-room-list"><div class="empty-state">Your rooms will appear here.</div></div>
+  </div>
+
+  <section id="conference-active-room" class="conference-active-room" hidden aria-labelledby="conference-active-title">
+    <div class="conference-active-heading">
+      <div><div class="eyebrow">SELECTED ROOM</div><h4 id="conference-active-title">Conference</h4><code id="conference-active-id"></code></div>
+      <span class="conference-state-pill" id="conference-active-state">LOBBY</span>
+    </div>
+    <div class="conference-meta-row">
+      <span id="conference-active-role">Role: —</span><span id="conference-active-member-state">Member: —</span><span id="conference-active-capacity">Capacity: —</span>
+    </div>
+    <div class="conference-toolbar" id="conference-owner-toolbar" hidden>
+      <button class="button button-secondary" id="conference-lock-button" type="button">Lock room</button>
+      <button class="button button-danger" id="conference-end-button" type="button">End room</button>
+      <button class="button button-quiet" id="conference-cancel-button" type="button" hidden>Cancel lobby</button>
+      <button class="button button-secondary" id="conference-mute-all-button" type="button">Mute all</button>
+      <button class="button button-primary" id="conference-start-button" type="button" hidden disabled>Start audio conference</button>
+    </div>
+    <div class="conference-toolbar">
+      <button class="button button-quiet" id="conference-hand-button" type="button" disabled>Raise hand</button>
+      <button class="button button-quiet" id="conference-leave-button" type="button">Leave room</button>
+      <button class="button button-quiet" id="conference-refresh-state" type="button">Refresh state</button>
+    </div>
+    <section class="conference-subpanel conference-media-panel" id="conference-media-panel" aria-labelledby="conference-media-heading">
+      <div class="conference-subheading"><strong id="conference-media-heading">Live audio</strong><span class="conference-media-provider">NESS Voice</span></div>
+      <p id="conference-media-status" class="conference-media-status" data-state="warning" role="status" aria-live="polite">Connect to hear the room. Your microphone stays off until you turn it on.</p>
+      <div class="conference-toolbar conference-media-toolbar">
+        <button class="button button-primary" id="conference-media-connect" type="button" disabled>Connect audio</button>
+        <button class="button button-secondary" id="conference-media-microphone" type="button" hidden disabled>Turn microphone on</button>
+        <button class="button button-secondary" id="conference-media-speaker" type="button" hidden>Enable speaker audio</button>
+        <button class="button button-quiet" id="conference-media-disconnect" type="button" hidden>Disconnect audio</button>
+      </div>
+      <div id="conference-remote-audio" class="conference-remote-audio" aria-live="off"></div>
+      <p class="conference-media-security-note">Your microphone is off when you join. Turn it on only when you are ready to speak.</p>
+    </section>
+    <div id="conference-waiting-note" class="conference-waiting-note" hidden role="status">Your request is waiting for a moderator. Keep this page open or return to the room later.</div>
+
+    <div class="conference-subpanel" id="conference-invitation-panel" hidden>
+      <div class="conference-subheading"><strong>Invitations</strong><button class="button button-quiet button-sm" id="conference-create-invite" type="button">Create invitation</button></div>
+      <div class="conference-invite-options">
+        <label>Uses <select id="conference-invite-uses"><option value="1">One use</option><option value="2">2 uses</option><option value="5">5 uses</option><option value="10">10 uses</option><option value="24">24 uses</option></select></label>
+        <label>Lifetime <select id="conference-invite-ttl"><option value="3600">1 hour</option><option value="21600">6 hours</option><option value="86400">24 hours</option></select></label>
+      </div>
+      <div id="conference-new-invite" class="conference-new-invite" hidden>
+        <p>Share this private link. Guests can join directly without entering a room ID or invitation code.</p>
+        <textarea id="conference-new-invite-token" rows="2" readonly spellcheck="false"></textarea>
+        <button class="button button-secondary button-sm" id="conference-copy-invite" type="button">Copy invitation link</button>
+      </div>
+      <div id="conference-invite-list" class="conference-compact-list"><div class="empty-state">No invitations loaded.</div></div>
+    </div>
+
+    <div class="conference-subpanel">
+      <div class="conference-subheading"><strong>Participants &amp; admission queue</strong><span id="conference-participant-count">0</span></div>
+      <div class="conference-ban-duration-row">
+        <label for="conference-ban-duration">Ban duration for moderation actions</label>
+        <select id="conference-ban-duration">
+          <option value="0">Permanent</option>
+          <option value="3600">1 hour</option>
+          <option value="86400">24 hours</option>
+          <option value="604800">7 days</option>
+          <option value="2592000">30 days</option>
+          <option value="7776000">90 days</option>
+        </select>
+      </div>
+      <div id="conference-participant-list" class="conference-participant-list"><div class="empty-state">No participants loaded.</div></div>
+    </div>
+
+    <div class="conference-subpanel" id="conference-ban-panel" hidden>
+      <div class="conference-subheading"><strong>Active ban registry</strong><button class="button button-quiet button-sm" id="conference-refresh-bans" type="button">Refresh bans</button></div>
+      <div id="conference-ban-list" class="conference-compact-list"><div class="empty-state">No active bans.</div></div>
+    </div>
+
+    <div class="conference-subpanel" id="conference-audit-panel" hidden>
+      <div class="conference-subheading"><strong>Append-only room audit</strong><button class="button button-quiet button-sm" id="conference-refresh-audit" type="button">Refresh audit</button></div>
+      <div id="conference-audit-list" class="conference-audit-list"><div class="empty-state">No audit events.</div></div>
+      <button class="button button-secondary full-width" id="conference-audit-load-more" type="button" hidden>Load older audit events</button>
+    </div>
+  </section>
+</section>
+</section>
+<section class="voice-view" id="voice-view-settings" data-voice-view="settings" role="tabpanel" aria-labelledby="voice-tab-settings" tabindex="0" hidden>
 <section class="panel wallet-panel">
             <details class="panel-disclosure wallet-disclosure" id="wallet-disclosure" data-disclosure-key="wallet">
               <summary class="disclosure-summary wallet-summary">
@@ -402,7 +574,7 @@
                 <span class="disclosure-chevron" aria-hidden="true"><svg class="voice-icon"><use href="#voice-icon-chevron"></use></svg></span>
               </summary>
               <div class="disclosure-content packages-disclosure-content">
-                <p class="panel-intro">Pay once with NCH. Your purchased seconds remain available until used.</p>
+                <p class="panel-intro">Optional prepaid plans show their current NCH price. Each payment request displays the exact amount to send. Your purchased seconds remain available until used.</p>
                 <div id="packages-list" class="packages-list"><div class="empty-state">Loading packages…</div></div>
                 <p class="microcopy">The service will never deduct credits for ringing, missed calls or failed media setup.</p>
               </div>
@@ -480,10 +652,10 @@
   <div class="modal-backdrop" id="payment-modal" hidden>
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="payment-title">
       <button class="modal-close" data-close-modal="payment-modal" aria-label="Close">×</button>
-      <div class="eyebrow">NCH PURCHASE</div><h3 id="payment-title">Add voice time</h3>
-      <p id="payment-description">Send the exact NCH amount to the payment address.</p>
+      <div class="eyebrow">PAYMENT DETAILS</div><h3 id="payment-title">Add voice time</h3>
+      <p id="payment-description">Send the exact NCH amount shown below to the PrivateNess payment address.</p>
       <div class="payment-address"><span>PAYMENT ADDRESS</span><code id="payment-address-value">—</code><button class="button button-quiet" id="copy-payment-address" type="button">Copy</button></div>
-      <div class="payment-amount" id="payment-amount">— <small>NCH</small></div>
+      <div class="pay-amount-row voice-payment-amount-row"><div class="payment-amount" id="payment-amount">— <small>NCH</small></div><button class="button button-quiet button-sm pay-copy-amount" data-copy-nch-from="payment-amount" type="button" aria-label="Copy exact NCH amount">Copy amount</button></div>
       <label for="payment-tx">Transaction hash</label>
       <input id="payment-tx" type="text" autocomplete="off" spellcheck="false" placeholder="Paste confirmed transaction hash">
       <div class="modal-actions"><button class="button button-secondary" data-close-modal="payment-modal" type="button">Cancel</button><button class="button button-primary" id="verify-payment" type="button">Verify and credit wallet</button></div>
@@ -619,7 +791,7 @@
 
   <div class="toast-region" id="toast-region" role="status" aria-live="polite" aria-atomic="false"></div>
   <script src="/static/js/suite-nav.js?v=9"></script>
-  <script src="/static/js/ness-crypto.js?v=2"></script>
+  <script src="/static/js/ness-crypto.js?v=3"></script>
   <script src="/static/js/ness-native-host-adapter.js?v=8"></script>
 <script src="/static/js/ness-suite-runtime.js?v=22" defer></script>
   <script src="/static/js/voice-identity.js?v=4" defer></script>
@@ -628,6 +800,11 @@
   <script src="/static/js/ness-platform-bridge.js?v=8" defer></script>
   <script src="/static/js/ness-media-engine-authority.js?v=1" defer></script>
   <script src="/static/vendor/qrcode-1.5.3.min.js" integrity="sha384-4cElnUkeTDXM9zfRti3zi0wnPxI7nV7j/Op7mQ84ToEdcSoLXD2VuLhfkE8yO1+P" crossorigin="anonymous" defer></script>
-  <script src="/static/js/voip.js?v=61" defer></script>
+  <script src="/static/js/payment-checkout.js?v=4" defer></script>
+  <script src="/static/js/voip.js?v=72" defer></script>
+  <script src="/static/vendor/livekit-client-2.26.2.umd.js" defer></script>
+  <script src="/static/js/voip-conference-media.js?v=3" defer></script>
+  <script src="/static/js/voip-conferences.js?v=11" defer></script>
+{% include 'partials/_xbts-market-link.html' %}
 </body>
 </html>

@@ -1,8 +1,9 @@
-"""Load sensitive dotenv values from an app-private file outside the project.
+"""Load project settings and selected secrets with explicit source boundaries.
 
-The project tree may live on Android shared storage. This module keeps only a
-path pointer in the project .env; secret values are read from a protected file
-inside Termux's private app home (or an owner-only directory on Linux/VPS).
+Most sensitive values are restricted to an app-private dotenv file. The two
+NESS Burn Developer API HMAC peppers are a documented exception and may be
+read directly from the project's existing .env for Termux/SmartIDE simplicity.
+Other Voice, Web Push and backup keys are never accepted from shared storage.
 """
 from __future__ import annotations
 
@@ -14,8 +15,46 @@ from typing import Mapping
 SECRET_KEYS = frozenset({
     "NESS_VOIP_VAPID_PRIVATE_KEY",
     "NESS_VOIP_PUSH_STORAGE_KEY",
+    "NESS_VOIP_TURN_SECRET",
+    # Contains the reciprocal operator TURN REST secrets; must only be read
+    # from the app-private environment file, never from shared project storage.
+    "NESS_VOIP_PRIVACY_RELAY_ROUTES_JSON",
+    "NESS_VOIP_SFU_API_KEY",
+    "NESS_VOIP_SFU_API_SECRET",
+    "NESS_VOIP_NATIVE_PUSH_STORAGE_KEY",
+    "NESS_NATIVE_SUITE_PUSH_STORAGE_KEY",
+    "NESS_BACKUP_ENCRYPTION_KEY",
+    "BURN_API_KEY_PEPPER",
+    "BURN_API_RATE_LIMIT_PEPPER",
+    "BURN_API_WEBHOOK_ENCRYPTION_KEY",
+    "BURN_API_SANDBOX_PEPPER",
 })
 POINTER_KEY = "NESS_PRIVATE_ENV_FILE"
+
+# NESS Burn Developer API can be configured entirely from the project dotenv.
+# These two long-lived values are the only secret exceptions: they are read
+# directly from the operator's existing .env because the user explicitly
+# manages this service from Termux/SmartIDE without a second secrets file.
+# Other secrets (TURN, Web Push, backup, webhook and sandbox keys) remain
+# restricted to the app-private file or non-empty process environment.
+PROJECT_DOTENV_SECRET_KEYS = frozenset({
+    "BURN_API_KEY_PEPPER",
+    "BURN_API_RATE_LIMIT_PEPPER",
+})
+
+
+def _dotenv_values(path: Path) -> dict[str, str | None]:
+    """Read a dotenv file with an actionable error when its dependency is absent."""
+    try:
+        from dotenv import dotenv_values
+    except ModuleNotFoundError as exc:
+        if exc.name == "dotenv":
+            raise RuntimeError(
+                "python_dotenv_missing: install with `python -m pip install -r requirements-xbts-oracle.txt` "
+                "or `python -m pip install python-dotenv`"
+            ) from exc
+        raise
+    return dict(dotenv_values(path))
 
 
 def _termux_env(env: Mapping[str, str]) -> bool:
@@ -77,8 +116,7 @@ def read_private_env(path_value: str, *, environ: Mapping[str, str] | None = Non
             parent_stat = path.parent.stat()
             if (hasattr(os, "getuid") and parent_stat.st_uid != os.getuid()) or (stat.S_IMODE(parent_stat.st_mode) & 0o077):
                 raise RuntimeError("private_env_permissions_invalid")
-        from dotenv import dotenv_values
-        values = {str(k): str(v) for k, v in dotenv_values(path).items()
+        values = {str(k): str(v) for k, v in _dotenv_values(path).items()
                   if k in SECRET_KEYS and v is not None}
         return values
     except RuntimeError:
@@ -88,23 +126,69 @@ def read_private_env(path_value: str, *, environ: Mapping[str, str] | None = Non
 
 
 def load_application_environment(project_env_path: Path, *, environ: dict[str, str] | None = None) -> None:
-    """Load project .env first, then protected secrets; process env wins."""
+    """Load project dotenv, then optional protected secrets, preserving precedence.
+
+    Precedence is:
+      1. non-empty process environment (explicit operator override);
+      2. project .env for normal settings and the two Burn API peppers;
+      3. app-private dotenv for all other secret keys and as a legacy fallback
+         for Burn peppers not present in the project .env.
+
+    This lets Burn Developer API use the project's existing .env on Termux,
+    without making unrelated Web Push/Voice secrets eligible for shared storage.
+    """
     target_env = os.environ if environ is None else environ
-    from dotenv import dotenv_values
+    process_keys = {
+        str(key) for key, value in target_env.items()
+        if value is not None and str(value).strip() != ""
+    }
+
+    # NESS_PRIVATE_ENV_ERROR is derived by this loader, never operator input.
+    target_env.pop("NESS_PRIVATE_ENV_ERROR", None)
+
     project_env_path = Path(project_env_path)
-    project_values = {}
+    project_values: dict[str, str] = {}
+    project_burn_secrets: dict[str, str] = {}
     if project_env_path.is_file() and not project_env_path.is_symlink():
-        project_values = {str(k): str(v) for k, v in dotenv_values(project_env_path).items() if k and v is not None}
+        raw_values = _dotenv_values(project_env_path)
+        for key, value in raw_values.items():
+            name = str(key or "")
+            if not name or value is None:
+                continue
+            normalized = str(value).strip()
+            if not normalized:
+                continue
+            if name in PROJECT_DOTENV_SECRET_KEYS:
+                project_burn_secrets[name] = normalized
+            elif name not in SECRET_KEYS:
+                project_values[name] = normalized
+
+        # A blank exported placeholder must not shadow a valid dotenv value.
         for key, value in project_values.items():
-            target_env.setdefault(key, value)
+            if key not in process_keys:
+                target_env[key] = value
+        for key, value in project_burn_secrets.items():
+            if key not in process_keys:
+                target_env[key] = value
+
     pointer = str(target_env.get(POINTER_KEY, "") or project_values.get(POINTER_KEY, "") or "").strip()
     if not pointer:
         return
+
     try:
         values = read_private_env(pointer, environ=target_env)
         for key, value in values.items():
-            target_env.setdefault(key, value)
-        target_env.pop("NESS_PRIVATE_ENV_ERROR", None)
+            if key in process_keys:
+                continue
+            # A non-empty project .env Burn pepper is authoritative. The private
+            # file remains a backwards-compatible fallback, never a requirement.
+            if key in project_burn_secrets:
+                continue
+            target_env[key] = value
     except Exception as exc:
-        # Degrade only Web Push; never prevent unrelated NESS services from booting.
-        target_env["NESS_PRIVATE_ENV_ERROR"] = str(exc) if str(exc).startswith("private_env_") else "private_env_file_invalid"
+        # This error is consumed by the affected Web Push/Voice diagnostics.
+        # Burn API sale readiness checks its own two loaded peppers directly and
+        # must not be coupled to an unrelated private-secret subsystem.
+        target_env["NESS_PRIVATE_ENV_ERROR"] = (
+            str(exc) if str(exc).startswith("private_env_") else "private_env_file_invalid"
+        )

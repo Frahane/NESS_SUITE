@@ -301,3 +301,54 @@ def test_backup_integrity_rejects_malformed_chain_identity_table(tmp_path):
     os.chmod(path, 0o600)
     with pytest.raises(BackupError, match="schema is incomplete"):
         backup_database._database_integrity(path)
+
+
+def test_backup_integrity_accepts_consistent_permanent_payment_intent_ledger(tmp_path):
+    path = tmp_path / "intent-ledger.sqlite3"
+    conn = sqlite3.connect(path)
+    conn.executescript("""
+        CREATE TABLE payment_intents(
+          intent_id TEXT PRIMARY KEY, product TEXT, plan TEXT, amount_nch REAL,
+          pay_address TEXT, status TEXT
+        );
+        CREATE TABLE payment_intent_ledger(
+          intent_id TEXT PRIMARY KEY, product TEXT, plan TEXT, amount_nch REAL,
+          pay_address TEXT, status TEXT, ledger_state TEXT, wallet_id TEXT,
+          derivation_branch INTEGER, derivation_index INTEGER
+        );
+        CREATE TABLE nch_address_allocator(
+          wallet_id TEXT, branch INTEGER, derivation_index INTEGER,
+          address TEXT, intent_id TEXT
+        );
+        INSERT INTO payment_intents VALUES('i1','mail','day',900,'addr1','expired');
+        INSERT INTO payment_intent_ledger VALUES('i1','mail','day',900,'addr1','expired','complete','w',0,7);
+        INSERT INTO nch_address_allocator VALUES('w',0,7,'addr1','i1');
+    """)
+    conn.commit()
+    conn.close()
+    backup_database._database_integrity(path)
+
+
+def test_backup_integrity_rejects_xpub_allocation_missing_from_permanent_ledger(tmp_path):
+    path = tmp_path / "intent-ledger-missing.sqlite3"
+    conn = sqlite3.connect(path)
+    conn.executescript("""
+        CREATE TABLE payment_intents(
+          intent_id TEXT PRIMARY KEY, product TEXT, plan TEXT, amount_nch REAL,
+          pay_address TEXT, status TEXT
+        );
+        CREATE TABLE payment_intent_ledger(
+          intent_id TEXT PRIMARY KEY, product TEXT, plan TEXT, amount_nch REAL,
+          pay_address TEXT, status TEXT, ledger_state TEXT, wallet_id TEXT,
+          derivation_branch INTEGER, derivation_index INTEGER
+        );
+        CREATE TABLE nch_address_allocator(
+          wallet_id TEXT, branch INTEGER, derivation_index INTEGER,
+          address TEXT, intent_id TEXT
+        );
+        INSERT INTO nch_address_allocator VALUES('w',0,7,'addr1','i1');
+    """)
+    conn.commit()
+    conn.close()
+    with pytest.raises(BackupError, match="xPub address allocation is missing"):
+        backup_database._database_integrity(path)

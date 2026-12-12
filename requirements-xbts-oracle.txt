@@ -1,0 +1,4 @@
+# Runtime dependencies for the XBTS read-only oracle and its Termux diagnostics.
+# python-dotenv is also used by the shared application/private-secret environment loader.
+python-dotenv>=1.0.0
+websockets>=12,<17

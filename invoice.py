@@ -11,6 +11,8 @@ Never rely on OP_RETURN / memo — Fiber does not expose a reliable memo path.
 
 from __future__ import annotations
 
+from payment_verification_errors import public_payment_verification_error
+
 import json
 import re
 import secrets
@@ -59,6 +61,66 @@ def register(app, deps: dict):
     _deps = deps
     _init_invoice_schema()
     _mount_routes(app, deps)
+
+
+def _invoice_paid_receipt_consistent(db: sqlite3.Connection, invoice, tx_hash: str) -> bool:
+    """Fail closed unless a settled invoice has its exact permanent receipt and replay claim."""
+    try:
+        txid = str(tx_hash or "").strip().lower()
+        invoice_id = int(invoice["id"])
+        expected_intent = f"invoice:{invoice_id}"
+        expected_address = str(invoice["pay_to_address"] or "")
+        expected_purpose = str(invoice["purpose"] or "invoice")
+        expected_amount = int(invoice["amount_nch"])
+        received_amount = int(invoice["amount_received"])
+        if (not re.fullmatch(r"[0-9a-f]{64}", txid) or not expected_address
+                or expected_amount <= 0 or received_amount < expected_amount
+                or str(invoice["status"] or "").lower() != "paid"
+                or str(invoice["tx_hash"] or "").lower() != txid):
+            return False
+        rows = db.execute(
+            "SELECT * FROM payment_address_credits WHERE tx_hash=? OR intent_id=?",
+            (txid, expected_intent),
+        ).fetchall()
+        if len(rows) != 1:
+            return False
+        receipt = rows[0]
+        if not (
+            str(receipt["tx_hash"] or "").lower() == txid
+            and str(receipt["intent_id"] or "") == expected_intent
+            and str(receipt["product"] or "").lower() == "invoice"
+            and str(receipt["plan"] or "") == expected_purpose
+            and str(receipt["pay_address"] or "") == expected_address
+            and str(receipt["address_source"] or "").lower() == "merchant"
+            and int(receipt["expected_amount_nch"]) == expected_amount
+            and int(receipt["received_amount_nch"]) == received_amount
+            and str(receipt["asset_code"] or "") == "FIBER_COIN_HOURS"
+            and str(receipt["chain_genesis_hash"] or "") == str(invoice["chain_genesis_hash"] or "")
+            and int(receipt["block_seq"]) > 0
+            and bool(re.fullmatch(r"[0-9a-f]{64}", str(receipt["block_hash"] or "").lower()))
+            and int(receipt["confirmations"]) >= 1
+            and int(receipt["block_timestamp"]) > 0
+        ):
+            return False
+        outputs = json.loads(receipt["outputs_json"] or "[]")
+        if (not isinstance(outputs, list) or not outputs
+                or any(not isinstance(item, dict) or item.get("dst") != expected_address
+                       or isinstance(item.get("amount_atomic"), bool)
+                       or not isinstance(item.get("amount_atomic"), int)
+                       or item["amount_atomic"] <= 0 for item in outputs)
+                or sum(item["amount_atomic"] for item in outputs) != received_amount):
+            return False
+        used = db.execute(
+            "SELECT product,intent_id,state FROM used_transactions WHERE tx_hash=?",
+            (txid,),
+        ).fetchone()
+        if (not used or str(used["product"] or "") != "invoice"
+                or str(used["intent_id"] or "") != expected_intent
+                or str(used["state"] or "consumed") != "consumed"):
+            return False
+        return True
+    except (sqlite3.Error, KeyError, IndexError, TypeError, ValueError, json.JSONDecodeError):
+        return False
 
 
 def _init_invoice_schema(get_db=None):
@@ -139,11 +201,15 @@ def cleanup_invoices_expired():
             "WHERE status = 'unpaid' AND expires_at < ?",
             (now,),
         )
-        # Hard-delete old terminal rows after 30 days
+        # Paid invoices are merchant financial records, not disposable UI
+        # sessions. Retain them indefinitely so their title, purpose, amount,
+        # merchant destination and TXID remain reconcilable with the permanent
+        # payment_address_credits / used_transactions ledgers. Only unpaid
+        # terminal invoices may be pruned after the operational retention.
         cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
         conn.execute(
-            "DELETE FROM invoices WHERE status IN ('paid','expired','cancelled') "
-            "AND created_at < ?",
+            "DELETE FROM invoices WHERE status IN ('expired','cancelled') "
+            "AND tx_hash IS NULL AND created_at < ?",
             (cutoff,),
         )
         conn.commit()
@@ -239,6 +305,8 @@ def _mount_routes(app, deps: dict):
     probe_explorer_cached = deps["probe_explorer_cached"]
     explorer_payload = deps["_explorer_unavailable_payload"]
     json_mod = deps.get("json", json)
+    record_address_credit = deps.get("_record_payment_address_credit")
+    persist_address_credit = deps.get("_persist_verified_payment_address_credit")
 
     def _page(extra=None):
         extra = extra or {}
@@ -558,6 +626,8 @@ def _mount_routes(app, deps: dict):
 
     @app.route("/api/invoice/<token>/verify", methods=["POST"])
     def api_invoice_verify(token):
+        if not callable(record_address_credit):
+            return jsonify({"success": False, "error": "Payment address credit ledger unavailable. Keep the same TXID; do not pay again."}), 503
         _rate_global = deps.get("_rate_global")
         if _rate_global and not _rate_global("inv_verify", limit=120, window=60):
             return jsonify({"success": False, "error": "Global request rate limit reached. Please retry shortly."}), 429
@@ -583,9 +653,28 @@ def _mount_routes(app, deps: dict):
             return jsonify({"success": False, "error": "Invoice not found"}), 404
 
         if row["status"] == "paid":
+            settled_tx = _normalize_txid(row["tx_hash"] or "")
+            submitted_tx = _normalize_txid(tx_hash)
+            if not settled_tx or settled_tx != submitted_tx:
+                return jsonify({
+                    "success": False,
+                    "error": "invoice_paid_by_different_transaction",
+                    "message": "This invoice was already settled by another transaction. The submitted TXID was not accepted.",
+                }), 409
+            if not _invoice_paid_receipt_consistent(db, row, submitted_tx):
+                return jsonify({
+                    "success": False,
+                    "error": "invoice_settlement_integrity_mismatch",
+                    "message": "This invoice is marked paid, but its permanent address receipt and replay ledger do not agree. Do not pay again; contact the merchant with the same transaction hash.",
+                    "recovery_required": True,
+                    "txid": submitted_tx,
+                }), 503
             return jsonify({
                 "success": True,
                 "already_paid": True,
+                "same_transaction": True,
+                "receipt_verified": True,
+                "replay_ledger_verified": True,
                 "invoice": _row_public(row),
             })
 
@@ -624,7 +713,7 @@ def _mount_routes(app, deps: dict):
         except ExplorerUnavailable as exc:
             return jsonify(explorer_payload(exc)), 503
         except PaymentVerificationError as exc:
-            return jsonify({"success": False, "error": str(exc)}), getattr(exc, "http_status", 400) or 400
+            return jsonify(public_payment_verification_error(exc)), getattr(exc, "http_status", 400) or 400
         except Exception as exc:
             print(f"[INVOICE] verify error: {exc}")
             return jsonify({"success": False, "error": "Verification failed"}), 500
@@ -633,17 +722,42 @@ def _mount_routes(app, deps: dict):
         received = int(chain["hours_received"])
         paid_at = datetime.now(timezone.utc).isoformat()
 
-        claim = deps["_claim_tx"]
-        if not claim(
-            db, _normalize_txid(tx_hash), "invoice", amount_nch=received,
-            intent_id="invoice:" + str(row["id"]),
-            block_seq=chain.get("block_seq"), block_hash=chain.get("block_hash"),
-            confirmations=chain.get("confirmations"),
-        ):
-            return jsonify({"success": False, "error": "Transaction already used."}), 409
-
-
         try:
+            db.execute("BEGIN IMMEDIATE")
+            current_invoice = db.execute("SELECT * FROM invoices WHERE id=?", (row["id"],)).fetchone()
+            immutable_invoice_fields = (
+                "id", "public_token", "creator_key", "purpose", "amount_nch",
+                "pay_to_address", "created_at", "expires_at", "chain_genesis_hash",
+            )
+            if (not current_invoice or current_invoice["status"] != "unpaid"
+                    or current_invoice["tx_hash"]
+                    or any(str(current_invoice[key] or "") != str(row[key] or "")
+                           for key in immutable_invoice_fields)):
+                raise PermissionError("Invoice state or payment destination changed during verification")
+            # The merchant destination is snapshotted on the invoice. A config
+            # toggle or merchant edit after chain proof must never redirect it.
+            claim = deps["_claim_tx"]
+            if not claim(
+                db, _normalize_txid(tx_hash), "invoice", amount_nch=received,
+                intent_id="invoice:" + str(row["id"]),
+                block_seq=chain.get("block_seq"), block_hash=chain.get("block_hash"),
+                confirmations=chain.get("confirmations"),
+            ):
+                raise FileExistsError("Transaction already used")
+            if record_address_credit:
+                invoice_receipt = {
+                    "intent_id": "invoice:" + str(row["id"]), "product": "invoice",
+                    "plan": str(current_invoice["purpose"] or "invoice"),
+                    "amount_nch": int(current_invoice["amount_nch"]),
+                    "pay_address": str(current_invoice["pay_to_address"]),
+                    "address_source": "merchant",
+                    "created_at": str(current_invoice["created_at"]),
+                }
+                record_address_credit(
+                    db, intent=invoice_receipt, tx_hash=_normalize_txid(tx_hash),
+                    chain=chain, product="invoice", plan=invoice_receipt["plan"],
+                    fulfillment_reference=str(current_invoice["id"]), address_source="merchant",
+                )
             updated = db.execute(
                 """UPDATE invoices
                    SET status = 'paid', tx_hash = ?, amount_received = ?, paid_at = ?
@@ -659,12 +773,15 @@ def _mount_routes(app, deps: dict):
                 enqueue(db, device_id, "pay", "payment_received",
                         dedupe_key=f"pay:invoice-paid:{row['id']}:{txid}")
             db.commit()
-        except sqlite3.IntegrityError:
+        except (sqlite3.IntegrityError, FileExistsError):
             db.rollback()
             return jsonify({
                 "success": False,
                 "error": "This transaction was already used (anti-replay).",
             }), 409
+        except PermissionError:
+            db.rollback()
+            return jsonify({"success": False, "error": "Invoice state changed during payment verification"}), 409
         except Exception as exc:
             db.rollback()
             print(f"[INVOICE] entitlement commit failed: {exc}")

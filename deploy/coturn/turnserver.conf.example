@@ -1,0 +1,80 @@
+# NESS Voice production Coturn baseline.
+# Copy to /etc/turnserver.conf and replace every placeholder before start.
+# Do not ship this file with real credentials or infrastructure IPs.
+
+# TURN/STUN listener endpoints. Use a real interface address, not 0.0.0.0
+# for relay-ip. If the server is behind NAT, configure external-ip below.
+listening-ip=YOUR_SERVER_INTERFACE_IP
+relay-ip=YOUR_SERVER_INTERFACE_IP
+listening-port=3478
+# Enable TLS only after installing a valid certificate and private key.
+# tls-listening-port=5349
+# cert=/etc/letsencrypt/live/turn.example.net/fullchain.pem
+# pkey=/etc/letsencrypt/live/turn.example.net/privkey.pem
+# If the host is behind 1:1 NAT, uncomment and use PUBLIC/PRIVATE notation.
+# external-ip=YOUR_PUBLIC_IP/YOUR_PRIVATE_IP
+# Copy the exact public address(es) Coturn advertises for allocated relays
+# into NESS_VOIP_TURN_RELAY_IPS in Flask's environment. This is mandatory.
+
+realm=ness.voice
+server-name=turn.example.net
+no-sslv3
+no-tlsv1
+no-tlsv1_1
+fingerprint
+use-auth-secret
+# Must exactly match NESS_VOIP_TURN_SECRET in the Flask environment.
+static-auth-secret=REPLACE_WITH_AT_LEAST_32_RANDOM_BYTES
+
+# Relay port range. Restrict firewall rules to this exact range.
+min-port=49152
+max-port=65535
+
+# Abuse and infrastructure-cost controls. Tune to measured server capacity.
+# TURN REST usernames are timestamped and call-tagged. Repeated credential
+# requests reuse one username per call participant until the renewal window.
+# user-quota limits concurrent allocations per authenticated TURN username;
+# total-quota is the global ceiling.
+user-quota=2
+total-quota=250
+max-bps=32000
+bps-capacity=8000000
+
+# Reject loopback, multicast, private, link-local and carrier-grade NAT peers.
+# These rules prevent TURN from becoming a pivot into RFC1918/VPC/metadata
+# services reachable from the relay host. Keep these ranges unless you have a
+# separately reviewed, explicitly scoped private-peer use case.
+no-loopback-peers
+no-multicast-peers
+denied-peer-ip=0.0.0.0-0.255.255.255
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=100.64.0.0-100.127.255.255
+denied-peer-ip=169.254.0.0-169.254.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.0.0.0-192.0.0.255
+denied-peer-ip=192.0.2.0-192.0.2.255
+denied-peer-ip=192.88.99.0-192.88.99.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+denied-peer-ip=198.18.0.0-198.19.255.255
+denied-peer-ip=198.51.100.0-198.51.100.255
+denied-peer-ip=203.0.113.0-203.0.113.255
+denied-peer-ip=224.0.0.0-239.255.255.255
+denied-peer-ip=240.0.0.0-255.255.255.255
+denied-peer-ip=::ffff:0:0-::ffff:ffff:ffff
+denied-peer-ip=64:ff9b::-64:ff9b::ffff:ffff
+denied-peer-ip=64:ff9b:1::-64:ff9b:1:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=2001::-2001:1ff:ffff:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=2001:db8::-2001:db8:ffff:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=2002::-2002:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=3fff::-3fff:0fff:ffff:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+
+# No allowed-peer-ip exceptions: Coturn allows can override deny rules.
+# The NESS public relay profile is public-Internet-only.
+# No remote administrative CLI listener.
+no-cli
+
+# Keep operational logs. Rotate this file through logrotate/systemd policy.
+log-file=/var/log/turnserver/ness-voice-turn.log
+simple-log

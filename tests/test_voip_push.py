@@ -94,10 +94,17 @@ class VoicePushContracts(unittest.TestCase):
             "INSERT INTO voip_push_client_receipts(event_id,alert_seq,source,stage,created_at) "
             "VALUES('new-event-id',14,'push','notification_posted',456.0)"
         )
+        conn.execute(
+            "INSERT INTO voip_push_client_receipts(event_id,alert_seq,source,stage,created_at) "
+            "VALUES('foreground-event-id',0,'push','foreground_suppressed',789.0)"
+        )
         conn.commit()
         assert conn.execute(
             "SELECT alert_seq FROM voip_push_client_receipts WHERE event_id='new-event-id'"
         ).fetchone()[0] == 14
+        assert conn.execute(
+            "SELECT stage FROM voip_push_client_receipts WHERE event_id='foreground-event-id'"
+        ).fetchone()[0] == "foreground_suppressed"
         conn.close()
 
     def test_service_worker_never_accepts_or_discloses_caller_identity(self):
@@ -113,7 +120,7 @@ class VoicePushContracts(unittest.TestCase):
         route_start = source.index('@app.route("/api/voip/calls", methods=["POST"])')
         route_end = source.index('@app.route("/api/voip/incoming", methods=["POST"])', route_start)
         create_call_route = source[route_start:route_end]
-        call_insert = create_call_route.index("INSERT INTO voip_calls(call_id,caller_id,callee_id,state,created_at,ringing_until,request_key,caller_device_id,caller_tab_id)")
+        call_insert = create_call_route.index("INSERT INTO voip_calls(call_id,caller_id,callee_id,state,created_at,ringing_until,request_key,caller_device_id,caller_tab_id,")
         outbox_insert = create_call_route.index("INSERT INTO voip_push_outbox(event_id,call_id,recipient_id,payload_json,expires_at,state,attempts,next_attempt_at,created_at)")
         commit = create_call_route.index("db.commit()", outbox_insert)
         self.assertLess(call_insert, outbox_insert)
@@ -799,3 +806,127 @@ def test_voip_install_setup_does_not_reference_native_settings_scope():
     assert "readinessStatus" not in install_code
     assert "platformBridge" not in install_code
     assert "Installation affordances are optional" in js
+
+
+def test_initial_webpush_waits_while_a_visible_voice_page_owns_the_invitation(tmp_path, monkeypatch):
+    import sys
+    import types
+    from datetime import timedelta
+
+    db_path = str(tmp_path / "voip-foreground-initial.sqlite")
+    monkeypatch.setattr(voip, "DB_PATH", db_path)
+    voip.init_voip_schema(db_path)
+    conn = sqlite3.connect(db_path)
+    now = voip._now()
+    caller, recipient = "nv_foreground_initial_caller", "nv_foreground_initial_recipient"
+    for wallet in (caller, recipient):
+        conn.execute(
+            "INSERT INTO voip_identities(wallet_id,public_jwk,fingerprint,created_at,last_seen,status) VALUES(?,?,?,?,?,?)",
+            (wallet, "{}", wallet, now.isoformat(), now.isoformat(), "active"),
+        )
+    call_id, event_id = "call-foreground-initial", "event-foreground-initial"
+    conn.execute(
+        "INSERT INTO voip_calls(call_id,caller_id,callee_id,state,created_at,ringing_until) VALUES(?,?,?,?,?,?)",
+        (call_id, caller, recipient, "ringing", now.isoformat(), (now + timedelta(seconds=35)).isoformat()),
+    )
+    conn.execute(
+        "INSERT INTO voip_push_subscriptions(subscription_id,wallet_id,endpoint,p256dh,auth_secret,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+        ("sub-foreground-initial", recipient, "https://updates.push.services.mozilla.com/wpush/v2/foreground-initial", "p256dh", "encrypted-auth", now.timestamp(), now.timestamp()),
+    )
+    conn.execute(
+        "INSERT INTO voip_push_outbox(event_id,call_id,recipient_id,payload_json,expires_at,state,attempts,next_attempt_at,created_at) "
+        "VALUES(?,?,?,?,?,'pending',0,?,?)",
+        (event_id, call_id, recipient, '{"type":"incoming_call"}', now.timestamp()+35, now.timestamp()-1, now.timestamp()),
+    )
+    conn.execute(
+        "INSERT INTO voip_call_foreground_sessions(call_id,device_id,tab_id,started_at,last_seen_at,stopped_at) VALUES(?,?,?,?,?,NULL)",
+        (call_id, "device-visible", "tab-visible", now.timestamp(), now.timestamp()),
+    )
+    conn.commit(); conn.close()
+
+    calls = []
+    def fake_webpush(**kwargs):
+        calls.append(kwargs)
+        return types.SimpleNamespace(status_code=201)
+    monkeypatch.setitem(sys.modules, "pywebpush", types.SimpleNamespace(webpush=fake_webpush))
+    monkeypatch.setattr(voip, "_native_voip_transport_configured", lambda: False)
+    monkeypatch.setattr(voip, "_push_transport_configured", lambda: True)
+    monkeypatch.setattr(voip, "_decrypt_push_secret", lambda _value: "auth-secret")
+    monkeypatch.setenv("NESS_VOIP_VAPID_PRIVATE_KEY", "/private/vapid.pem")
+    monkeypatch.setenv("NESS_VOIP_VAPID_SUBJECT", "mailto:ops@example.org")
+    monkeypatch.setenv("NESS_VOIP_PUSH_REMINDER_INTERVAL_SECONDS", "3")
+
+    voip._push_dispatch_once()
+    assert calls == [], "a foreground-owned invitation must not create a competing background alert"
+    conn = sqlite3.connect(db_path)
+    row = conn.execute("SELECT state,attempts FROM voip_push_outbox WHERE event_id=?", (event_id,)).fetchone()
+    conn.execute("UPDATE voip_call_foreground_sessions SET stopped_at=? WHERE call_id=?", (time.time(), call_id))
+    conn.commit(); conn.close()
+    assert row == ("pending", 0)
+
+    voip._push_dispatch_once()
+    assert len(calls) == 1, "background delivery must resume once the foreground lease is released"
+
+
+def test_due_webpush_reminder_waits_for_foreground_lease_then_resumes(tmp_path, monkeypatch):
+    import sys
+    import types
+    from datetime import timedelta
+
+    db_path = str(tmp_path / "voip-foreground-reminder.sqlite")
+    monkeypatch.setattr(voip, "DB_PATH", db_path)
+    voip.init_voip_schema(db_path)
+    conn = sqlite3.connect(db_path)
+    now = voip._now()
+    caller, recipient = "nv_foreground_reminder_caller", "nv_foreground_reminder_recipient"
+    for wallet in (caller, recipient):
+        conn.execute(
+            "INSERT INTO voip_identities(wallet_id,public_jwk,fingerprint,created_at,last_seen,status) VALUES(?,?,?,?,?,?)",
+            (wallet, "{}", wallet, now.isoformat(), now.isoformat(), "active"),
+        )
+    call_id, event_id = "call-foreground-reminder", "event-foreground-reminder"
+    conn.execute(
+        "INSERT INTO voip_calls(call_id,caller_id,callee_id,state,created_at,ringing_until) VALUES(?,?,?,?,?,?)",
+        (call_id, caller, recipient, "ringing", now.isoformat(), (now + timedelta(seconds=35)).isoformat()),
+    )
+    conn.execute(
+        "INSERT INTO voip_push_subscriptions(subscription_id,wallet_id,endpoint,p256dh,auth_secret,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+        ("sub-foreground-reminder", recipient, "https://updates.push.services.mozilla.com/wpush/v2/foreground-reminder", "p256dh", "encrypted-auth", now.timestamp(), now.timestamp()),
+    )
+    conn.execute(
+        "INSERT INTO voip_push_outbox(event_id,call_id,recipient_id,payload_json,expires_at,state,attempts,next_attempt_at,created_at,reminder_count,reminder_next_at) "
+        "VALUES(?,?,?,?,?,'sent',1,?,?,0,?)",
+        (event_id, call_id, recipient, '{"type":"incoming_call"}', now.timestamp()+35, now.timestamp(), now.timestamp(), now.timestamp()-1),
+    )
+    conn.execute(
+        "INSERT INTO voip_call_foreground_sessions(call_id,device_id,tab_id,started_at,last_seen_at,stopped_at) VALUES(?,?,?,?,?,NULL)",
+        (call_id, "device-visible", "tab-visible", now.timestamp(), now.timestamp()),
+    )
+    conn.commit(); conn.close()
+
+    calls = []
+    def fake_webpush(**kwargs):
+        calls.append(kwargs)
+        return types.SimpleNamespace(status_code=201)
+    monkeypatch.setitem(sys.modules, "pywebpush", types.SimpleNamespace(webpush=fake_webpush))
+    monkeypatch.setattr(voip, "_native_voip_transport_configured", lambda: False)
+    monkeypatch.setattr(voip, "_push_transport_configured", lambda: True)
+    monkeypatch.setattr(voip, "_decrypt_push_secret", lambda _value: "auth-secret")
+    monkeypatch.setenv("NESS_VOIP_VAPID_PRIVATE_KEY", "/private/vapid.pem")
+    monkeypatch.setenv("NESS_VOIP_VAPID_SUBJECT", "mailto:ops@example.org")
+    monkeypatch.setenv("NESS_VOIP_PUSH_REMINDER_MAX", "14")
+    monkeypatch.setenv("NESS_VOIP_PUSH_REMINDER_INTERVAL_SECONDS", "3")
+
+    voip._push_dispatch_once()
+    assert calls == [], "a visible Voice page must pause due reminders"
+    conn = sqlite3.connect(db_path)
+    row = conn.execute("SELECT reminder_count FROM voip_push_outbox WHERE event_id=?", (event_id,)).fetchone()
+    conn.execute("UPDATE voip_call_foreground_sessions SET stopped_at=? WHERE call_id=?", (time.time(), call_id))
+    conn.commit(); conn.close()
+    assert row == (0,), "suppression must not consume a reminder sequence"
+
+    voip._push_dispatch_once()
+    assert len(calls) == 1
+    payload = json.loads(calls[0]["data"])
+    assert payload["alert_seq"] == 1
+    assert payload["reminder"] is True

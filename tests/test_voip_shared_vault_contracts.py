@@ -7,10 +7,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_voice_loads_the_shared_ness_vault_before_deferred_voice_boot():
     html = (ROOT / "templates/voip.html").read_text(encoding="utf-8")
-    crypto_pos = html.index('/static/js/ness-crypto.js?v=2')
+    crypto_pos = html.index('/static/js/ness-crypto.js?v=3')
     runtime_pos = html.index('/static/js/ness-suite-runtime.js?v=22')
     storage_pos = html.index('/static/js/voice-identity-storage.js?v=1')
-    voice_pos = html.index('/static/js/voip.js?v=61')
+    voice_pos = html.index('/static/js/voip.js?v=72')
     assert crypto_pos < runtime_pos < storage_pos < voice_pos
 
 
@@ -73,7 +73,7 @@ def test_voice_javascript_has_no_html_string_injection_sink():
     js = (ROOT / "static/js/voip.js").read_text(encoding="utf-8")
     for sink in ("innerHTML", "insertAdjacentHTML", "outerHTML", "document.write(", "eval("):
         assert sink not in js
-    assert 'amountNode.replaceChildren(document.createTextNode(`${amountNch} `))' in js
+    assert 'amountNode.replaceChildren(document.createTextNode(`${exactNch(raw)} `))' in js
     assert 'amountUnit.textContent = "NCH"' in js
 
 

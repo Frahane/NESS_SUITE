@@ -1,0 +1,69 @@
+{
+  "features": [
+    {
+      "detail": "All known service prices are configured as non-negative USDT values.",
+      "feature": "USDT commercial catalog",
+      "status": "READY"
+    },
+    {
+      "detail": "Read-only market configuration is present; run xbts_economic_probe.py to verify current node, block and buyer depth.",
+      "feature": "XBTS market oracle",
+      "requested": true,
+      "status": "CONFIGURED"
+    },
+    {
+      "detail": "Account xPub and configured reference vectors validate.",
+      "feature": "NCH xPub payment allocation",
+      "requested": true,
+      "status": "READY"
+    },
+    {
+      "detail": "Source-bound verification has an explorer fallback; verify a real transaction before production.",
+      "feature": "NCH on-chain payment verification",
+      "status": "CONFIGURED_WITH_EXPLORER_FALLBACK"
+    },
+    {
+      "detail": "The protected Termux/VPS secrets file could not be inspected in this runtime. Run this audit on the actual host to verify Web Push.",
+      "feature": "PWA Web Push",
+      "requested": true,
+      "status": "UNVERIFIED_PRIVATE_ENV"
+    },
+    {
+      "detail": "The option can be displayed in the app, but paid relay requires public TURN URLs, pinned public relay IPs, a strong shared secret, confirmed relay guardrails and a two-network relay test.",
+      "feature": "1:1 IP Privacy monthly subscription",
+      "requested": true,
+      "status": "WAITING_FOR_TURN"
+    },
+    {
+      "detail": "Control plane can be tested across authenticated devices independently of live audio.",
+      "feature": "Group room governance (create/join/invites/moderation)",
+      "requested": true,
+      "status": "READY_FOR_DEVICE_QA"
+    },
+    {
+      "detail": "Group options can be tested now; live audio remains closed. Browser SDK present: False. A verified SFU image, public endpoint, API credentials and revocation test are still required.",
+      "feature": "Group live audio and monthly sales",
+      "requested": true,
+      "status": "WAITING_FOR_SFU"
+    },
+    {
+      "detail": "API switch and independent key/rate-limit peppers are present.",
+      "feature": "Burn Developer API",
+      "requested": true,
+      "status": "READY"
+    },
+    {
+      "detail": "PWA Web Push can be tested independently; native Android/iOS push requires provider credentials and signing configuration.",
+      "feature": "Native push providers (optional for PWA)",
+      "status": "OPTIONAL_CONFIG_REQUIRED"
+    }
+  ],
+  "mode": "read_only_local_configuration_and_artifact_audit",
+  "schema": "ness.feature.readiness-audit.v1",
+  "summary": {
+    "cross_device_qa_ready": true,
+    "note": "No network connectivity, payment, public DNS, relay path, physical device or production deployment is claimed by this local audit.",
+    "ready_or_testable": 5,
+    "waiting_or_blocked": 2
+  }
+}

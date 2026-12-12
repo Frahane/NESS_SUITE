@@ -307,6 +307,9 @@ body::before {
 /* ── Address panel ── */
 .address-box {
   display: flex;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   gap: 0.75rem;
   align-items: center;
   background: rgba(0, 0, 0, 0.4);
@@ -319,9 +322,12 @@ body::before {
   font-family: 'JetBrains Mono', monospace;
   font-size: 1.05rem;
   font-weight: 500;
-  flex: 1;
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 100%;
   color: var(--text-hi);
-  word-break: break-all;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 [data-theme="light"] .address-text {
   color: var(--text-hi);
@@ -930,7 +936,14 @@ body::before {
 }
 .pay-qr-wrap.open { display: block; }
 .pay-qr-frame {
-  display: inline-flex;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: fit-content;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 0;
+  margin-inline: auto;
   padding: 0.75rem;
   border-radius: 10px;
   border: 1px solid var(--line);
@@ -938,12 +951,24 @@ body::before {
   line-height: 0;
 }
 .pay-qr-frame canvas,
-.pay-qr-frame img {
+.pay-qr-frame img,
+.pay-qr-frame svg {
   display: block;
-  width: 140px;
-  height: 140px;
+  width: min(220px, 62vw);
+  height: auto;
+  aspect-ratio: 1 / 1;
+  object-fit: contain;
   border-radius: 4px;
 }
+.pay-qr-status {
+  min-height: 1.25rem;
+  margin: 0.45rem 0 0;
+  color: var(--muted);
+  font-size: 0.74rem;
+  line-height: 1.45;
+}
+.pay-qr-status[data-state="ready"] { color: var(--success, #238b57); }
+.pay-qr-status[data-state="error"] { color: var(--danger, #b83b3b); }
 .pay-qr-hint {
   margin-top: 0.5rem;
   font-size: 0.72rem;
@@ -1183,3 +1208,11 @@ body::before {
   color: var(--text);
   font-weight: 600;
 }
+
+
+/* Exact NCH amount rows: keep long checkout values readable on narrow screens. */
+.pay-amount-row { display:flex; align-items:center; justify-content:space-between; gap:.65rem; flex-wrap:wrap; min-width:0; }
+.pay-amount-row > .pay-amount, .pay-amount-row > .payment-amount, .pay-amount-row > .amount-hero { min-width:0; max-width:100%; overflow-wrap:anywhere; }
+.pay-amount-row .pay-copy-amount { flex:0 0 auto; white-space:nowrap; }
+.pay-amount-row > #conference-subscription-amount { min-width:0; overflow-wrap:anywhere; margin:.35rem 0; }
+.price-unavailable { color:var(--muted); font-size:.88em; }

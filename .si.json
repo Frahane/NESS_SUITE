@@ -13,6 +13,10 @@
     ".js": {
       "enabled": true,
       "run": "typescript-language-server --stdio"
+    },
+    ".json": {
+      "enabled": true,
+      "run": "vscode-json-language-server --stdio"
     }
   }
 }

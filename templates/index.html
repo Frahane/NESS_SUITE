@@ -30,10 +30,11 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
 <script src="/static/vendor/qrcode-1.5.3.min.js" integrity="sha384-4cElnUkeTDXM9zfRti3zi0wnPxI7nV7j/Op7mQ84ToEdcSoLXD2VuLhfkE8yO1+P" crossorigin="anonymous"></script>
-<link rel="stylesheet" href="/static/css/app.css?v=3">
+<link rel="stylesheet" href="/static/css/app.css?v=6">
 
  <link rel="stylesheet" href="/static/css/suite-nav.css?v=8">
   <link rel="stylesheet" href="/static/css/ness-suite-runtime.css?v=3">
+<link rel="stylesheet" href="/static/css/xbts-market-link.css?v=2">
 </head>
 <body>
 <div id="toasts"></div>
@@ -51,18 +52,20 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
         </button>
       </div>
-      <div class="pay-amount" id="pay-amount">0 <span>NCH</span></div>
+      <div class="pay-amount-row"><div class="pay-amount" id="pay-amount">— <span>NCH</span></div><button type="button" class="btn btn-ghost btn-sm pay-copy-amount" data-copy-nch-from="pay-amount" aria-label="Copy exact NCH amount">Copy amount</button></div>
       <div class="pay-tools">
-        <button type="button" class="btn btn-ghost btn-sm" id="btn-qr-toggle" onclick="togglePayQr()">Show QR code</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-qr-toggle" aria-controls="pay-qr-wrap" aria-expanded="false">Show QR code</button>
       </div>
       <div class="pay-qr-wrap" id="pay-qr-wrap">
-        <div class="pay-qr-frame" id="pay-qr-frame"></div>
+        <div class="pay-qr-frame" id="pay-qr-frame" aria-busy="false"></div>
         <p class="pay-qr-hint">Scan to fill the payment address</p>
+        <p class="pay-qr-status" id="pay-qr-status" role="status" aria-live="polite">A scannable payment code will appear when the address is ready.</p>
       </div>
     </div>
 
     <div class="pay-label" style="margin-bottom:0.4rem;">Transaction hash</div>
-    <input type="text" id="tx-hash" placeholder="Paste tx hash" autocomplete="off" spellcheck="false">
+    <input type="text" id="tx-hash" placeholder="Enter the 64-character transaction hash" maxlength="64" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-describedby="tx-hash-help">
+    <p class="pay-qr-status" id="tx-hash-help">Enter the complete 64-character transaction hash provided by your wallet.</p>
 
     <div class="modal-actions">
       <button class="btn btn-ghost btn-sm" onclick="closePay()">Cancel</button>
@@ -96,7 +99,7 @@
 
   <!-- Plan selection -->
   <div class="card" id="plans-card">
-    <div class="section-label">Select a plan &amp; Pay with NESS Coin-hours (NCH)</div>
+    <div class="section-label">Select a plan · Pay securely in NCH</div>
     <div class="plans" id="plans"></div>
 
     <div class="custom-row" id="custom-row">
@@ -106,7 +109,7 @@
 
     <div class="actions" id="plan-actions" style="margin-top:1.15rem;">
       <button class="btn" id="btn-create" onclick="createMailbox()">Create mailbox</button>
-      <button class="btn btn-ghost" id="btn-upgrade" style="display:none;" onclick="openPayForSelected()">Upgrade with NCH</button>
+      <button class="btn btn-ghost" id="btn-upgrade" style="display:none;" onclick="openPayForSelected()">Upgrade</button>
     </div>
   </div>
 
@@ -173,7 +176,9 @@ const TIERS = {{ tiers|tojson }};
 <script src="/static/js/suite-nav.js?v=9"></script>
 <script src="/static/js/ness-native-host-adapter.js?v=8"></script>
 <script src="/static/js/ness-suite-runtime.js?v=22" defer></script>
-<script src="/static/js/app.js?v=7"></script>
+<script src="/static/js/payment-checkout.js?v=4"></script>
+<script src="/static/js/app.js?v=17"></script>
 
+{% include 'partials/_xbts-market-link.html' %}
 </body>
 </html>

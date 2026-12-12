@@ -84,6 +84,7 @@
       case "openBackgroundCallSettings":
       case "openCallNotificationSettings":
       case "getCallMediaDiagnostics":
+      case "getConferenceMediaDiagnostics":
         return hasExactKeys(payload, []);
       case "prepareCallMediaSession":
       case "startCallMediaSession":
@@ -93,6 +94,13 @@
         return hasExactKeys(payload, ["callId", "reason"]) &&
           CALL_ID_RE.test(String(payload.callId)) &&
           ["ended", "failed", "cancelled", "media_setup_failed", "user_ended", "lease_lost", "unknown"].includes(String(payload.reason));
+      case "startConferenceMediaSession":
+      case "renewConferenceMediaSession":
+        return hasExactKeys(payload, ["conferenceId"]) && /^[A-Za-z0-9_-]{20,64}$/.test(String(payload.conferenceId));
+      case "stopConferenceMediaSession":
+        return hasExactKeys(payload, ["conferenceId", "reason"]) &&
+          /^[A-Za-z0-9_-]{20,64}$/.test(String(payload.conferenceId)) &&
+          ["ended", "failed", "cancelled", "media_setup_failed", "user_ended", "lease_lost", "revoked", "unknown"].includes(String(payload.reason));
       case "setNativeSuiteNotificationPreferences":
         return hasExactKeys(payload, ["services"]) && Array.isArray(payload.services) &&
           payload.services.length <= 6 &&
@@ -237,7 +245,11 @@
     startCallMediaSession: (payload) => invoke("startCallMediaSession", payload),
     renewCallMediaSession: (payload) => invoke("renewCallMediaSession", payload),
     stopCallMediaSession: (payload) => invoke("stopCallMediaSession", payload),
-    getCallMediaDiagnostics: () => invoke("getCallMediaDiagnostics", {})
+    getCallMediaDiagnostics: () => invoke("getCallMediaDiagnostics", {}),
+    startConferenceMediaSession: (payload) => invoke("startConferenceMediaSession", payload),
+    renewConferenceMediaSession: (payload) => invoke("renewConferenceMediaSession", payload),
+    stopConferenceMediaSession: (payload) => invoke("stopConferenceMediaSession", payload),
+    getConferenceMediaDiagnostics: () => invoke("getConferenceMediaDiagnostics", {})
   });
 
   try {

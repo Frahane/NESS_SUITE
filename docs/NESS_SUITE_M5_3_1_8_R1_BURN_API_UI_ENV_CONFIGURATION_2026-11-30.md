@@ -1,6 +1,10 @@
 # NESS SUITE — M5.3.1.8-R1
 ## NESS Burn Developer API — Mobile UI/UX & Explicit Operator Configuration
 
+
+> **Historical configuration notice (superseded from M5.3.1.57 onward):** this document records the original fixed-NCH launch design. Do not copy its `BURN_API_MONTH_PRICE_NCH` examples. The current commercial anchor is private server configuration (`BURN_API_MONTH_PRICE_USDT`); XBTS calculates the NCH amount and every customer pays NCH directly to a PrivateNess xPub-derived address. The current fail-closed readiness checklist is in `NESS_BURN_API_SALE_READINESS_M5_3_1_65.md` and the live `.env.example`.
+
+
 **Base:** M5.3.1.8 — Paid Public Developer API Month  
 **Date:** 2026-11-30  
 **Scope:** NESS Burn developer portal, fail-closed sale activation, public catalog readiness diagnostics, OpenAPI synchronization, environment documentation.

@@ -54,6 +54,11 @@ def _schema(path: Path) -> None:
             block_hash TEXT NOT NULL,
             confirmations INTEGER NOT NULL
         );
+        CREATE TABLE payment_checkout_keys (
+            product TEXT NOT NULL, checkout_owner TEXT NOT NULL, checkout_key TEXT NOT NULL,
+            intent_id TEXT NOT NULL UNIQUE, plan TEXT NOT NULL, amount_nch INTEGER NOT NULL,
+            created_at TEXT NOT NULL, PRIMARY KEY(product,checkout_owner,checkout_key)
+        );
         CREATE TABLE burn_drops (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             public_token TEXT UNIQUE NOT NULL,
@@ -93,8 +98,15 @@ def burn_api_app(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "BURN_API_ENABLED", True)
     monkeypatch.setattr(config, "BURN_API_KEY_PEPPER", "test-only-pepper-with-more-than-32-bytes")
     monkeypatch.setattr(config, "BURN_API_RATE_LIMIT_PEPPER", "test-only-independent-rate-limit-pepper")
-    monkeypatch.setattr(config, "BURN_API_MONTH_PRICE_NCH", 5000)
+    monkeypatch.setattr(config, "NCH_XPUB_ENABLED", True)
+    monkeypatch.setattr(config, "NCH_ACCOUNT_XPUB", "xpub-test-account")
+    monkeypatch.setattr(config, "NCH_XPUB_WALLET_ID", "privateness-treasury")
+    monkeypatch.setattr(config, "NESS_EXPLORER_URLS", ["https://ness-explorer.example.test"])
+    monkeypatch.setattr(config, "BURN_API_MONTH_PRICE_USDT", "0.59")
+    monkeypatch.setattr(config, "BURN_API_MONTH_PRICE_NCH", 0)
     monkeypatch.setattr(config, "BURN_API_MONTH_DAYS", 30)
+    monkeypatch.setenv("NESS_XBTS_ORACLE_ENABLED", "1")
+    monkeypatch.setenv("NESS_XBTS_PRICING_ACTIVATION_CONFIRMED", "1")
     monkeypatch.setattr(config, "BURN_API_MONTHLY_REQUESTS", 30)
     monkeypatch.setattr(config, "BURN_API_MONTHLY_DROPS", 3)
     monkeypatch.setattr(config, "BURN_API_MONTHLY_BYTES_MB", 10)
@@ -119,15 +131,41 @@ def burn_api_app(tmp_path, monkeypatch):
         if conn is not None:
             conn.close()
 
-    def persist_intent(db, *, intent_id, product, plan, amount_nch, created_at, expires_at, commit=True):
+    def persist_intent(db, *, intent_id, product, plan, amount_nch, created_at, expires_at, commit=True,
+                       checkout_key=None, checkout_owner=None):
         db.execute("BEGIN IMMEDIATE")
+        if checkout_key is not None:
+            mapped = db.execute(
+                "SELECT intent_id,plan,amount_nch FROM payment_checkout_keys WHERE product=? AND checkout_owner=? AND checkout_key=?",
+                (product, checkout_owner, checkout_key),
+            ).fetchone()
+            if mapped:
+                if mapped["plan"] != plan or int(mapped["amount_nch"]) != int(amount_nch):
+                    raise RuntimeError("checkout key binding conflict")
+                existing = db.execute("SELECT * FROM payment_intents WHERE intent_id=?", (mapped["intent_id"],)).fetchone()
+                if not existing:
+                    raise RuntimeError("checkout intent missing")
+                return {
+                    "intent_id": existing["intent_id"], "pay_address": existing["pay_address"],
+                    "amount_nch": existing["amount_nch"], "plan": existing["plan"],
+                    "expires_at": existing["expires_at"], "status": existing["status"],
+                    "resumed": True,
+                }
         db.execute(
             "INSERT INTO payment_intents(intent_id,plan,amount_nch,pay_address,status,created_at,expires_at,product) VALUES(?,?,?,'nch-test-address','pending',?,?,?)",
             (intent_id, plan, amount_nch, created_at, expires_at, product),
         )
+        if checkout_key is not None:
+            db.execute(
+                "INSERT INTO payment_checkout_keys(product,checkout_owner,checkout_key,intent_id,plan,amount_nch,created_at) VALUES(?,?,?,?,?,?,?)",
+                (product, checkout_owner, checkout_key, intent_id, plan, amount_nch, created_at),
+            )
         if commit:
             db.commit()
-        return {"intent_id": intent_id, "pay_address": "nch-test-address"}
+        return {
+            "intent_id": intent_id, "pay_address": "nch-test-address", "amount_nch": amount_nch,
+            "plan": plan, "expires_at": expires_at, "status": "pending", "resumed": False,
+        }
 
     def already_used(db, tx_hash, *, product=None, intent_id=None):
         return db.execute("SELECT 1 FROM used_transactions WHERE tx_hash=?", (tx_hash,)).fetchone() is not None
@@ -157,6 +195,7 @@ def burn_api_app(tmp_path, monkeypatch):
         "_rate_ok": lambda *_a, **_kw: True,
         "_rate_key": lambda value: value,
         "_rate_global": lambda *_a, **_kw: True,
+        "_client_device_id": lambda: str(request.headers.get("X-Device-Id") or "deviceid0123456789abcdef"),
         "persist_payment_intent": persist_intent,
         "verify_nch_payment_on_chain": verify_nch,
         "ExplorerUnavailable": ExplorerUnavailable,
@@ -176,11 +215,15 @@ def burn_api_app(tmp_path, monkeypatch):
 
 
 def _json(client, path, body):
-    return client.post(path, json=body)
+    return client.post(path, json=body, headers={"X-Device-Id": "deviceid0123456789abcdef"})
+
+
+def _checkout_key(seed):
+    return ("checkout_key_" + str(seed).replace("-", "_") + "_0123456789abcdef")[:64].ljust(32, "x")
 
 
 def _activate(client):
-    intent_response = _json(client, "/api/burn/api/intent", {})
+    intent_response = _json(client, "/api/burn/api/intent", {"checkout_key": _checkout_key("activate_new")})
     assert intent_response.status_code == 200
     intent = intent_response.get_json()
     assert intent_response.headers.get("Cache-Control", "").startswith("no-store")
@@ -199,6 +242,52 @@ def _activate(client):
     assert issued["success"] is True
     assert issued["api_key"].startswith("nburn_live_")
     return intent, issued
+
+
+def test_burn_api_intent_resumes_same_license_secret_and_payment_address(burn_api_app):
+    app, db_path, _storage = burn_api_app
+    client = app.test_client()
+    key = _checkout_key("network_response_lost")
+    first = _json(client, "/api/burn/api/intent", {"checkout_key": key})
+    assert first.status_code == 200
+    first_data = first.get_json()
+    second = _json(client, "/api/burn/api/intent", {"checkout_key": key})
+    assert second.status_code == 200
+    second_data = second.get_json()
+    assert second_data["resumed"] is True
+    assert second_data["intent_id"] == first_data["intent_id"]
+    assert second_data["license_id"] == first_data["license_id"]
+    assert second_data["license_secret"] == first_data["license_secret"]
+    assert second_data["pay_address"] == first_data["pay_address"]
+    db = sqlite3.connect(db_path)
+    try:
+        assert db.execute("SELECT COUNT(*) FROM payment_intents WHERE product='burn_api'").fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM burn_api_payments").fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM burn_api_licenses").fetchone()[0] == 1
+    finally:
+        db.close()
+
+
+def test_burn_api_pending_recovery_secret_is_encrypted_and_erased_on_activation(burn_api_app):
+    app, db_path, _storage = burn_api_app
+    client = app.test_client()
+    intent = _json(client, "/api/burn/api/intent", {"checkout_key": _checkout_key("secret_ciphertext")}).get_json()
+    db = sqlite3.connect(db_path)
+    db.row_factory = sqlite3.Row
+    pending = db.execute("SELECT secret_hash,pending_secret_ciphertext FROM burn_api_licenses WHERE license_id=?", (intent["license_id"],)).fetchone()
+    assert pending["pending_secret_ciphertext"]
+    assert intent["license_secret"] not in pending["pending_secret_ciphertext"]
+    db.close()
+    verified = _json(client, "/api/burn/api/verify", {
+        "license_id": intent["license_id"], "license_secret": intent["license_secret"],
+        "intent_id": intent["intent_id"], "tx_hash": "a" * 64,
+    })
+    assert verified.status_code == 200
+    db = sqlite3.connect(db_path)
+    try:
+        assert db.execute("SELECT pending_secret_ciphertext FROM burn_api_licenses WHERE license_id=?", (intent["license_id"],)).fetchone()[0] is None
+    finally:
+        db.close()
 
 
 def test_paid_license_activation_and_bearer_auth(burn_api_app):
@@ -318,7 +407,7 @@ def test_duplicate_chain_transaction_cannot_activate_another_license(burn_api_ap
     app, _db_path, _storage = burn_api_app
     client = app.test_client()
     _first_intent, _first_issued = _activate(client)
-    second = _json(client, "/api/burn/api/intent", {})
+    second = _json(client, "/api/burn/api/intent", {"checkout_key": _checkout_key("activate_second")})
     new_intent = second.get_json()
     replay = _json(client, "/api/burn/api/verify", {
         "license_id": new_intent["license_id"], "license_secret": new_intent["license_secret"],
@@ -351,9 +440,21 @@ def test_public_catalog_exposes_limits_but_never_pepper(monkeypatch):
     monkeypatch.setattr(config, "BURN_API_KEY_PEPPER", "z" * 64)
     monkeypatch.setattr(config, "BURN_API_RATE_LIMIT_PEPPER", "independent-rate-limit-secret-with-32-bytes")
     monkeypatch.setattr(config, "BURN_API_MAX_DROP_MB", 2)
+    monkeypatch.setattr(config, "BURN_API_MONTH_PRICE_USDT", "0.59")
+    monkeypatch.setattr(config, "NCH_XPUB_ENABLED", True)
+    monkeypatch.setattr(config, "NCH_ACCOUNT_XPUB", "xpub-test-account")
+    monkeypatch.setattr(config, "NCH_XPUB_WALLET_ID", "privateness-treasury")
+    monkeypatch.setattr(config, "NESS_EXPLORER_URLS", ["https://ness-explorer.example.test"])
+    monkeypatch.setenv("NESS_XBTS_ORACLE_ENABLED", "1")
+    monkeypatch.setenv("NESS_XBTS_PRICING_ACTIVATION_CONFIRMED", "1")
+    monkeypatch.setattr("catalog_pricing.quote_catalog_prices", lambda product: {"quotes": {"month": {"status": "quoted", "amount_nch": "59000"}}})
     catalog = api.public_catalog()
     assert catalog["available"] is True
-    assert catalog["price_nch"] > 0
+    assert catalog["price_nch"] == "59000"
+    assert catalog["price_status"] == "quoted"
+    assert "price_usdt" not in catalog
+    assert "price_currency" not in catalog
+    assert catalog["settlement_asset"] == "NCH"
     assert catalog["duration_days"] == 30
     assert catalog["limits"]["max_drop_bytes"] == 2 * 1024 * 1024
     assert "pepper" not in json.dumps(catalog).lower()
@@ -454,7 +555,8 @@ def test_renewal_preserves_existing_keys_without_consuming_another_key_slot(burn
     client = app.test_client()
     intent, issued = _activate(client)
     renewal_intent = _json(client, "/api/burn/api/intent", {
-        "license_id": intent["license_id"], "license_secret": intent["license_secret"]
+        "license_id": intent["license_id"], "license_secret": intent["license_secret"],
+        "checkout_key": _checkout_key("renew_existing")
     }).get_json()
     renewal = _json(client, "/api/burn/api/verify", {
         "license_id": intent["license_id"], "license_secret": intent["license_secret"],

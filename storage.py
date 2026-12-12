@@ -8,6 +8,8 @@ NESS Storage — private personal vault (not a share product; Burn is for sharin
 
 from __future__ import annotations
 
+from payment_verification_errors import public_payment_verification_error
+
 import hashlib
 import json
 import os
@@ -30,7 +32,11 @@ from config import (
     STORAGE_IPFS_TIMEOUT,
     STORAGE_TIERS,
 )
-from payment_security import payment_intent_is_live
+from payment_security import payment_intent_is_live, payment_intent_can_be_verified
+from payment_intents import (
+    payment_intent_history_failure, load_payment_intent_for_verification, record_payment_fulfillment,
+    load_payment_fulfillment, validate_payment_checkout_owner,
+)
 from notifications import device_id_from_owner_key
 
 _deps = {}
@@ -88,6 +94,22 @@ def _init_schema():
     conn.close()
 
 
+def _storage_object_live(row, *, now=None) -> bool:
+    """A storage object is readable only while its persisted lease is active."""
+    try:
+        if str(row["status"] or "").lower() != "active":
+            return False
+        expires = datetime.fromisoformat(str(row["expires_at"]).replace("Z", "+00:00"))
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=timezone.utc)
+        current = now or datetime.now(timezone.utc)
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=timezone.utc)
+        return expires > current
+    except (KeyError, IndexError, TypeError, ValueError, OverflowError):
+        return False
+
+
 def _public_tiers():
     return {
         k: {
@@ -98,7 +120,8 @@ def _public_tiers():
             "max_size_mb": v["max_size_mb"],
             "max_downloads": v["max_downloads"],
             "password": False,  # private vault: device vault, not share passphrase
-            "price_nch": v["price_nch"],
+            "is_paid": float(v.get("price_usdt", "0") or 0) > 0,
+            "price_nch": None,
             "badge_class": v["badge_class"],
             "tagline": v["tagline"],
         }
@@ -143,8 +166,13 @@ class LocalEncryptedBackend:
 
     def delete_all(self, token: str):
         d = Path(STORAGE_DIR) / token
-        if d.is_dir():
-            shutil.rmtree(d, ignore_errors=True)
+        if d.is_symlink():
+            raise RuntimeError("Refusing to delete a symlinked storage object path")
+        if d.exists():
+            shutil.rmtree(d)
+        if d.exists():
+            raise RuntimeError("Local storage object directory remains after deletion")
+        return True
 
 
 class IpfsBackend:
@@ -206,10 +234,10 @@ class IpfsBackend:
         return None
 
     def delete_all(self, token: str):
-        # Best-effort unpin if files_json CIDs were passed via side-channel is not available here.
-        # IPFS is experimental: expiry marks SQLite expired; pin GC is operator responsibility.
-        # Prefer STORAGE_BACKEND=local for true destroy-on-expiry.
-        pass
+        # CID-level pin ownership/refcounts are not durable yet. Never claim
+        # deletion or unpin shared content without proving exclusive ownership.
+        # Callers must keep the object pending and explain operator GC.
+        return False
 
 
 
@@ -257,6 +285,65 @@ def get_backend():
     return LocalEncryptedBackend()
 
 
+def _backend_for_object(backend_name: str):
+    """Resolve the backend recorded on an object, never from mutable global config."""
+    mode = str(backend_name or "local").strip().lower()
+    if mode == "local":
+        return LocalEncryptedBackend()
+    if mode == "ipfs":
+        return IpfsBackend()
+    raise RuntimeError("Storage object uses an unsupported backend")
+
+
+STORAGE_ORPHAN_GRACE_SECONDS = 24 * 60 * 60
+_STORAGE_TOKEN_DIR_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+
+
+def _cleanup_orphan_local_storage_dirs(conn, *, now_epoch: float | None = None,
+                                       grace_seconds: int = STORAGE_ORPHAN_GRACE_SECONDS) -> dict:
+    """Scavenge stale local upload directories left by interrupted operations.
+
+    The global backend may have changed since an object was created. Active
+    database tokens are preserved; stale paths with no active owner are pruned.
+    IPFS CIDs are never unpinned here because they may be shared by other objects.
+    """
+    # Local orphan directories can survive a backend configuration switch.
+    # Keep every token still present in the DB; only prune unregistered local paths.
+    root = Path(STORAGE_DIR)
+    if root.is_symlink() or not root.is_dir():
+        return {"removed": 0, "skipped": 0, "backend": "local"}
+    now_value = time.time() if now_epoch is None else float(now_epoch)
+    grace = max(3600, int(grace_seconds))
+    try:
+        columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(storage_objects)").fetchall()}
+        if "status" in columns:
+            known = {str(row[0]) for row in conn.execute(
+                "SELECT public_token FROM storage_objects WHERE status='active'"
+            ).fetchall()}
+        else:
+            known = {str(row[0]) for row in conn.execute("SELECT public_token FROM storage_objects").fetchall()}
+    except sqlite3.Error:
+        return {"removed": 0, "skipped": 1, "backend": "local"}
+    removed = skipped = 0
+    try:
+        for child in root.iterdir():
+            if not _STORAGE_TOKEN_DIR_RE.fullmatch(child.name):
+                continue
+            if child.name in known or child.is_symlink() or not child.is_dir():
+                continue
+            try:
+                if now_value - child.stat(follow_symlinks=False).st_mtime < grace:
+                    skipped += 1
+                    continue
+                shutil.rmtree(child)
+                removed += 1
+            except OSError:
+                skipped += 1
+    except OSError:
+        skipped += 1
+    return {"removed": removed, "skipped": skipped, "backend": "local"}
+
+
 def cleanup_expired_storage():
     try:
         try:
@@ -277,21 +364,31 @@ def cleanup_expired_storage():
             "WHERE status='active' AND expires_at < ?",
             (now,),
         ).fetchall()
-        backend = None
-        try:
-            backend = get_backend()
-        except Exception:
-            backend = LocalEncryptedBackend()
         for r in rows:
-            try:
-                backend.delete_all(r["public_token"])
-            except Exception:
-                LocalEncryptedBackend().delete_all(r["public_token"])
+            object_backend = str(r["backend"] or "local").strip().lower()
+            if object_backend == "local":
+                try:
+                    LocalEncryptedBackend().delete_all(r["public_token"])
+                except Exception as exc:
+                    # Keep status and DB row intact. The next cleanup cycle can
+                    # retry; do not claim expiry while bytes remain locally.
+                    print(f"[STORAGE] local expiry cleanup deferred for object {str(r['public_token'])[:8]}: {type(exc).__name__}")
+                    continue
+            elif object_backend == "ipfs":
+                # Access expires now, but remote pins remain until a safe CID
+                # ownership/refcount service exists and an operator runs GC.
+                print(f"[STORAGE] IPFS object {str(r['public_token'])[:8]} expired; pin cleanup remains operator-managed")
+            else:
+                print(f"[STORAGE] unsupported stored backend for object {str(r['public_token'])[:8]}; expiry cleanup deferred")
+                continue
             conn.execute(
-                "UPDATE storage_objects SET status='expired' WHERE public_token=?",
+                "UPDATE storage_objects SET status='expired' WHERE public_token=? AND status='active'",
                 (r["public_token"],),
             )
         conn.commit()
+        orphan_stats = _cleanup_orphan_local_storage_dirs(conn)
+        if orphan_stats["removed"]:
+            print(f"[STORAGE] removed {orphan_stats['removed']} stale unregistered local object director(y/ies)")
         conn.close()
     except Exception as exc:
         print(f"[STORAGE] cleanup error: {exc}")
@@ -321,6 +418,10 @@ def _mount_routes(app, deps):
     claim_tx = deps["_claim_tx"]
     tx_already = deps["_tx_already_used"]
     verify_nch = deps["verify_nch_payment_on_chain"]
+    intent_policy = deps.get("_payment_intent_verification_policy")
+    snapshot_unchanged = deps.get("_payment_intent_snapshot_unchanged")
+    record_address_credit = deps.get("_record_payment_address_credit")
+    persist_address_credit = deps.get("_persist_verified_payment_address_credit")
     ExplorerUnavailable = deps["ExplorerUnavailable"]
     PaymentVerificationError = deps["PaymentVerificationError"]
     normalize_txid = deps["_normalize_txid"]
@@ -394,7 +495,7 @@ def _mount_routes(app, deps):
         ).fetchone()
         return int(row[0] if row else 0)
 
-    def _store(db, creator_key, plan_id, tier, blobs, tx_hash, amount, label):
+    def _store(db, creator_key, plan_id, tier, blobs, tx_hash, amount, label, payment_intent_id=None):
         backend = get_backend()
         token = secrets.token_urlsafe(18)
         now = datetime.now(timezone.utc)
@@ -439,8 +540,7 @@ def _mount_routes(app, deps):
                 device_id = device_id_from_owner_key(creator_key, "stg")
                 enqueue(db, device_id, "storage", "object_created",
                         dedupe_key=f"storage:object-created:{token}")
-            db.commit()
-            return {
+            result = {
                 "success": True,
                 "token": token,
                 "plan": plan_id,
@@ -450,6 +550,15 @@ def _mount_routes(app, deps):
                 "backend": getattr(backend, "name", "local"),
                 "private": True,
             }
+            if payment_intent_id and tx_hash:
+                record_payment_fulfillment(
+                    db, intent_id=payment_intent_id, product="storage",
+                    owner_key=(f"storage:{creator_key[4:]}" if creator_key.startswith("stg:") else creator_key),
+                    fulfillment_kind="purchase",
+                    resource_id=token, tx_hash=tx_hash, result=result,
+                )
+            db.commit()
+            return result
         except Exception:
             try:
                 backend.delete_all(token)
@@ -475,7 +584,7 @@ def _mount_routes(app, deps):
         from flask import request as fr
         plan_id = _safe_plan(fr.form.get("plan") or "spark") or "spark"
         tier = STORAGE_TIERS[plan_id]
-        if int(tier["price_nch"]) > 0:
+        if float(tier.get("price_usdt", "0") or 0) > 0:
             return jsonify({
                 "success": False,
                 "error": "This plan requires NCH payment.",
@@ -506,6 +615,8 @@ def _mount_routes(app, deps):
 
     @app.route("/api/storage/pay", methods=["POST"])
     def api_storage_pay():
+        if not callable(record_address_credit):
+            return jsonify({"success": False, "error": "Payment address credit ledger unavailable. Keep the same TXID; do not pay again."}), 503
         if rate_global and not rate_global("stg_pay", limit=30, window=60):
             return jsonify({"success": False, "error": "Global request rate limit reached. Please retry shortly."}), 429
         if not rate_ok(rate_key("stg_pay"), limit=10, window=60):
@@ -520,7 +631,7 @@ def _mount_routes(app, deps):
             return jsonify({"success": False, "error": "Flask required"}), 503
         from flask import request as fr
         plan_id = _safe_plan(fr.form.get("plan"))
-        if not plan_id or int(STORAGE_TIERS[plan_id]["price_nch"]) <= 0:
+        if not plan_id or float(STORAGE_TIERS[plan_id].get("price_usdt", "0") or 0) <= 0:
             return jsonify({"success": False, "error": "Invalid paid plan"}), 400
         tier = STORAGE_TIERS[plan_id]
         tx_hash = normalize_txid(fr.form.get("tx_hash") or "")
@@ -530,18 +641,44 @@ def _mount_routes(app, deps):
         if not intent_id:
             return jsonify({"success": False, "error": "Missing payment intent"}), 400
         db = get_db()
-        if tx_already(db, tx_hash, product="storage", intent_id=intent_id):
-            return jsonify({"success": False, "error": "Transaction already used"}), 409
-        intent = db.execute(
-            "SELECT * FROM payment_intents WHERE intent_id = ? AND status = 'pending' AND product = 'storage'",
-            (intent_id,),
-        ).fetchone()
+        checkout_owner = f"storage:{creator[4:]}" if creator.startswith("stg:") else creator
+        if validate_payment_checkout_owner(
+            db, intent_id=intent_id, product="storage", owner_key=checkout_owner
+        ) is False:
+            return jsonify({"success": False, "error": "payment_intent_owner_mismatch"}), 403
+        intent = load_payment_intent_for_verification(db, intent_id=intent_id, product="storage")
         if not intent:
+            historical_failure = payment_intent_history_failure(db, intent_id, "storage")
+            if historical_failure:
+                body, status = historical_failure
+                return jsonify(body), status
             return jsonify({"success": False, "error": "Payment intent not found or already used"}), 404
         if (intent["plan"] or "") != plan_id:
             return jsonify({"success": False, "error": "Plan mismatch"}), 400
-        if not payment_intent_is_live(intent):
-            return jsonify({"success": False, "error": "Payment intent expired or invalid"}), 410
+        if intent["status"] == "paid":
+            if (intent["tx_hash"] or "").lower() != tx_hash.lower():
+                return jsonify({"success": False, "error": "Payment intent was settled by a different transaction"}), 409
+            replay = load_payment_fulfillment(
+                db, intent_id=intent_id, product="storage", owner_key=(f"storage:{creator[4:]}" if creator.startswith("stg:") else creator), tx_hash=tx_hash
+            )
+            if replay:
+                return jsonify(replay)
+            return jsonify({
+                "success": False, "error": "payment_fulfillment_recovery_required",
+                "message": "Payment was verified, but the storage result needs operator recovery. Do not pay again.",
+                "recovery_required": True, "txid": tx_hash,
+            }), 503
+        if intent["status"] not in ("pending", "expired"):
+            historical_failure = payment_intent_history_failure(db, intent_id, "storage")
+            if historical_failure:
+                body, status = historical_failure
+                return jsonify(body), status
+            return jsonify({"success": False, "error": "Payment intent is not verifiable"}), 409
+        if tx_already(db, tx_hash, product="storage", intent_id=intent_id):
+            return jsonify({"success": False, "error": "Transaction already used"}), 409
+        allowed, late_xpub = intent_policy(db, intent, product="storage") if intent_policy else (payment_intent_can_be_verified(intent), False)
+        if not allowed:
+            return jsonify({"success": False, "error": "Payment intent expired or is not safely recoverable"}), 410
         required_nch = int(intent["amount_nch"])
         try:
             chain = verify_nch(
@@ -551,6 +688,7 @@ def _mount_routes(app, deps):
                 exact_amount=False,
                 not_before=intent["created_at"],
                 expected_chain_genesis_hash=intent["chain_genesis_hash"],
+                allow_late_xpub_recovery=late_xpub,
             )
         except ExplorerUnavailable as e:
             payload_fn = deps.get("_explorer_unavailable_payload")
@@ -558,9 +696,7 @@ def _mount_routes(app, deps):
                 return jsonify(payload_fn(e)), 503
             return jsonify({"success": False, "error": str(e), "explorer_ok": False}), 503
         except PaymentVerificationError as e:
-            return jsonify({
-                "success": False, "error": str(e), "explorer_ok": True,
-            }), getattr(e, "http_status", 400)
+            return jsonify(public_payment_verification_error(e)), getattr(e, "http_status", 400)
 
         # All business validation BEFORE claim (never consume NCH on quota/upload failure)
         if _disk_usage_mb() >= STORAGE_HARD_DISK_CAP_MB:
@@ -579,23 +715,53 @@ def _mount_routes(app, deps):
             return err
         label = (fr.form.get("label") or "").strip()[:120]
 
-        if not claim_tx(
-            db, tx_hash, "storage", amount_nch=required_nch, intent_id=intent_id,
-            block_seq=chain.get("block_seq"), block_hash=chain.get("block_hash"),
-            confirmations=chain.get("confirmations"),
-        ):
-            return jsonify({"success": False, "error": "Transaction already used"}), 409
         try:
+            if not callable(persist_address_credit):
+                raise RuntimeError("Durable payment receipt service unavailable")
+            persist_address_credit(db, intent=intent, tx_hash=tx_hash, chain=chain,
+                                   product="storage", plan=plan_id)
+        except Exception as exc:
+            db.rollback()
+            print(f"[STORAGE] address receipt could not be committed: {type(exc).__name__}")
+            return jsonify({"success": False, "error": "Payment was verified but its permanent address receipt could not be saved. Keep the same TXID; do not pay again.", "recovery_required": True, "txid": tx_hash}), 503
+
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            current_intent = db.execute(
+                "SELECT * FROM payment_intents WHERE intent_id=? AND product='storage'", (intent_id,)
+            ).fetchone()
+            if snapshot_unchanged and not snapshot_unchanged(current_intent, intent):
+                raise RuntimeError("Storage payment intent snapshot changed")
+            allowed_now, late_now = intent_policy(db, current_intent, product="storage") if intent_policy else (payment_intent_can_be_verified(current_intent), False)
+            if not allowed_now or bool(chain.get("late_xpub_recovery")) and not bool(late_now):
+                raise PermissionError("Storage payment intent is no longer recoverable")
+            if not claim_tx(
+                db, tx_hash, "storage", amount_nch=int(chain["hours_received"]), intent_id=intent_id,
+                block_seq=chain.get("block_seq"), block_hash=chain.get("block_hash"),
+                confirmations=chain.get("confirmations"),
+            ):
+                raise FileExistsError("Transaction already used")
+            if record_address_credit:
+                record_address_credit(
+                    db, intent=current_intent, tx_hash=tx_hash, chain=chain,
+                    product="storage", plan=plan_id,
+                )
             changed = db.execute(
-                "UPDATE payment_intents SET status='paid', tx_hash=?, verified_at=? WHERE intent_id=? AND status='pending' AND product='storage'",
+                "UPDATE payment_intents SET status='paid', tx_hash=?, verified_at=? WHERE intent_id=? AND status IN ('pending','expired') AND product='storage'",
                 (tx_hash, datetime.now(timezone.utc).isoformat(), intent_id),
             )
             if changed.rowcount != 1:
                 raise RuntimeError("Storage payment intent changed during activation")
+        except FileExistsError:
+            db.rollback()
+            return jsonify({"success": False, "error": "Transaction already used"}), 409
+        except PermissionError:
+            db.rollback()
+            return jsonify({"success": False, "error": "Payment intent is no longer recoverable"}), 409
         except Exception as exc:
             db.rollback()
-            print(f"[STORAGE] payment intent commit guard failed: {exc}")
-            return jsonify({"success": False, "error": "Payment intent could not be committed"}), 500
+            print(f"[STORAGE] payment intent commit guard failed: {type(exc).__name__}")
+            return jsonify({"success": False, "error": "Payment receipt or intent could not be committed. Keep the same TXID; do not pay again."}), 503
         try:
             state_change = db.execute(
                 "UPDATE used_transactions SET state='consumed' WHERE tx_hash=? AND intent_id=? AND product='storage' AND state IN ('consumed','provisioning')",
@@ -605,8 +771,14 @@ def _mount_routes(app, deps):
                 raise RuntimeError("Storage TXID claim state changed unexpectedly")
             return jsonify(_store(
                 db, creator, plan_id, tier, blobs,
-                tx_hash, float(tier["price_nch"]), label,
+                tx_hash, int(chain["hours_received"]), label, payment_intent_id=intent_id,
             ))
+        except FileExistsError:
+            db.rollback()
+            return jsonify({"success": False, "error": "Transaction already used"}), 409
+        except PermissionError:
+            db.rollback()
+            return jsonify({"success": False, "error": "Payment intent is no longer recoverable"}), 409
         except Exception as exc:
             print(f"[STORAGE] pay: {exc}")
             # Preserve the permanent TXID binding. Only this exact intent may
@@ -676,7 +848,7 @@ def _mount_routes(app, deps):
         ).fetchone()
         if not row:
             return jsonify({"success": False, "error": "Not found"}), 404
-        if row["status"] != "active":
+        if not _storage_object_live(row):
             return jsonify({"success": False, "error": "Expired or deleted"}), 410
         files = json.loads(row["files_json"] or "[]")
         return jsonify({
@@ -703,29 +875,27 @@ def _mount_routes(app, deps):
             return jsonify({"success": False, "error": "Too many requests"}), 429
         db = get_db()
         row = db.execute(
-            "SELECT * FROM storage_objects WHERE public_token = ? AND creator_key = ? AND status = 'active'",
+            "SELECT * FROM storage_objects WHERE public_token = ? AND creator_key = ?",
             (token, creator),
         ).fetchone()
         if not row:
             return jsonify({"success": False, "error": "Not found"}), 404
+        if not _storage_object_live(row):
+            return jsonify({"success": False, "error": "Expired or deleted"}), 410
         files = json.loads(row["files_json"] or "[]")
         if idx < 0 or idx >= len(files):
             return jsonify({"success": False, "error": "File not found"}), 404
         meta = files[idx]
         ref = meta.get("ref") or meta.get("filename")
         try:
-            backend = get_backend()
+            backend = _backend_for_object(row["backend"])
         except Exception as exc:
-            print(f"[STORAGE] backend unavailable: {exc}")
-            if (STORAGE_BACKEND or "local").lower() == "ipfs":
-                return jsonify({
-                    "success": False,
-                    "error": "Storage backend temporarily unavailable. Try again shortly.",
-                }), 503
-            backend = LocalEncryptedBackend()
+            print(f"[STORAGE] object backend unavailable: {type(exc).__name__}")
+            return jsonify({
+                "success": False,
+                "error": "Storage backend temporarily unavailable. Try again shortly.",
+            }), 503
         data = backend.get(token, ref)
-        if data is None and getattr(backend, "name", "") != "local":
-            data = LocalEncryptedBackend().get(token, ref)
         if data is None:
             return jsonify({"success": False, "error": "File missing"}), 404
         if HAS_FLASK:
@@ -744,6 +914,8 @@ def _mount_routes(app, deps):
     @app.route("/api/storage/<token>/renew", methods=["POST"])
     def api_storage_renew(token):
         """Extend object TTL: remaining + full plan duration after paid intent."""
+        if not callable(record_address_credit):
+            return jsonify({"success": False, "error": "Payment address credit ledger unavailable. Keep the same TXID; do not pay again."}), 503
         token = (token or "").strip()
         if not _TOKEN_RE.match(token):
             return jsonify({"success": False, "error": "Not found"}), 404
@@ -762,23 +934,50 @@ def _mount_routes(app, deps):
         tx_hash = normalize_txid(fr.form.get("tx_hash") or "")
         if not plan_id or not intent_id or not is_plausible_txid(tx_hash):
             return jsonify({"success": False, "error": "Invalid renew request"}), 400
-        if int(STORAGE_TIERS[plan_id]["price_nch"]) <= 0:
+        if float(STORAGE_TIERS[plan_id].get("price_usdt", "0") or 0) <= 0:
             return jsonify({"success": False, "error": "Renew requires a paid plan"}), 400
         db = get_db()
+        if validate_payment_checkout_owner(
+            db, intent_id=intent_id, product="storage",
+            owner_key=(f"storage:{creator[4:]}" if creator.startswith("stg:") else creator),
+        ) is False:
+            return jsonify({"success": False, "error": "payment_intent_owner_mismatch"}), 403
         row = db.execute(
-            "SELECT * FROM storage_objects WHERE public_token = ? AND creator_key = ? AND status = 'active'",
+            "SELECT * FROM storage_objects WHERE public_token = ? AND creator_key = ?",
             (token, creator),
         ).fetchone()
         if not row:
             return jsonify({"success": False, "error": "Not found"}), 404
-        intent = db.execute(
-            "SELECT * FROM payment_intents WHERE intent_id = ? AND status = 'pending' AND product = 'storage'",
-            (intent_id,),
-        ).fetchone()
-        if not intent or (intent["plan"] or "") != plan_id:
+        intent = load_payment_intent_for_verification(db, intent_id=intent_id, product="storage")
+        if not intent:
+            historical_failure = payment_intent_history_failure(db, intent_id, "storage")
+            if historical_failure:
+                body, status = historical_failure
+                return jsonify(body), status
             return jsonify({"success": False, "error": "Invalid payment intent"}), 404
-        if not payment_intent_is_live(intent):
-            return jsonify({"success": False, "error": "Payment intent expired or invalid"}), 410
+        if (intent["plan"] or "") != plan_id:
+            return jsonify({"success": False, "error": "Invalid payment intent"}), 404
+        if intent["status"] == "paid":
+            if (intent["tx_hash"] or "").lower() != tx_hash.lower():
+                return jsonify({"success": False, "error": "Payment intent was settled by a different transaction"}), 409
+            replay = load_payment_fulfillment(
+                db, intent_id=intent_id, product="storage", owner_key=(f"storage:{creator[4:]}" if creator.startswith("stg:") else creator), tx_hash=tx_hash
+            )
+            if replay and replay.get("resource_id") in (None, token):
+                replay.pop("resource_id", None)
+                return jsonify(replay)
+            return jsonify({
+                "success": False, "error": "payment_fulfillment_recovery_required",
+                "message": "This renewal was already verified; its exact outcome requires recovery. Do not pay again.",
+                "recovery_required": True, "txid": tx_hash,
+            }), 503
+        if intent["status"] not in ("pending", "expired"):
+            return jsonify({"success": False, "error": "Payment intent is not verifiable"}), 409
+        if row["status"] != "active":
+            return jsonify({"success": False, "error": "Storage object is no longer renewable"}), 409
+        allowed, late_xpub = intent_policy(db, intent, product="storage") if intent_policy else (payment_intent_can_be_verified(intent), False)
+        if not allowed:
+            return jsonify({"success": False, "error": "Payment intent expired or is not safely recoverable"}), 410
         required_nch = int(intent["amount_nch"])
         if tx_already(db, tx_hash, product="storage", intent_id=intent_id):
             return jsonify({"success": False, "error": "Transaction already used"}), 409
@@ -788,6 +987,7 @@ def _mount_routes(app, deps):
                 min_hours=required_nch, exact_amount=False,
                 not_before=intent["created_at"],
                 expected_chain_genesis_hash=intent["chain_genesis_hash"],
+                allow_late_xpub_recovery=late_xpub,
             )
         except ExplorerUnavailable as e:
             payload_fn = deps.get("_explorer_unavailable_payload")
@@ -795,13 +995,55 @@ def _mount_routes(app, deps):
                 return jsonify(payload_fn(e)), 503
             return jsonify({"success": False, "error": str(e)}), 503
         except PaymentVerificationError as e:
-            return jsonify({"success": False, "error": str(e)}), getattr(e, "http_status", 400)
-        if not claim_tx(
-            db, tx_hash, "storage", amount_nch=required_nch, intent_id=intent_id,
-            block_seq=chain.get("block_seq"), block_hash=chain.get("block_hash"),
-            confirmations=chain.get("confirmations"),
-        ):
+            return jsonify(public_payment_verification_error(e)), getattr(e, "http_status", 400)
+        try:
+            if not callable(persist_address_credit):
+                raise RuntimeError("Durable payment receipt service unavailable")
+            persist_address_credit(db, intent=intent, tx_hash=tx_hash, chain=chain,
+                                   product="storage", plan=plan_id, fulfillment_reference=token)
+        except Exception as exc:
+            db.rollback()
+            print(f"[STORAGE] renewal address receipt could not be committed: {type(exc).__name__}")
+            return jsonify({"success": False, "error": "Payment was verified but its permanent address receipt could not be saved. Keep the same TXID; do not pay again.", "recovery_required": True, "txid": tx_hash}), 503
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            current_intent = db.execute(
+                "SELECT * FROM payment_intents WHERE intent_id=? AND product='storage'", (intent_id,)
+            ).fetchone()
+            current_object = db.execute(
+                "SELECT * FROM storage_objects WHERE public_token=? AND creator_key=?", (token, creator)
+            ).fetchone()
+            if not current_object or current_object["status"] != "active":
+                raise LookupError("Storage renewal target is no longer active")
+            if snapshot_unchanged and not snapshot_unchanged(current_intent, intent):
+                raise RuntimeError("Storage renewal intent snapshot changed")
+            allowed_now, late_now = intent_policy(db, current_intent, product="storage") if intent_policy else (payment_intent_can_be_verified(current_intent), False)
+            if not allowed_now or bool(chain.get("late_xpub_recovery")) and not bool(late_now):
+                raise PermissionError("Storage renewal intent is no longer recoverable")
+            if not claim_tx(
+                db, tx_hash, "storage", amount_nch=int(chain["hours_received"]), intent_id=intent_id,
+                block_seq=chain.get("block_seq"), block_hash=chain.get("block_hash"),
+                confirmations=chain.get("confirmations"),
+            ):
+                raise FileExistsError("Transaction already used")
+            if record_address_credit:
+                record_address_credit(
+                    db, intent=current_intent, tx_hash=tx_hash, chain=chain,
+                    product="storage", plan=plan_id, fulfillment_reference=token,
+                )
+        except FileExistsError:
+            db.rollback()
             return jsonify({"success": False, "error": "Transaction already used"}), 409
+        except PermissionError:
+            db.rollback()
+            return jsonify({"success": False, "error": "Payment intent is no longer recoverable"}), 409
+        except LookupError:
+            db.rollback()
+            return jsonify({"success": False, "error": "Storage object is no longer renewable"}), 409
+        except Exception as exc:
+            db.rollback()
+            print(f"[STORAGE] renewal receipt binding failed: {type(exc).__name__}")
+            return jsonify({"success": False, "error": "Payment receipt could not be recorded. Keep the same TXID; do not pay again."}), 503
         now = datetime.now(timezone.utc)
         try:
             exp = datetime.fromisoformat(str(row["expires_at"]).replace("Z", "+00:00"))
@@ -828,11 +1070,17 @@ def _mount_routes(app, deps):
             if state_change.rowcount != 1:
                 raise RuntimeError("Storage renewal TXID claim state changed unexpectedly")
             intent_update = db.execute(
-                "UPDATE payment_intents SET status='paid', tx_hash=?, verified_at=? WHERE intent_id=? AND status='pending' AND product='storage'",
+                "UPDATE payment_intents SET status='paid', tx_hash=?, verified_at=? WHERE intent_id=? AND status IN ('pending','expired') AND product='storage'",
                 (tx_hash, now.isoformat(), intent_id),
             )
             if intent_update.rowcount != 1:
                 raise RuntimeError("Storage renewal payment intent changed")
+            result = {"success": True, "expires_at": new_exp.isoformat(), "plan": plan_id}
+            record_payment_fulfillment(
+                db, intent_id=intent_id, product="storage", owner_key=(f"storage:{creator[4:]}" if creator.startswith("stg:") else creator),
+                fulfillment_kind="renewal", resource_id=token, tx_hash=tx_hash, result=result,
+                fulfilled_at=now.isoformat(),
+            )
             db.commit()
         except Exception:
             db.rollback()
@@ -857,11 +1105,19 @@ def _mount_routes(app, deps):
         if not row:
             return jsonify({"success": False, "error": "Not found"}), 404
         try:
-            get_backend().delete_all(token)
-        except Exception:
-            LocalEncryptedBackend().delete_all(token)
+            object_backend = _backend_for_object(row["backend"])
+            deleted = object_backend.delete_all(token)
+        except Exception as exc:
+            print(f"[STORAGE] object deletion failed: {type(exc).__name__}")
+            return jsonify({"success": False, "error": "storage_delete_unavailable", "message": "Storage deletion could not be confirmed. The object was not marked deleted."}), 503
+        if deleted is not True:
+            return jsonify({
+                "success": False,
+                "error": "ipfs_pin_gc_required",
+                "message": "This object is stored on IPFS. Its pin cannot be safely removed until CID ownership/refcounts are available. The object was not marked deleted.",
+            }), 503
         db.execute(
-            "UPDATE storage_objects SET status='deleted' WHERE public_token = ?",
+            "UPDATE storage_objects SET status='deleted' WHERE public_token = ? AND status='active'",
             (token,),
         )
         try:

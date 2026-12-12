@@ -2,7 +2,7 @@
 NESS Suite — configuration (dotenv + environment).
 TempMail · Burn · Pay · Storage share this module.
 
-Public/deploy-specific values live in the project `.env`; sensitive values may be loaded from `NESS_PRIVATE_ENV_FILE` outside the project tree.
+Public/deploy-specific values live in the project `.env`. Burn Developer API's two HMAC peppers are also read there for simple Termux/SmartIDE operation; other high-sensitivity values may be loaded from `NESS_PRIVATE_ENV_FILE`.
 Python code imports from this module only — never hardcode production secrets.
 """
 
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -18,15 +19,8 @@ BASE_DIR = Path(__file__).resolve().parent
 
 # Load ordinary project configuration, then optional protected secrets from
 # NESS_PRIVATE_ENV_FILE. The project itself may remain on Android shared storage.
-try:
-    from private_env import load_application_environment
-    load_application_environment(BASE_DIR / ".env")
-except ImportError:
-    try:
-        from dotenv import load_dotenv
-        load_dotenv(BASE_DIR / ".env", override=False)
-    except ImportError:
-        pass
+from private_env import load_application_environment
+load_application_environment(BASE_DIR / ".env")
 
 
 def _env(key: str, default: str | None = None) -> str | None:
@@ -54,6 +48,22 @@ def _env_float(key: str, default: float) -> float:
         return float(raw)
     except ValueError:
         return default
+
+
+def _env_price_usdt(key: str, default: str) -> str:
+    """Read a positive USDT catalog price as a lossless decimal string.
+
+    Zero is allowed only for free tiers. Invalid values fail closed rather than
+    silently falling back to a legacy NCH amount.
+    """
+    raw = (_env(key, default) or default).strip()
+    try:
+        value = Decimal(raw)
+    except (InvalidOperation, ValueError):
+        raise ValueError(f"{key} must be a finite non-negative USDT decimal")
+    if not value.is_finite() or value < 0 or value > Decimal("1000000"):
+        raise ValueError(f"{key} must be between 0 and 1000000 USDT")
+    return format(value.normalize(), "f") if value else "0"
 
 
 def _env_bool(key: str, default: bool = False) -> bool:
@@ -133,8 +143,9 @@ def _normalise_node_origin(value: str | None) -> str:
 # runtime requests fall back to the configured public Explorer JSON APIs.
 # No local daemon is required when NCH_NODE_URL is blank or unreachable.
 NCH_NODE_URL = _normalise_node_origin(_env("NCH_NODE_URL", ""))
-# Payment intents are permanently bound to this chain identity. This MUST be
-# the block_hash of sequence 0 from the configured node, not a guessed ticker.
+# Legacy genesis-pin compatibility fields. The enforced source-bound runtime
+# intentionally does not require or persist a static genesis hash on intents;
+# TX, canonical block and head evidence are pinned to one selected source.
 NCH_CHAIN_GENESIS_HASH = (_env("NCH_CHAIN_GENESIS_HASH", "") or "").strip().lower()
 NCH_CHAIN_EXPECTED_COIN_NAME = (_env("NCH_CHAIN_EXPECTED_COIN_NAME", "") or "").strip().lower()
 NCH_CHAIN_EXPECTED_TICKER = (_env("NCH_CHAIN_EXPECTED_TICKER", "") or "").strip().upper()
@@ -160,12 +171,14 @@ NESS_EXPLORER_URLS = [u.strip().rstrip("/") for u in _explorer_raw.split(",") if
 if not NESS_EXPLORER_URLS:
     NESS_EXPLORER_URLS = ["https://ness-explorer.magnetosphere.net"]
 
-PAYMENT_TX_MAX_AGE_SEC = _env_int("PAYMENT_TX_MAX_AGE_SEC", 30 * 60)  # 30 min window; intents are primary anti-frontrun
+PAYMENT_TX_MAX_AGE_SEC = _env_int("PAYMENT_TX_MAX_AGE_SEC", 30 * 60)  # Normal window; only database-approved xPub late-recovery may bypass
 EXPLORER_TIMEOUT_SEC = _env_int("EXPLORER_TIMEOUT_SEC", 12)
-# A zero-confirmation payment is never sufficient for service activation.
-# Six confirmations are the hard security floor. Operators may raise this,
-# but configuration can never lower the settlement policy below six.
-PAYMENT_MIN_CONFIRMATIONS = max(6, _env_int("PAYMENT_MIN_CONFIRMATIONS", 6))
+# PrivateNess NCH runs on the Skycoin/Fiber Obelisk chain. Settlement requires
+# at least one confirmed transaction block, then app.py independently proves
+# the TXID is in that canonical block, re-reads the block and chain head, and
+# rejects inconsistent or changing chain snapshots. Zero-confirmation / mempool
+# settlement is forbidden. Operators may raise the depth for higher-risk use.
+PAYMENT_MIN_CONFIRMATIONS = max(1, _env_int("PAYMENT_MIN_CONFIRMATIONS", 1))
 
 # ── HTTP Strict Transport Security (HSTS) ───────────────────────────────
 # Emit only for HTTPS, directly or through an explicitly trusted proxy.
@@ -179,7 +192,7 @@ HSTS_PRELOAD = _env_bool("HSTS_PRELOAD", False)
 _proxies = _env("TRUSTED_PROXIES", "127.0.0.1,::1") or ""
 TRUSTED_PROXIES = {p.strip() for p in _proxies.split(",") if p.strip()}
 
-# ── Commercial tiers (business logic stays in code; prices can be env-overridden later) ──
+# ── Commercial tiers: USDT catalog anchors, dynamic NCH settlement at checkout ──
 TIERS = {
     "free": {
         "id": "free",
@@ -193,6 +206,7 @@ TIERS = {
         "priority": False,
         "api_access": False,
         "ads": True,
+        "price_usdt": "0",
         "price_nch": 0,
         "badge_class": "plan-free",
         "tagline": "Try it. No commitment.",
@@ -209,7 +223,8 @@ TIERS = {
         "priority": False,
         "api_access": False,
         "ads": False,
-        "price_nch": _env_int("PRICE_FLASH_NCH", 80),
+        "price_usdt": _env_price_usdt("PRICE_FLASH_USDT", "0.01"),
+        "price_nch": 0,
         "badge_class": "plan-flash",
         "tagline": "30 minutes. No ads. More capacity.",
     },
@@ -225,7 +240,8 @@ TIERS = {
         "priority": False,
         "api_access": False,
         "ads": False,
-        "price_nch": _env_int("PRICE_SESSION_NCH", 350),
+        "price_usdt": _env_price_usdt("PRICE_SESSION_USDT", "0.04"),
+        "price_nch": 0,
         "badge_class": "plan-session",
         "tagline": "5 hours. Prefix personalization. Attachments.",
     },
@@ -241,7 +257,8 @@ TIERS = {
         "priority": False,
         "api_access": False,
         "ads": False,
-        "price_nch": _env_int("PRICE_DAY_NCH", 900),
+        "price_usdt": _env_price_usdt("PRICE_DAY_USDT", "0.11"),
+        "price_nch": 0,
         "badge_class": "plan-day",
         "tagline": "24 hours. Full custom local-part.",
     },
@@ -257,7 +274,8 @@ TIERS = {
         "priority": True,
         "api_access": False,
         "ads": False,
-        "price_nch": _env_int("PRICE_WEEK_NCH", 3200),
+        "price_usdt": _env_price_usdt("PRICE_WEEK_USDT", "0.38"),
+        "price_nch": 0,
         "badge_class": "plan-week",
         "tagline": "7 days. Priority handling.",
     },
@@ -273,15 +291,16 @@ TIERS = {
         "priority": True,
         "api_access": False,
         "ads": False,
-        "price_nch": _env_int("PRICE_MONTH_NCH", 9000),
+        "price_usdt": _env_price_usdt("PRICE_MONTH_USDT", "1.05"),
+        "price_nch": 0,
         "badge_class": "plan-month",
         "tagline": "30 days. Full power.",
     },
 }
 
-PAID_PLAN_IDS = [k for k, v in TIERS.items() if v["price_nch"] > 0]
+PAID_PLAN_IDS = [k for k, v in TIERS.items() if Decimal(str(v["price_usdt"])) > 0]
 
-# ── NESS Burn (ephemeral file drops) — separate product, shared NCH rail ──
+# ── NESS Burn (ephemeral file drops): independent USDT catalog, shared NCH settlement rail ──
 BURN_STORAGE_DIR = _env("BURN_STORAGE_DIR", str(BASE_DIR / "burn_data"))
 # Persistent brute-force lockout state must live in a writable private data volume.
 BURN_UNLOCK_LOCK_PATH = _env("BURN_UNLOCK_LOCK_PATH", str(BASE_DIR / "burn_unlock_locks.json"))
@@ -291,7 +310,9 @@ BURN_UNLOCK_LOCK_PATH = _env("BURN_UNLOCK_LOCK_PATH", str(BASE_DIR / "burn_unloc
 # one-off Burn Month drop purchase. A dedicated pepper is mandatory in any
 # environment that enables API issuance/authentication.
 BURN_API_ENABLED = _env_bool("BURN_API_ENABLED", False)
-BURN_API_MONTH_PRICE_NCH = _env_int("BURN_API_MONTH_PRICE_NCH", 5000)
+BURN_API_MONTH_PRICE_USDT = _env_price_usdt("BURN_API_MONTH_PRICE_USDT", "0.59")
+# Legacy field retained for old status schemas only; never used for charging.
+BURN_API_MONTH_PRICE_NCH = 0
 BURN_API_MONTH_DAYS = 30  # Product Month is a fixed 30-day entitlement.
 BURN_API_KEY_PEPPER = (_env("BURN_API_KEY_PEPPER", "") or "").strip()
 # Dedicated HMAC key for pseudonymous, cross-process API rate-limit buckets.
@@ -321,8 +342,8 @@ BURN_API_SANDBOX_REQUESTS_PER_MINUTE = max(1, min(120, _env_int("BURN_API_SANDBO
 BURN_API_SANDBOX_DROPS_PER_DAY = max(1, min(100, _env_int("BURN_API_SANDBOX_DROPS_PER_DAY", 10)))
 BURN_API_SANDBOX_TTL_HOURS = max(1, min(72, _env_int("BURN_API_SANDBOX_TTL_HOURS", 24)))
 
-# Burn pricing is intentionally independent from TempMail (PRICE_*_NCH).
-# Override only via BURN_PRICE_* — never reuse mail prices by accident.
+# Burn pricing is intentionally independent from TempMail.
+# All commercial price anchors are USDT; NCH is calculated from XBTS per checkout.
 BURN_TIERS = {
     "free": {
         "id": "free",
@@ -336,6 +357,7 @@ BURN_TIERS = {
         "burn_after_download": True,
         "password": False,
         "voice_anonymize": True,
+        "price_usdt": "0",
         "price_nch": 0,
         "badge_class": "plan-free",
         "tagline": "15 min. Real PDF or photo test.",
@@ -352,7 +374,8 @@ BURN_TIERS = {
         "burn_after_download": False,
         "password": True,
         "voice_anonymize": True,
-        "price_nch": _env_int("BURN_PRICE_FLASH_NCH", 100),
+        "price_usdt": _env_price_usdt("BURN_PRICE_FLASH_USDT", "0.01"),
+        "price_nch": 0,
         "badge_class": "plan-flash",
         "tagline": "1 hour. Small confidential pack.",
     },
@@ -368,7 +391,8 @@ BURN_TIERS = {
         "burn_after_download": False,
         "password": True,
         "voice_anonymize": True,
-        "price_nch": _env_int("BURN_PRICE_SESSION_NCH", 350),
+        "price_usdt": _env_price_usdt("BURN_PRICE_SESSION_USDT", "0.04"),
+        "price_nch": 0,
         "badge_class": "plan-session",
         "tagline": "6 hours. Moderate leak session.",
     },
@@ -384,7 +408,8 @@ BURN_TIERS = {
         "burn_after_download": False,
         "password": True,
         "voice_anonymize": True,
-        "price_nch": _env_int("BURN_PRICE_DAY_NCH", 1000),
+        "price_usdt": _env_price_usdt("BURN_PRICE_DAY_USDT", "0.12"),
+        "price_nch": 0,
         "badge_class": "plan-day",
         "tagline": "24 hours. Whistleblowing volume.",
     },
@@ -400,7 +425,8 @@ BURN_TIERS = {
         "burn_after_download": False,
         "password": True,
         "voice_anonymize": True,
-        "price_nch": _env_int("BURN_PRICE_WEEK_NCH", 3500),
+        "price_usdt": _env_price_usdt("BURN_PRICE_WEEK_USDT", "0.41"),
+        "price_nch": 0,
         "badge_class": "plan-week",
         "tagline": "7 days. Long-form investigation.",
     },
@@ -416,7 +442,8 @@ BURN_TIERS = {
         "burn_after_download": False,
         "password": True,
         "voice_anonymize": True,
-        "price_nch": _env_int("BURN_PRICE_MONTH_NCH", 10000),
+        "price_usdt": _env_price_usdt("BURN_PRICE_MONTH_USDT", "1.17"),
+        "price_nch": 0,
         "badge_class": "plan-month",
         "tagline": "30 days. Collective drop box.",
     },
@@ -434,7 +461,8 @@ STORAGE_TIERS = {
         "max_size_mb": _env_int("STORAGE_MAX_MB_SPARK", 100),
         "max_downloads": 0,
         "password": False,
-        "price_nch": _env_int("STORAGE_PRICE_SPARK_NCH", 0),
+        "price_usdt": _env_price_usdt("STORAGE_PRICE_SPARK_USDT", "0"),
+        "price_nch": 0,
         "badge_class": "plan-free",
         "tagline": "24 hours · 100 MB starter vault.",
     },
@@ -446,7 +474,8 @@ STORAGE_TIERS = {
         "max_size_mb": _env_int("STORAGE_MAX_MB_FLASH", 5120),  # 5 GB
         "max_downloads": 0,
         "password": False,
-        "price_nch": _env_int("STORAGE_PRICE_FLASH_NCH", 80),
+        "price_usdt": _env_price_usdt("STORAGE_PRICE_FLASH_USDT", "0.01"),
+        "price_nch": 0,
         "badge_class": "plan-flash",
         "tagline": "7 days · 5 GB travel vault.",
     },
@@ -458,7 +487,8 @@ STORAGE_TIERS = {
         "max_size_mb": _env_int("STORAGE_MAX_MB_DAY", 20480),  # 20 GB
         "max_downloads": 0,
         "password": False,
-        "price_nch": _env_int("STORAGE_PRICE_DAY_NCH", 450),
+        "price_usdt": _env_price_usdt("STORAGE_PRICE_DAY_USDT", "0.05"),
+        "price_nch": 0,
         "badge_class": "plan-day",
         "tagline": "30 days · 20 GB project backup.",
     },
@@ -470,7 +500,8 @@ STORAGE_TIERS = {
         "max_size_mb": _env_int("STORAGE_MAX_MB_WEEK", 102400),  # 100 GB
         "max_downloads": 0,
         "password": False,
-        "price_nch": _env_int("STORAGE_PRICE_WEEK_NCH", 1600),
+        "price_usdt": _env_price_usdt("STORAGE_PRICE_WEEK_USDT", "0.19"),
+        "price_nch": 0,
         "badge_class": "plan-week",
         "tagline": "90 days · 100 GB personal vault.",
     },
@@ -482,7 +513,8 @@ STORAGE_TIERS = {
         "max_size_mb": _env_int("STORAGE_MAX_MB_MONTH", 512000),  # 500 GB
         "max_downloads": 0,
         "password": False,
-        "price_nch": _env_int("STORAGE_PRICE_MONTH_NCH", 4800),
+        "price_usdt": _env_price_usdt("STORAGE_PRICE_MONTH_USDT", "0.56"),
+        "price_nch": 0,
         "badge_class": "plan-month",
         "tagline": "1 year · 500 GB annual vault.",
     },
@@ -501,14 +533,16 @@ WORMHOLE_TOOLS = {
     "dpo": {
         "id": "dpo",
         "label": "EmerDPO possession",
-        "price_nch": _env_int("WORMHOLE_DPO_PRICE_NCH", 120),
+        "price_usdt": _env_price_usdt("WORMHOLE_DPO_PRICE_USDT", "0.16"),
+        "price_nch": 0,
         "ttl_minutes": _env_int("WORMHOLE_DPO_TTL_MIN", 10080),  # 7 days
         "tagline": "Issue QR lots · claim gates · command text only",
     },
     "offline": {
         "id": "offline",
         "label": "Offline sealed pair",
-        "price_nch": _env_int("WORMHOLE_OFFLINE_PRICE_NCH", 120),
+        "price_usdt": _env_price_usdt("WORMHOLE_OFFLINE_PRICE_USDT", "0.16"),
+        "price_nch": 0,
         "ttl_minutes": _env_int("WORMHOLE_OFFLINE_TTL_MIN", 10080),
         "tagline": "AES-256-GCM · two carriers · fully offline",
     },
@@ -523,12 +557,13 @@ EMERCOIN_RPC_PASS = (_env("EMERCOIN_RPC_PASS", "") or "").strip()
 EMERCOIN_NVS_DAYS = _env_int("EMERCOIN_NVS_DAYS", 365)
 SSH_ALLOW_LOCAL_ACTIVATE = (_env("SSH_ALLOW_LOCAL_ACTIVATE", "0") or "0").strip() in ("1", "true", "yes")
 
-# ── EmerSSH commercial tiers (NCH) ───────────────────────────────────────
+# ── EmerSSH commercial tiers (USDT catalog; live NCH checkout) ──────────
 # Free: always available, capped keys. Paid: license TTL + higher key caps.
 SSH_TIERS = {
     "free": {
         "id": "free",
         "label": "Spark",
+        "price_usdt": "0",
         "price_nch": 0,
         "max_keys": _env_int("SSH_MAX_KEYS_FREE", 1),
         "ttl_minutes": 0,
@@ -537,7 +572,8 @@ SSH_TIERS = {
     "flash": {
         "id": "flash",
         "label": "Flash",
-        "price_nch": _env_int("SSH_PRICE_FLASH_NCH", 80),
+        "price_usdt": _env_price_usdt("SSH_PRICE_FLASH_USDT", "0.01"),
+        "price_nch": 0,
         "max_keys": _env_int("SSH_MAX_KEYS_FLASH", 3),
         "ttl_minutes": _env_int("SSH_TTL_FLASH_MIN", 10080),  # 7 days
         "hint": "3 keys · 7 days",
@@ -545,7 +581,8 @@ SSH_TIERS = {
     "day": {
         "id": "day",
         "label": "Day",
-        "price_nch": _env_int("SSH_PRICE_DAY_NCH", 200),
+        "price_usdt": _env_price_usdt("SSH_PRICE_DAY_USDT", "0.02"),
+        "price_nch": 0,
         "max_keys": _env_int("SSH_MAX_KEYS_DAY", 8),
         "ttl_minutes": _env_int("SSH_TTL_DAY_MIN", 43200),  # 30 days
         "hint": "8 keys · 30 days",
@@ -553,7 +590,8 @@ SSH_TIERS = {
     "week": {
         "id": "week",
         "label": "Week",
-        "price_nch": _env_int("SSH_PRICE_WEEK_NCH", 500),
+        "price_usdt": _env_price_usdt("SSH_PRICE_WEEK_USDT", "0.06"),
+        "price_nch": 0,
         "max_keys": _env_int("SSH_MAX_KEYS_WEEK", 20),
         "ttl_minutes": _env_int("SSH_TTL_WEEK_MIN", 129600),  # 90 days
         "hint": "20 keys · 90 days",
@@ -561,7 +599,8 @@ SSH_TIERS = {
     "month": {
         "id": "month",
         "label": "Month",
-        "price_nch": _env_int("SSH_PRICE_MONTH_NCH", 1200),
+        "price_usdt": _env_price_usdt("SSH_PRICE_MONTH_USDT", "0.14"),
+        "price_nch": 0,
         "max_keys": _env_int("SSH_MAX_KEYS_MONTH", 50),
         "ttl_minutes": _env_int("SSH_TTL_MONTH_MIN", 525600),  # 365 days
         "hint": "50 keys · 1 year",

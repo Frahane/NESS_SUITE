@@ -1,0 +1,85 @@
+# Coturn backend on Operator B for Participant A.
+# Operator B owns turn-b-via-a.operator-b.example.net; its A/AAAA record
+# points to Operator A's public L4 ingress, which forwards TLS to this Coturn.
+# The browser validates this certificate end-to-end through both L4 bridges.
+
+# Client TLS listener is loopback-only; only the local egress bridge can reach it.
+listening-ip=127.0.0.1
+tls-listening-port=5350
+no-udp
+no-tcp
+no-dtls
+no-stun
+no-tcp-relay
+# Keep TLS-over-TCP client access and UDP media relay. Disable all other
+# client transports, STUN-only discovery and TCP relay allocations.
+# IMPORTANT: do not set no-tls or no-udp-relay.
+
+# Dedicated TURN TLS certificate generated and retained by Operator B.
+# Issue via DNS-01 under Operator B's own zone; the record points to A's ingress.
+cert=/etc/ness-privacy-relay/turn-b-via-a.fullchain.pem
+pkey=/etc/ness-privacy-relay/turn-b-via-a.privkey.pem
+realm=ness.voice
+server-name=turn-b-via-a.operator-b.example.net
+no-sslv3
+no-tlsv1
+no-tlsv1_1
+fingerprint
+use-auth-secret
+static-auth-secret=REPLACE_WITH_THIS_OPERATOR_RANDOM_COTURN_SECRET
+
+# Allocate UDP relay sockets on this operator's public interface.
+relay-ip=OPERATOR_PUBLIC_INTERFACE_IP
+min-port=49152
+max-port=65535
+
+# Resource and abuse controls. Capacity must be load-tested on the real VPS.
+user-quota=2
+total-quota=250
+max-bps=32000
+bps-capacity=8000000
+stale-nonce=600
+max-allocate-lifetime=3600
+
+# Fail-closed destination policy. Coturn allows destinations with no rule by
+# default, so deny the complete IPv4 and IPv6 address spaces first. Explicitly
+# re-allow ONLY the partner operator's public Coturn relay IP(s) below.
+# Coturn's allowed-peer-ip exception intentionally overrides the broad deny
+# ranges for those exact partner relay addresses; the deployment audit checks
+# that this set exactly matches the reciprocal private route configuration.
+no-loopback-peers
+no-multicast-peers
+denied-peer-ip=0.0.0.0-255.255.255.255
+denied-peer-ip=::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+allowed-peer-ip=PARTNER_COTURN_PUBLIC_RELAY_IP
+# Repeat allowed-peer-ip once for each additional partner relay address.
+denied-peer-ip=0.0.0.0-0.255.255.255
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=100.64.0.0-100.127.255.255
+denied-peer-ip=127.0.0.0-127.255.255.255
+denied-peer-ip=169.254.0.0-169.254.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.0.0.0-192.0.0.255
+denied-peer-ip=192.0.2.0-192.0.2.255
+denied-peer-ip=192.88.99.0-192.88.99.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+denied-peer-ip=198.18.0.0-198.19.255.255
+denied-peer-ip=198.51.100.0-198.51.100.255
+denied-peer-ip=203.0.113.0-203.0.113.255
+denied-peer-ip=224.0.0.0-239.255.255.255
+denied-peer-ip=240.0.0.0-255.255.255.255
+denied-peer-ip=::ffff:0:0-::ffff:ffff:ffff
+denied-peer-ip=64:ff9b::-64:ff9b::ffff:ffff
+denied-peer-ip=64:ff9b:1::-64:ff9b:1:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=2001::-2001:1ff:ffff:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=2001:db8::-2001:db8:ffff:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=2002::-2002:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=3fff::-3fff:0fff:ffff:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=ff00::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+
+no-cli
+no-stdout-log
+simple-log
+log-file=/var/log/turnserver/ness-voice-turn.log

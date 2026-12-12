@@ -135,11 +135,11 @@ class UiAuditFixes(unittest.TestCase):
             self.assertIn("/static/js/suite-nav.js?v=9", text, template.name)
             self.assertIn("/static/js/ness-suite-runtime.js?v=22", text, template.name)
         voip = (ROOT / "templates/voip.html").read_text(encoding="utf-8")
-        self.assertIn("/static/css/voip.css?v=32", voip)
-        self.assertIn("/static/js/voip.js?v=61", voip)
+        self.assertIn("/static/css/voip.css?v=34", voip)
+        self.assertIn("/static/js/voip.js?v=72", voip)
         for name in ("wormhole.html", "wormhole_dpo.html", "wormhole_offline.html"):
             html = (ROOT / "templates" / name).read_text(encoding="utf-8")
-            self.assertIn("/static/js/wormhole-pay.js?v=2", html, name)
+            self.assertIn("/static/js/wormhole-pay.js?v=6", html, name)
 
 
 if __name__ == "__main__":

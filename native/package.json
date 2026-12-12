@@ -16,6 +16,10 @@
     "qualify:release:android": "node ./scripts/qualify-native-release.mjs --platform android",
     "qualify:release:ios": "node ./scripts/qualify-native-release.mjs --platform ios",
     "qualify:device-matrix": "node ./scripts/validate-device-qualification.mjs",
-    "build:android:debug:push": "node ./scripts/preflight.mjs --require-android-push && node ./scripts/render-config.mjs && gradle -p android assembleDebug"
+    "build:android:debug:push": "node ./scripts/preflight.mjs --require-android-push && node ./scripts/render-config.mjs && gradle -p android assembleDebug",
+    "build:sfu-sdk": "node ./scripts/build-livekit-client.mjs"
+  },
+  "nessSuite": {
+    "sfuBrowserSdkVersion": "2.26.2"
   }
 }

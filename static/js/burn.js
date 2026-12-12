@@ -1,4 +1,7 @@
 
+function compactNch(value) { return window.NessPaymentCheckout ? NessPaymentCheckout.formatNchCompact(value) : String(value == null ? "—" : value).replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
+function exactNch(value) { return window.NessPaymentCheckout ? NessPaymentCheckout.formatNchExact(value) : String(value == null ? "—" : value).replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
+function renderBurnExactAmount(selector, value) { var raw=String(value == null ? "" : value).trim(); if(!/^\d+$/.test(raw) || /^0+$/.test(raw)) throw new Error("Invalid exact NCH amount returned by payment service."); $(selector).attr("data-amount-nch", raw).html(exactNch(raw) + " <span>NCH</span>"); }
 function setPayBtnBusy($btn, busy, idleLabel) {
   if (!$btn || !$btn.length) return;
   if (busy) {
@@ -14,6 +17,7 @@ function setPayBtnBusy($btn, busy, idleLabel) {
 function formatQuotaMb(mb){mb=Number(mb)||0;if(mb>=1024)return(mb/1024).toFixed(mb%1024===0?0:1)+' GB';return mb+' MB';}
 var pendingIntentId = null;
 var pendingIntentAmount = null;
+var activeBurnPaymentCheckout = null;
 /* NESS Burn — same design system & interaction grammar as TempMail */
 
 let selectedPlanId = "free";
@@ -26,6 +30,7 @@ const BURN_DRAFT_KEY = "ness_burn_draft_v1";
 const BURN_ACTIVE_KEY = "ness_burn_active_v1";
 const BURN_LIBRARY_KEY = "ness_burn_library_v1";
 const BURN_IDB_NAME = "ness_burn_idb";
+const BURN_CHECKOUT_SECRET_PREFIX = "ness_burn_checkout_secret_v1:";
 
 const BURN_IDB_STORE = "files";
 
@@ -65,7 +70,7 @@ function burnB64Dec(str) {
   return out.buffer;
 }
 
-async function burnE2E_wrapDek(rawDek, passphrase) {
+async function burnE2E_wrapDek(rawDek, passphrase, persistedLinkKeyB64) {
   if (passphrase) {
     var salt = crypto.getRandomValues(new Uint8Array(16));
     var iters = 120000;
@@ -87,7 +92,10 @@ async function burnE2E_wrapDek(rawDek, passphrase) {
       ct: burnB64Enc(ct),
     };
   }
-  var linkKey = crypto.getRandomValues(new Uint8Array(32));
+  var linkKey = persistedLinkKeyB64
+    ? new Uint8Array(burnB64urlDec(persistedLinkKeyB64))
+    : crypto.getRandomValues(new Uint8Array(32));
+  if (linkKey.length !== 32) throw new Error("Invalid recoverable share key");
   var wk = await crypto.subtle.importKey("raw", linkKey, { name: "AES-GCM" }, false, ["encrypt"]);
   var iv2 = crypto.getRandomValues(new Uint8Array(12));
   var ct2 = await crypto.subtle.encrypt({ name: "AES-GCM", iv: iv2 }, wk, rawDek);
@@ -149,7 +157,7 @@ async function burnE2E_decryptBytes(cipherBuf, dek) {
   return crypto.subtle.decrypt({ name: "AES-GCM", iv: iv }, dek, ct);
 }
 
-async function burnE2E_buildEnvelope(fileList, passphrase) {
+async function burnE2E_buildEnvelope(fileList, passphrase, persistedLinkKeyB64) {
   if (!window.crypto || !crypto.subtle) throw new Error("WebCrypto unavailable");
   var dek = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]);
   var outFiles = [];
@@ -162,7 +170,7 @@ async function burnE2E_buildEnvelope(fileList, passphrase) {
   if (passphrase) {
     wrap = await burnE2E_wrapDek(rawDek, passphrase);
   } else {
-    var packed = await burnE2E_wrapDek(rawDek, null);
+    var packed = await burnE2E_wrapDek(rawDek, null, persistedLinkKeyB64);
     wrap = packed.wrap;
     linkKeyB64 = packed.linkKeyB64;
   }
@@ -171,6 +179,65 @@ async function burnE2E_buildEnvelope(fileList, passphrase) {
     encMeta: { v: 1, alg: "AES-GCM-256", wrap: wrap },
     linkKeyB64: linkKeyB64,
   };
+}
+
+// Link-mode share keys are capabilities. Persist them only inside the user's
+// encrypted NESS Vault, before any paid upload reaches the server. The server
+// must never receive this key or any plaintext equivalent.
+async function burnVaultReady() {
+  if (!window.NessVault || typeof NessVault.ensureVault !== "function" ||
+      typeof NessVault.encryptJson !== "function" || typeof NessVault.decryptJson !== "function") {
+    throw new Error("Secure NESS Vault storage is required to preserve this private share key. Unlock or configure your Vault before payment.");
+  }
+  if (!NessVault.isUnlocked()) {
+    var unlocked = await NessVault.ensureVault();
+    if (!unlocked || !unlocked.ok || !NessVault.isUnlocked()) {
+      throw new Error("NESS Vault must be unlocked before starting a recoverable private publication.");
+    }
+  }
+}
+
+function burnCheckoutSecretStorageKey(checkout) {
+  if (!checkout || !/^[A-Za-z0-9_-]{32,128}$/.test(String(checkout.checkout_key || ""))) {
+    throw new Error("Invalid Burn checkout recovery identity");
+  }
+  return BURN_CHECKOUT_SECRET_PREFIX + checkout.checkout_key;
+}
+
+async function burnReadCheckoutShareKey(checkout) {
+  var storageKey = burnCheckoutSecretStorageKey(checkout);
+  var raw = localStorage.getItem(storageKey);
+  if (!raw) return null;
+  var envelope;
+  try { envelope = JSON.parse(raw); } catch (_) { throw new Error("Burn share-key recovery record is damaged. Do not pay again; contact support."); }
+  if (!envelope || envelope.v !== 1 || envelope.enc !== true || !envelope.sealed) {
+    throw new Error("Burn share-key recovery record is invalid. Do not pay again; contact support.");
+  }
+  await burnVaultReady();
+  var secret;
+  try { secret = await NessVault.decryptJson(envelope.sealed); }
+  catch (_) { throw new Error("Burn share-key recovery could not be decrypted. Do not pay again; restore your NESS Vault."); }
+  if (!secret || secret.v !== 1 || secret.checkout_key !== checkout.checkout_key ||
+      !/^[A-Za-z0-9_-]{43}$/.test(String(secret.link_key || ""))) {
+    throw new Error("Burn share-key recovery binding mismatch. Do not pay again; contact support.");
+  }
+  return secret.link_key;
+}
+
+async function burnGetOrCreateCheckoutShareKey(checkout) {
+  var existing = await burnReadCheckoutShareKey(checkout);
+  if (existing) return existing;
+  await burnVaultReady();
+  var bytes = crypto.getRandomValues(new Uint8Array(32));
+  var linkKey = burnB64urlEnc(bytes);
+  var storageKey = burnCheckoutSecretStorageKey(checkout);
+  var sealed = await NessVault.encryptJson({ v: 1, checkout_key: checkout.checkout_key, link_key: linkKey });
+  var envelope = JSON.stringify({ v: 1, enc: true, sealed: sealed });
+  localStorage.setItem(storageKey, envelope);
+  if (await burnReadCheckoutShareKey(checkout) !== linkKey) {
+    throw new Error("Burn share key could not be durably stored. No payment upload was sent.");
+  }
+  return linkKey;
 }
 
 function burnLinkKeyFromLocation() {
@@ -227,10 +294,37 @@ function formatDuration(mins) {
   return Math.round(mins / 1440) + " day" + (mins >= 2880 ? "s" : "");
 }
 
-function formatPrice(n) {
-  n = Number(n) || 0;
-  if (n <= 0) return "Free";
-  return n.toLocaleString("en-US") + " NCH";
+function formatPrice(tier) {
+  if (!tier || tier.is_paid !== true) return "Free";
+  return tier.price_nch && /^\d+$/.test(String(tier.price_nch))
+    ? compactNch(tier.price_nch) + " NCH" : "NCH price unavailable";
+}
+
+function loadBurnCatalogPrices() {
+  if (!window.NessPaymentCheckout) return Promise.resolve(false);
+  Object.keys(TIERS || {}).forEach(function (id) { if (TIERS[id].is_paid) TIERS[id].price_nch_status = "loading"; });
+  renderPlans();
+  return NessPaymentCheckout.loadCatalogPrices("burn").then(function (quotes) {
+    Object.keys(TIERS || {}).forEach(function (id) {
+      var quote=quotes[id] || {};
+      TIERS[id].price_nch = quote.status === "quoted" ? String(quote.amount_nch) : null;
+      TIERS[id].price_nch_status = quote.status || "unavailable";
+    });
+    renderPlans();
+    return true;
+  }).catch(function () {
+    Object.keys(TIERS || {}).forEach(function (id) { if (TIERS[id].is_paid) TIERS[id].price_nch_status = "unavailable"; });
+    renderPlans();
+    return false;
+  });
+}
+
+function loadBurnApiNchPrice() {
+  if (!window.NessPaymentCheckout) return;
+  NessPaymentCheckout.loadCatalogPrices("burn_api").then(function (quotes) {
+    var quote=quotes.month || {};
+    $("#burn-api-price").text(quote.status === "quoted" ? compactNch(quote.amount_nch) + " NCH" : "NCH price unavailable");
+  }).catch(function () { $("#burn-api-price").text("NCH price unavailable"); });
 }
 
 function formatRemain(iso) {
@@ -402,8 +496,8 @@ function clearBurnDraft() {
 }
 
 function saveBurnActive(data) {
-  if (window.__NESS_SUITE_VAULT_ORPHANED) return;
-  (async function () {
+  if (window.__NESS_SUITE_VAULT_ORPHANED) return Promise.resolve(false);
+  return (async function () {
     try {
       if (window.NessVault && !NessVault.isUnlocked()) await NessVault.ensureVault();
       const payload = {
@@ -416,15 +510,17 @@ function saveBurnActive(data) {
         burn_after: data.burn_after,
         files: data.files || [],
         badge_class: data.badge_class || "",
-        link_key: data.link_key || __burnLinkKey || null,
+        link_key: data.link_key || null,
+        link_key_missing: data.link_key_missing === true,
         saved_at: Date.now(),
       };
       // Fail closed: never persist capability tokens in plaintext
-      if (!(window.NessVault && NessVault.isUnlocked())) return;
+      if (!(window.NessVault && NessVault.isUnlocked())) return false;
       const sealed = await NessVault.encryptJson(payload);
       localStorage.setItem(BURN_ACTIVE_KEY, JSON.stringify({ v: 2, enc: true, sealed: sealed }));
       try { await upsertBurnLibrary(payload); } catch (e3) {}
-    } catch (e) {}
+      return true;
+    } catch (e) { return false; }
   })();
 }
 
@@ -680,6 +776,10 @@ function restoreBurnActive() {
           burn_after: data.burn_after != null ? data.burn_after : saved.burn_after,
           files: data.files || saved.files || [],
           badge_class: saved.badge_class || "",
+          // Preserve the client-only E2E key only from the encrypted Vault
+          // record. The public server API intentionally never returns it.
+          link_key: saved.link_key || null,
+          link_key_missing: saved.link_key_missing === true,
         };
         activeDrop = payload;
         try { upsertBurnLibrary(payload); } catch (e) {}
@@ -720,7 +820,7 @@ function renderPlans() {
     html +=
       '<div class="plan' + sel + rec + '" data-plan="' + id + '">' +
         '<div class="plan-name">' + escapeHtml(t.label) + "</div>" +
-        '<div class="plan-price">' + formatPrice(t.price_nch) + "</div>" +
+        '<div class="plan-price">' + formatPrice(t) + "</div>" +
         '<div class="plan-meta">' + feats.join("<br>") + "</div>" +
       "</div>";
   });
@@ -911,7 +1011,7 @@ function showCompose() {
 
 function showActive(data) {
   activeDrop = data;
-  saveBurnActive(data);
+  var secureSave = saveBurnActive(data);
   clearBurnDraft();
   // Exclusive: management card only — never stack with mine list (same link twice)
   $("#plans-card").hide();
@@ -921,14 +1021,21 @@ function showActive(data) {
   $("#active-card").show();
   $("#active-badge").attr("class", "badge " + (data.badge_class || "")).text(data.plan_label || data.plan);
   var path = data.path || ("/burn/d/" + data.token);
+  var link = "";
   if (data.link_key && path.indexOf("#k=") === -1) {
     path = burnSharePath(data.token, data.link_key);
-  } else if (__burnLinkKey && path.indexOf("#k=") === -1 && !data.password_required) {
-    path = burnSharePath(data.token, __burnLinkKey);
   }
-  const link = (path.indexOf("http") === 0) ? path : (location.origin + path);
-  $("#active-link").text(link);
-  if (link.indexOf("#k=") !== -1) {
+  if (data.link_key_missing) {
+    $("#active-link").text("Share key unavailable — restore NESS Vault or contact support");
+    $("#btn-copy-link, #btn-open-published").prop("disabled", true);
+    $("#active-access-hint").text("The payment and drop are confirmed, but the client-side decryption key could not be recovered. Do not share this drop; restore the original NESS Vault backup or contact support.");
+  } else {
+    link = (path.indexOf("http") === 0) ? path : (location.origin + path);
+    $("#active-link").text(link);
+    $("#btn-copy-link, #btn-open-published").prop("disabled", false);
+    $("#active-access-hint").text("Download slots can end the drop before the timer. Disable download on publish for view-only until expiry.");
+  }
+  if (link && link.indexOf("#k=") !== -1) {
     try {
       if (!window.__burnKeyWarnShown) {
         window.__burnKeyWarnShown = true;
@@ -952,6 +1059,7 @@ function showActive(data) {
   }
   tick();
   timerInterval = setInterval(tick, 1000);
+  return secureSave;
 }
 
 function renderFileList() {
@@ -1140,8 +1248,9 @@ function tokenFromPath() {
 
 function openPay() {
   const t = TIERS[selectedPlanId] || {};
-  if (!selectedPlanId || !t.id || Number(t.price_nch) <= 0) {
-    toast("Select a paid plan before publishing", "warn");
+  const amountNch = String(t.price_nch || "");
+  if (!selectedPlanId || !t.id || t.is_paid !== true || !/^\d+$/.test(amountNch) || /^0+$/.test(amountNch)) {
+    toast(t.is_paid === true ? "The current NCH price is unavailable. Please retry shortly." : "Select a paid plan before publishing.", "warn");
     showPlansOnly();
     return;
   }
@@ -1154,10 +1263,19 @@ function openPay() {
   $("#tx-hash").val("");
   // Must clear any inline display:none left by closePay (class alone cannot override it)
   $("#pay-modal").addClass("open").stop(true, true).css("display", "flex").show();
+  var burnScope = (burnRenewMode && activeDrop && activeDrop.token ? "renew_" : "publish_") + selectedPlanId;
+  var burnContext = burnRenewMode && activeDrop && activeDrop.token ? String(activeDrop.token) : "new";
+  try {
+    if (!window.NessPaymentCheckout) throw new Error("Payment recovery module unavailable");
+    activeBurnPaymentCheckout = NessPaymentCheckout.begin("burn", burnScope, burnContext);
+  } catch (e) { toast(e.message || "Payment recovery storage unavailable", "err"); closePay(); return; }
+  $("#tx-hash").val(activeBurnPaymentCheckout.tx_hash || "").off("input.paymentResume").on("input.paymentResume", function () {
+    try { NessPaymentCheckout.saveTx(activeBurnPaymentCheckout, this.value); } catch (e) {}
+  });
   $.ajax({
     url: "/api/payment/intent",
     method: "POST",
-    data: { product: "burn", plan: selectedPlanId },
+    data: { product: "burn", plan: selectedPlanId, checkout_key: activeBurnPaymentCheckout.checkout_key },
     headers: typeof ajaxHeaders === "function" ? ajaxHeaders() : {},
   })
     .done(function (data) {
@@ -1171,23 +1289,28 @@ function openPay() {
         closePay();
         return;
       }
+      activeBurnPaymentCheckout = NessPaymentCheckout.saveIntent(activeBurnPaymentCheckout, data);
       pendingIntentId = data.intent_id;
-      try {
-        sessionStorage.setItem("ness_pay_intent_burn", JSON.stringify({
-          intent_id: data.intent_id,
-          amount_nch: data.amount_nch,
-          plan: data.plan,
-          expires_at: data.expires_at,
-          pay_address: data.pay_address
-        }));
-      } catch (e) {}
       pendingIntentAmount = data.amount_nch;
-      $("#pay-sub").text(
-        "Send at least " + Number(data.amount_nch).toLocaleString() +
-        " NCH, then paste the transaction hash."
-      );
+      $("#tx-hash").val(activeBurnPaymentCheckout.tx_hash || "");
+      var checkoutState = NessPaymentCheckout.state(data);
+      var $verify = $("#btn-pay-confirm");
+      $verify.prop("disabled", checkoutState === "closed");
+      if (checkoutState === "paid") {
+        $verify.text("Recover drop");
+        $("#pay-sub").text("This intent is already settled. Paste the SAME original transaction hash and verify to retrieve the exact drop result. Do not send another payment.");
+      } else if (checkoutState === "recover") {
+        $verify.text("Recover payment");
+        $("#pay-sub").text("This request expired for new transfers. Its original xPub address remains bound to this intent. If you already paid, paste the SAME TXID to recover it. Do not send another payment.");
+      } else if (checkoutState === "closed") {
+        $verify.text("Verification unavailable");
+        $("#pay-sub").text("This request cannot be safely recovered. Do not pay again. Contact support with the original transaction details.");
+      } else {
+        $verify.prop("disabled", false).text("Verify & upload");
+        $("#pay-sub").text("Send the exact NCH amount shown below to the PrivateNess payment address, then paste the transaction hash.");
+      }
       $("#pay-address").text(data.pay_address);
-      $("#pay-amount").html(Number(data.amount_nch).toLocaleString() + " <span>NCH</span>");
+      renderBurnExactAmount("#pay-amount", data.amount_nch);
     })
     .fail(function (xhr) {
       // Customer UI receives a neutral message; operator diagnostics stay in server logs.
@@ -1671,7 +1794,9 @@ function filesForUpload() {
 }
 
 function createFree() {
-  const err = validateFilesAgainstPlan();
+  const burnCheckoutState = activeBurnPaymentCheckout
+    ? NessPaymentCheckout.state(activeBurnPaymentCheckout) : "pending";
+  const err = burnCheckoutState === "paid" ? null : validateFilesAgainstPlan();
   if (err) { toast(err, "warn"); return; }
   const planForPw = TIERS[selectedPlanId] || {};
   const pw = ($("#opt-password").val() || "").trim();
@@ -1681,7 +1806,10 @@ function createFree() {
   }
   const $btn = $("#btn-burn-go").prop("disabled", true).text("Encrypting…");
   const plainFiles = filesForUpload();
-  burnE2E_buildEnvelope(plainFiles, pw || null)
+  Promise.resolve(pw ? null : burnGetOrCreateCheckoutShareKey(activeBurnPaymentCheckout))
+    .then(function (persistedShareKey) {
+      return burnE2E_buildEnvelope(plainFiles, pw || null, persistedShareKey);
+    })
     .then(function (env) {
       __burnLinkKey = env.linkKeyB64 || null;
       const fd = new FormData();
@@ -1714,7 +1842,7 @@ function createFree() {
         history.replaceState({}, "", "/burn");
       });
     })
-    .catch(function (xhr) {
+    .fail(function (xhr) {
       $btn.prop("disabled", false).text("Publish");
       let msg = "Upload failed";
       try {
@@ -1726,14 +1854,15 @@ function createFree() {
 }
 
 function payAndUpload() {
-  if (!pendingIntentId) {
+  if (!activeBurnPaymentCheckout) {
     try {
-      var _pi = JSON.parse(sessionStorage.getItem("ness_pay_intent_burn") || "null");
-      if (_pi && _pi.intent_id && (!_pi.expires_at || new Date(_pi.expires_at).getTime() > Date.now())) {
-        pendingIntentId = _pi.intent_id;
-        pendingIntentAmount = _pi.amount_nch;
-      }
+      var _scope = (burnRenewMode && activeDrop && activeDrop.token ? "renew_" : "publish_") + selectedPlanId;
+      activeBurnPaymentCheckout = NessPaymentCheckout.read("burn", _scope, (burnRenewMode && activeDrop && activeDrop.token ? String(activeDrop.token) : "new"));
     } catch (e) {}
+  }
+  if (!pendingIntentId && activeBurnPaymentCheckout) {
+    pendingIntentId = activeBurnPaymentCheckout.intent_id;
+    pendingIntentAmount = activeBurnPaymentCheckout.amount_nch;
   }
   if (!pendingIntentId) {
     toast("Payment session expired — reopen payment", "warn");
@@ -1748,18 +1877,24 @@ function payAndUpload() {
     const $btn = $("#btn-pay-confirm");
     if (typeof setPayBtnBusy === "function") setPayBtnBusy($btn, true);
     else $btn.prop("disabled", true).text("Renewing…");
+    try { NessPaymentCheckout.saveTx(activeBurnPaymentCheckout, tx); } catch (e) {}
     const fd = new FormData();
     fd.append("plan", selectedPlanId);
     fd.append("tx_hash", tx);
     fd.append("intent_id", pendingIntentId);
-    $.ajax({
-      url: "/api/burn/" + encodeURIComponent(activeDrop.token) + "/renew",
-      method: "POST",
-      data: fd,
-      processData: false,
-      contentType: false,
-      headers: typeof ajaxHeaders === "function" ? ajaxHeaders() : {},
-    }).done(function (data) {
+    NessPaymentCheckout.verifyWithRetry(function () {
+      return $.ajax({
+        url: "/api/burn/" + encodeURIComponent(activeDrop.token) + "/renew",
+        method: "POST",
+        data: fd,
+        processData: false,
+        contentType: false,
+        headers: typeof ajaxHeaders === "function" ? ajaxHeaders() : {},
+      });
+    }, {
+      maxAttempts: 3,
+      onAttempt: function (attempt, maxAttempts) { $btn.text("Checking transfer (" + attempt + "/" + maxAttempts + ")…"); }
+    }).then(function (data) {
       if (typeof setPayBtnBusy === "function") setPayBtnBusy($btn, false, "Verify & upload");
       else $btn.prop("disabled", false).text("Verify & upload");
       if (!data || !data.success) {
@@ -1767,6 +1902,8 @@ function payAndUpload() {
         return;
       }
       burnRenewMode = false;
+      try { NessPaymentCheckout.clear(activeBurnPaymentCheckout); } catch (e) {}
+      activeBurnPaymentCheckout = null;
       closePay();
       activeDrop.expires_at = data.expires_at;
       if (data.plan) activeDrop.plan = data.plan;
@@ -1775,11 +1912,65 @@ function payAndUpload() {
       if (typeof saveBurnActive === "function") saveBurnActive(activeDrop);
       try { sessionStorage.removeItem("ness_pay_intent_burn"); } catch (e) {}
       toast("Drop renewed · time remaining kept", "ok");
-    }).fail(function (xhr) {
+    }).catch(function (xhr) {
       if (typeof setPayBtnBusy === "function") setPayBtnBusy($btn, false, "Verify & upload");
       else $btn.prop("disabled", false).text("Verify & upload");
-      toast("We couldn't renew your payment right now. Please try again shortly.", "err");
+      toast((xhr && xhr.message) || "We couldn't renew your payment right now. Please keep the same TXID.", "err");
     });
+    return;
+  }
+
+  const checkoutState = activeBurnPaymentCheckout
+    ? NessPaymentCheckout.state(activeBurnPaymentCheckout) : "pending";
+  if (checkoutState === "paid") {
+    // A settled payment is a result-recovery operation, not a new upload.
+    // Never require the original files again and never regenerate encryption.
+    const $btn = $("#btn-pay-confirm");
+    setPayBtnBusy($btn, true, "Recover drop");
+    try { NessPaymentCheckout.saveTx(activeBurnPaymentCheckout, tx); } catch (e) {}
+    Promise.resolve(burnReadCheckoutShareKey(activeBurnPaymentCheckout))
+      .then(function (shareKey) {
+        var replayForm = new FormData();
+        replayForm.append("plan", selectedPlanId);
+        replayForm.append("tx_hash", tx);
+        replayForm.append("intent_id", pendingIntentId);
+        return $.ajax({
+          url: "/api/burn/pay", method: "POST", data: replayForm,
+          processData: false, contentType: false,
+          headers: typeof ajaxHeaders === "function" ? ajaxHeaders() : {},
+        }).then(function (data) {
+          if (!data || !data.success) throw new Error((data && data.error) || "Drop recovery failed");
+          data.encryption_mode = data.encryption_mode || "unknown";
+          if (data.encryption_mode === "link") {
+            if (shareKey) {
+              data.link_key = shareKey;
+              data.path = burnSharePath(data.token, shareKey);
+            } else {
+              data.link_key_missing = true;
+            }
+          }
+          $btn.prop("disabled", false).text("Recover drop");
+          closePay();
+          if (data.link_key_missing) {
+            showActive(data);
+            toast("Payment recovered, but its original share key is unavailable. Restore your NESS Vault; do not pay again.", "err");
+            return;
+          }
+          return Promise.resolve(showActive(data)).then(function (saved) {
+            if (saved) {
+              try { NessPaymentCheckout.clear(activeBurnPaymentCheckout); } catch (e) {}
+              activeBurnPaymentCheckout = null;
+            } else {
+              toast("Drop recovered. Keep this page open and export your NESS Vault before leaving.", "warn");
+            }
+            toast("Previously fulfilled Burn drop recovered", "ok");
+          });
+        });
+      })
+      .catch(function (err) {
+        setPayBtnBusy($btn, false, "Recover drop");
+        toast((err && err.message) || "Drop recovery unavailable. Keep the same TXID; do not pay again.", "err");
+      });
     return;
   }
 
@@ -1791,6 +1982,7 @@ function payAndUpload() {
     toast("This plan does not support a passphrase", "warn");
     return;
   }
+  try { NessPaymentCheckout.saveTx(activeBurnPaymentCheckout, tx); } catch (e) {}
   const $btn = $("#btn-pay-confirm").each(function(){ setPayBtnBusy($(this), true); });
   $btn.each(function(){ $(this).text("Encrypting…"); });
   const plainFiles = filesForUpload();
@@ -1808,6 +2000,8 @@ function payAndUpload() {
       if (pw) fd.append("password", pw);
       fd.append("enc_meta", JSON.stringify(env.encMeta));
       $btn.each(function(){ $(this).text("Verifying…"); });
+      // This request carries the encrypted files. Do not auto-repeat a large
+      // upload; a lightweight pre-verification endpoint is required first.
       return $.ajax({
         url: "/api/burn/pay",
         method: "POST",
@@ -1838,11 +2032,18 @@ function payAndUpload() {
       toast("Payment verified · encrypted end-to-end", "ok");
       selectedFiles = [];
       renderFileList();
-      showActive(data);
+      Promise.resolve(showActive(data)).then(function (saved) {
+        if (saved) {
+          try { NessPaymentCheckout.clear(activeBurnPaymentCheckout); } catch (e) {}
+          activeBurnPaymentCheckout = null;
+        } else {
+          toast("Drop created. Secure local recovery did not finish; keep this page open and export your NESS Vault.", "warn");
+        }
+      });
       /* stay on /burn — public path is share link only */
-history.replaceState({}, "", "/burn");
+      history.replaceState({}, "", "/burn");
     })
-    .fail(function (xhr) {
+    .catch(function (xhr) {
       $btn.prop("disabled", false).text("Publish");
       let msg = "Verification failed";
       if (typeof navigator !== "undefined" && navigator.onLine === false) {
@@ -3152,6 +3353,7 @@ $(function () {
   // Paid NESS Burn Developer API. Secrets deliberately remain in page memory only;
   // never place license recovery secrets or bearer keys in local/session storage.
   let burnApiIntent = null;
+  let burnApiCheckout = null;
   let burnApiLicenseIsActive = false;
   let burnApiManagementBusy = false;
   const burnApiWebhooksEnabled = $("#burn-api-card").attr("data-webhooks-enabled") === "1";
@@ -3196,9 +3398,10 @@ $(function () {
       .toggleClass("is-error", !!isError);
   };
   const burnApiFriendlyError = (code) => ({
-    api_not_configured: "The developer API key pepper is missing or invalid. Sales remain closed until the operator provisions it.",
     api_disabled: "Developer API sales are disabled by the operator. Set BURN_API_ENABLED=1 only after the required secrets are provisioned.",
-    api_pricing_not_configured: "Set BURN_API_MONTH_PRICE_NCH to a positive NCH amount in the private server .env.",
+    api_sale_not_ready: "Developer API purchasing is paused. Review the exact server-side requirements listed above the purchase panel.",
+    api_not_configured: "The Developer API key pepper is unavailable. Check BURN_API_KEY_PEPPER in the project .env and restart NESS SUITE.",
+    api_pricing_not_configured: "The Developer API price is not configured in the private server settings.",
     api_upload_limits_invalid: "The configured per-drop cap, Burn Month plan and HTTP upload limit do not agree.",
     invalid_license_credentials: "The license ID or recovery secret is invalid.",
     payment_intent_expired_or_used: "This payment intent expired or was already used. Create a new intent.",
@@ -3221,7 +3424,7 @@ $(function () {
   async function burnApiPost(path, payload) {
     const response = await fetch(path, {
       method: "POST", credentials: "same-origin", cache: "no-store",
-      headers: { "Content-Type": "application/json", "Accept": "application/json" },
+      headers: { "Content-Type": "application/json", "Accept": "application/json", ...ajaxHeaders() },
       body: JSON.stringify(payload || {})
     });
     let data;
@@ -3304,15 +3507,28 @@ $(function () {
     }
     button.prop("disabled", true);
     burnApiIntent = null;
+    burnApiCheckout = null;
+    try {
+      const checkoutContext = license_id ? String(license_id) : "new";
+      burnApiCheckout = NessPaymentCheckout.begin("burn_api", "subscription", checkoutContext);
+    } catch (error) {
+      button.prop("disabled", false);
+      burnApiSetStatus(error.message || "Secure payment recovery storage is unavailable.", true);
+      return;
+    }
     burnApiLicenseIsActive = false;
     burnApiClearOneTimeCredentials();
     $("#burn-api-purchase-panel").prop("hidden", true);
     $("#burn-api-recovery-ack").prop("hidden", true);
     $("#burn-api-secret-saved").prop("checked", false);
     burnApiUpdateManagementControls();
-    burnApiSetStatus("Creating a unique NCH payment intent…", false);
+    burnApiSetStatus("Preparing your NCH subscription payment…", false);
     try {
-      const data = await burnApiPost("/api/burn/api/intent", license_id ? { license_id, license_secret } : {});
+      const data = await burnApiPost("/api/burn/api/intent", {
+        ...(license_id ? { license_id, license_secret } : {}),
+        checkout_key: burnApiCheckout.checkout_key
+      });
+      burnApiCheckout = NessPaymentCheckout.saveIntent(burnApiCheckout, data);
       burnApiIntent = { intent_id: data.intent_id, license_id: data.license_id };
       $("#burn-api-license-id").val(data.license_id || "");
       if (data.license_secret) {
@@ -3330,15 +3546,39 @@ $(function () {
         $("#burn-api-secret-saved").prop("checked", true);
       }
       $("#burn-api-address").text(data.pay_address || "—");
-      $("#burn-api-amount").text(Number(data.amount_nch || 0).toLocaleString() + " NCH");
-      $("#burn-api-payment-expiry").text("Intent expires: " + String(data.expires_at || "") + ". Send at least the displayed amount to this unique address. The intent cannot be extended.");
+      var exactBurnApiAmount = String(data.amount_nch == null ? "" : data.amount_nch);
+      if (!/^\d+$/.test(exactBurnApiAmount) || /^0+$/.test(exactBurnApiAmount)) throw new Error("Invalid exact NCH amount returned by payment service.");
+      $("#burn-api-amount").attr("data-amount-nch", exactBurnApiAmount).text(exactNch(exactBurnApiAmount) + " NCH");
+      const burnApiCheckoutState = NessPaymentCheckout.state(data);
+      const verifyButton = $("#btn-burn-api-verify");
+      verifyButton.prop("disabled", burnApiCheckoutState === "closed");
+      verifyButton.text(burnApiCheckoutState === "paid" ? "Recover verification" : burnApiCheckoutState === "recover" ? "Recover payment" : burnApiCheckoutState === "closed" ? "Verification unavailable" : "Verify payment");
+      $("#burn-api-payment-expiry").text(burnApiCheckoutState === "paid"
+        ? "Already settled. Re-submit the SAME original TXID to recover the result. Do not send another payment."
+        : burnApiCheckoutState === "recover"
+          ? "Expired for new transfers. The original xPub address remains bound to this intent. Submit the SAME TXID if you already paid. Do not send another payment."
+          : burnApiCheckoutState === "closed"
+            ? "This address cannot be safely recovered. Do not pay again; contact support with the original transaction details."
+            : "Intent expires: " + String(data.expires_at || "") + ". Send exactly the displayed NCH amount to this unique address.");
       $("#burn-api-purchase-panel").prop("hidden", false);
       burnApiUpdateManagementControls();
-      $("#burn-api-tx-hash").val("");
+      $("#burn-api-tx-hash").val(burnApiCheckout.tx_hash || "")
+        .off("input.paymentResume").on("input.paymentResume", function () {
+          try { NessPaymentCheckout.saveTx(burnApiCheckout, this.value); } catch (_) {}
+        });
+      if (burnApiCheckout.tx_hash) {
+        burnApiSetStatus("Previous transaction hash restored. Re-submit the same hash to recover the exact verification result; do not send another payment.", false);
+      }
       document.getElementById(data.license_secret ? "burn-api-recovery-result" : "burn-api-purchase-panel")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
       burnApiSetStatus(data.license_secret
-        ? "New license created. Save its recovery secret offline before paying; it cannot be displayed again by a later session."
-        : "Renewal intent created. Complete the NCH payment, then submit its transaction hash.", false);
+        ? "New license created or safely resumed. Save its recovery secret offline before paying; the secret is never stored in browser storage."
+        : burnApiCheckoutState === "paid"
+          ? "This payment is already settled. Submit the SAME original TXID to recover the result. Do not pay again."
+          : burnApiCheckoutState === "recover"
+            ? "The intent expired for new transfers. Submit the SAME original TXID if you already paid. Do not send another payment."
+            : burnApiCheckoutState === "closed"
+              ? "This intent cannot be safely recovered. Do not pay again; contact support with the original transaction details."
+              : "Renewal payment is ready. Send the exact NCH amount shown, then submit its transaction hash.", false);
     } catch (error) {
       burnApiSetStatus(error.message, true);
       toast(error.message, "err");
@@ -3356,6 +3596,7 @@ $(function () {
     let credentials;
     try { credentials = burnApiCredentials(); } catch (error) { burnApiSetStatus(error.message, true); return; }
     button.prop("disabled", true);
+    try { NessPaymentCheckout.saveTx(burnApiCheckout, tx_hash); } catch (_) {}
     burnApiSetStatus("Verifying the NCH transaction on-chain…", false);
     try {
       const data = await burnApiPost("/api/burn/api/verify", {
@@ -3369,6 +3610,8 @@ $(function () {
       burnApiLicenseIsActive = Number.isFinite(verifiedExpiry) && verifiedExpiry > Date.now();
       burnApiUpdateManagementControls();
       burnApiIntent = null;
+      try { NessPaymentCheckout.clear(burnApiCheckout); } catch (_) {}
+      burnApiCheckout = null;
       $("#burn-api-recovery-ack").prop("hidden", true);
       burnApiSetStatus(data.already_verified
         ? "This payment was already verified. Existing API keys were left unchanged. If the original one-time key response was lost, explicitly rotate keys to issue a replacement."
@@ -3698,6 +3941,8 @@ $(function () {
     const keys = (typeof TIERS === "object" && TIERS) ? Object.keys(TIERS) : [];
     if (keys.length) {
       renderPlans();
+      loadBurnCatalogPrices();
+      loadBurnApiNchPrice();
       return;
     }
     $.getJSON("/api/burn/tiers")
@@ -3706,6 +3951,8 @@ $(function () {
           window.TIERS = data.tiers;
         }
         renderPlans();
+        loadBurnCatalogPrices();
+        loadBurnApiNchPrice();
       })
       .fail(function () {
         toast("Unable to load plans", "err");
@@ -3845,7 +4092,7 @@ $(function () {
       if (err) { toast(err, "warn"); return; }
       // Re-enable if stuck from a previous interrupted publish
       $(this).prop("disabled", false);
-      if (Number(t.price_nch) > 0) openPay();
+      if (t.is_paid === true) { if (!t.price_nch) { toast("The current NCH price is unavailable. Please retry shortly.", "warn"); return; } openPay(); }
       else createFree();
     } catch (e) {
       toast("Publish failed to start — try again", "err");
@@ -3893,13 +4140,19 @@ $(function () {
       toast("No active drop to renew", "warn");
       return;
     }
-    if (!TIERS[selectedPlanId] || Number(TIERS[selectedPlanId].price_nch) <= 0) {
-      // pick first paid plan
+    if (!TIERS[selectedPlanId] || TIERS[selectedPlanId].is_paid !== true || !TIERS[selectedPlanId].price_nch) {
+      // Pick the first paid plan with a current NCH display quote.
       var keys = Object.keys(TIERS);
       for (var i = 0; i < keys.length; i++) {
-        if (Number(TIERS[keys[i]].price_nch) > 0) { selectedPlanId = keys[i]; break; }
+        var candidateAmount = String(TIERS[keys[i]].price_nch || "");
+        if (TIERS[keys[i]].is_paid === true && /^\d+$/.test(candidateAmount) && !/^0+$/.test(candidateAmount)) { selectedPlanId = keys[i]; break; }
       }
       renderPlans();
+    }
+    var selectedRenewAmount = String((TIERS[selectedPlanId] || {}).price_nch || "");
+    if (!TIERS[selectedPlanId] || TIERS[selectedPlanId].is_paid !== true || !/^\d+$/.test(selectedRenewAmount) || /^0+$/.test(selectedRenewAmount)) {
+      toast("No paid Burn plan has a current NCH quote. Please retry shortly.", "warn");
+      return;
     }
     burnRenewMode = true;
     openPay();

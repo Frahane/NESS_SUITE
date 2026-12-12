@@ -31,10 +31,13 @@ SKIP_DIRS = {
 SKIP_FILES = {
     ".env", "console_state.json", "burn_unlock_locks.json", "users.key.json",
     "ness-suite.pid", "nohup.out", ".coverage", "Thumbs.db", ".DS_Store",
+    "google-services.json",
 }
 SKIP_GLOBS = [
     ".env.*", "*.db", "*.db-wal", "*.db-shm", "*.sqlite", "*.sqlite3", "*.pem",
-    "*.key", "*.crt", "*.log", "*.pid", "*.sock", "*.py[cod]", "*.zip", "*.bak",
+    "*.key", "*.crt", "*.p8", "*.p12", "*.pfx", "*.jks", "*.keystore",
+    "*.mobileprovision", "*service-account*.json", "*.log", "*.pid", "*.sock",
+    "*.py[cod]", "*.zip", "*.bak",
     "*.bak_*", "*.old", "*.orig", "*.swp", "*~",
 ]
 KEEP = {".env.example"}

@@ -1,0 +1,2302 @@
+{
+  "release": "NESS SUITE M5.3.1.43 — Payment & Fulfillment Resilience Audit",
+  "release_date": "2026-12-07",
+  "base_release": "M5.3.1.42",
+  "source_archive": "NESS_SUITE_M5_3_1_42_POST_SETTLEMENT_DIAGNOSTIC_FIX_2026-12-07.zip",
+  "source_archive_sha256": "18537b5ec185415c5e87627eb5773c797ca6b29baf4eae808eb82684c3405336",
+  "package_root": "NESS_SUITE/",
+  "package_file_count_excluding_manifest": 446,
+  "package_bytes_excluding_manifest": 6490669,
+  "test_validation": {
+    "full_pytest": {
+      "passed": 710,
+      "skipped": 12,
+      "subtests_passed": 80,
+      "excluded_module": "tests/test_burn_download_quota.py",
+      "reason": "werkzeug.test unavailable in build environment; module explicitly excluded and not collected"
+    },
+    "focused_resilience_pytest": {
+      "passed": 173,
+      "skipped": 9
+    },
+    "native_node_tests": {
+      "passed": 98,
+      "failed": 0
+    },
+    "python_compile": "passed for modified Python modules",
+    "regressions": {
+      "fulfillment_commit_requires_exact_financial_receipt": true,
+      "fulfillment_replay_revalidates_receipt_and_anti_replay_claim": true,
+      "xpub_replay_checks_allocator_and_wallet_profile": true,
+      "voice_paid_replay_checks_receipt_and_purchase_ledger": true,
+      "burn_api_paid_replay_checks_receipt_and_claim": true,
+      "paid_invoice_replay_checks_merchant_receipt": true,
+      "paid_invoice_retention": true,
+      "backup_validates_address_credits_and_fulfillments": true,
+      "storage_uses_per_object_backend_without_fallback": true,
+      "expired_storage_download_is_denied_before_cleanup": true,
+      "local_storage_delete_is_strict": true,
+      "burn_and_storage_orphan_cleanup_use_24h_grace": true
+    }
+  },
+  "scope": {
+    "payment_acceptance_policy_changed": false,
+    "chain_confirmation_policy_changed": false,
+    "xpub_derivation_policy_changed": false,
+    "live_database_modified": false,
+    "live_transaction_sent_or_reverified": false,
+    "payment_fulfillment_integrity_changed": true,
+    "backup_validation_changed": true,
+    "storage_backend_routing_changed": true,
+    "local_orphan_cleanup_changed": true
+  },
+  "known_limits": [
+    "IPFS pin garbage collection remains operator-managed; automatic unpin is not safe until durable CID ownership/reference counting exists.",
+    "BURN download finishing-session coordination remains process-local; multi-worker deployments need a shared lease/registry for a distributed guarantee.",
+    "tests/test_burn_download_quota.py was not collected because werkzeug.test is unavailable in the build environment.",
+    "Node tests are source-level tests, not physical Android/iOS device qualification."
+  ],
+  "exclusions": [
+    ".env and private runtime configuration",
+    "SQLite databases and WAL/SHM files",
+    "*.nessbak backup archives",
+    "burn_data/, storage_data/, instance/ and uploads/ runtime/user data",
+    "Python bytecode and test/tool caches",
+    "private key/certificate material and local logs",
+    "local Open Graph images under static/og",
+    "generated Android/iOS build and derived-data directories"
+  ],
+  "manifest_note": "This manifest lists every packaged file except itself. SHA-256 values cover the exact file bytes packaged in the ZIP. The ZIP SHA-256 is in the adjacent sidecar.",
+  "files": [
+    {
+      "path": ".env.example",
+      "size_bytes": 16183,
+      "sha256": "d187140997dd2a661bb9da612e1fa68f8c40624a5a53c59004ce708e5b1fb8cc"
+    },
+    {
+      "path": ".gitignore",
+      "size_bytes": 5396,
+      "sha256": "f77f9a210ec6c9e1d11b9417bfed01a8bea42490781a47325c093118b96532a7"
+    },
+    {
+      "path": "NESS_SUITE_QR_CAMERA_PERMISSION_UNBLOCK_M5_3_1_3B_2026-11-28.json",
+      "size_bytes": 2915,
+      "sha256": "a2d9dceb8eb764c38e3e3fc69215f7fbbf3d9b01c704e658d23e63a8ceeca0aa"
+    },
+    {
+      "path": "NESS_SUITE_VOIP_QR_SCANNER_ANDROID_PERMISSION_HARDENING_M5_3_1_3A_2026-11-28.json",
+      "size_bytes": 3453,
+      "sha256": "ffac745083900cf9a60f331acdfb9abfb814b4ba0169107863293b98aad04188"
+    },
+    {
+      "path": "README.md",
+      "size_bytes": 64872,
+      "sha256": "a821570d60c0b636a3d2d45f3df856d8a7c30ababf7ca119a8104fd9103fe706"
+    },
+    {
+      "path": "app.py",
+      "size_bytes": 164552,
+      "sha256": "607994fbfd50d6e6aa98abd64fdefd89404bde463c5111dcf87b1d5fec7d52e7"
+    },
+    {
+      "path": "burn.py",
+      "size_bytes": 81911,
+      "sha256": "ee397712e50f7ff1395dc1fd0702baf1e3f0466db0bd4ef8bcc97895e15237e6"
+    },
+    {
+      "path": "burn_public_api.py",
+      "size_bytes": 161655,
+      "sha256": "80d9ec5dde4c1db7157000d18d1a975661cd55915491d1f35067cc2f0aef906d"
+    },
+    {
+      "path": "config.py",
+      "size_bytes": 24879,
+      "sha256": "296f2f39aaa481a66f7a3608a915f737b29cf3537fccb330f1d31cda4294ddf2"
+    },
+    {
+      "path": "console.py",
+      "size_bytes": 40670,
+      "sha256": "a6acefa2c653789aea9b521a9648532d29965cbfda0155cc06cdbc91da14719e"
+    },
+    {
+      "path": "docs/ANDROID_DRAWER_BORDER_DIAGNOSIS_2026-11-25.md",
+      "size_bytes": 4151,
+      "sha256": "970012af6a49c5453816d72f5bbc04cd1f927d77abda9676f5ff594557db4445"
+    },
+    {
+      "path": "docs/CONSOLE_NAV_AND_RELEASE_SLIMMING_2026-11-25.md",
+      "size_bytes": 2435,
+      "sha256": "6bfc10a56d38ab2b5f781307bbc953938366298af91d8ddf1b6f60a5670a6024"
+    },
+    {
+      "path": "docs/DEPLOY.md",
+      "size_bytes": 4452,
+      "sha256": "d333304e83ae51ded7209643f020451e548b0fb7eed2710a60d0ecd30e189871"
+    },
+    {
+      "path": "docs/FIBER_PAYMENT_ASSETS.md",
+      "size_bytes": 1833,
+      "sha256": "1f1adc8ba6928261a3ca2a90e2dcff2a0905fc56c42e728467e274b319d8f46a"
+    },
+    {
+      "path": "docs/HOME_BRANDING_AUDIT_2026-11-25.md",
+      "size_bytes": 7347,
+      "sha256": "5e77b74f3121fabfef11c9655e9802b5b543f37c134990898a87498a147f5838"
+    },
+    {
+      "path": "docs/HOME_HEADER_CONSOLE_STYLE_REFINEMENT_2026-11-25.md",
+      "size_bytes": 2751,
+      "sha256": "035a87ba4d9128bdddcd7d9f0532fed4d19c64f94511e4c49ae4a6df5da16885"
+    },
+    {
+      "path": "docs/JEFF_BUILD_MERGE_AUDIT_2026-11-25.md",
+      "size_bytes": 6231,
+      "sha256": "35519cf67db08c3772a5bfd3b8ecc600217d7e9826a5bb1764b9f6fffabfa22a"
+    },
+    {
+      "path": "docs/M5_3_1_17_OPTIONAL_DEPENDENCIES_AND_USER_ERROR_POLICY_2026-12-01.md",
+      "size_bytes": 4534,
+      "sha256": "84476ce26e349e7b641c604a42480a99f675330fb6aa405cdf06787de8a5722e"
+    },
+    {
+      "path": "docs/NATIVE_SUITE_SERVICE_NOTIFICATION_BRIDGE_M5_3_1_4_2026-11-29.md",
+      "size_bytes": 3780,
+      "sha256": "3d634649f39554c5c949740411465f1c66b1b0c3fc677fd40cd07c6fe40a0960"
+    },
+    {
+      "path": "docs/NCH_PAYMENT_SAFETY_REFINEMENT_2026-11-24.md",
+      "size_bytes": 4266,
+      "sha256": "060f6545b8dd9f4260e1d4610840cec8202b76260c3b691b723d00219812fe85"
+    },
+    {
+      "path": "docs/NCH_XPUB_ENGINE_IMPLEMENTATION_2026-11-24.md",
+      "size_bytes": 5754,
+      "sha256": "aa7767fb677b8bdc17b0886dea50a4d5855f272618186071bfe163e9074d5ff3"
+    },
+    {
+      "path": "docs/NCH_XPUB_PAYMENT_INTENT_INTEGRATION_2026-11-24.md",
+      "size_bytes": 9526,
+      "sha256": "ac8a1cbb74d204d9c364e7c7b06fac04aeaf680761629328771574ba98e0e451"
+    },
+    {
+      "path": "docs/NESS_BURN_DEVELOPER_PLATFORM_M5_3_1_9.md",
+      "size_bytes": 13802,
+      "sha256": "15d8599a811bcd9fe12a1914d5902bf837da090d5efc9b721864376d714dfe83"
+    },
+    {
+      "path": "docs/NESS_BURN_PUBLIC_API_M5_3_1_8.md",
+      "size_bytes": 14882,
+      "sha256": "43f6c6ecc1497f1a5b5fe8a8df2558a557d958fb93a2ec2d0a6388ba9ca8240e"
+    },
+    {
+      "path": "docs/NESS_BURN_PUBLIC_API_OPENAPI_3_1.json",
+      "size_bytes": 37599,
+      "sha256": "f88327f848f4bc6f77f4ef152dd1fc7826497108c14207ed6cbbde8d0e5a95e8"
+    },
+    {
+      "path": "docs/NESS_REDTEAM_AND_VOIP_UX_MERGE_2026-11-28.md",
+      "size_bytes": 11352,
+      "sha256": "16381dabde82890533bfadc91984ee8c3a2118f8b7665bfd9fdbadacbf970eeb"
+    },
+    {
+      "path": "docs/NESS_SUITE_ANDROID_NATIVE_PEERCONNECTION_M5_3_1_2026-11-27.md",
+      "size_bytes": 12376,
+      "sha256": "3e9b794ed66c19578020f9456681f19d9ac6d5bc7b5484b0af7dbf8f5db2d8c3"
+    },
+    {
+      "path": "docs/NESS_SUITE_ANDROID_NATIVE_WEBRTC_QUALIFICATION_HARNESS_M5_3_1_2_2026-11-28.md",
+      "size_bytes": 8125,
+      "sha256": "ea37e3b097965aa22761d0817106e257d1f805f29f06262da456a5e9f9421290"
+    },
+    {
+      "path": "docs/NESS_SUITE_ANDROID_NATIVE_WEBRTC_RUNTIME_GATE_M5_3_1_3_2026-11-28.md",
+      "size_bytes": 11477,
+      "sha256": "f6abe67c626c0729f7498fee806ca9dcf6cd3f084a91ad84e43343ba69ba50f8"
+    },
+    {
+      "path": "docs/NESS_SUITE_ANDROID_WEBRTC_PROTOCOL_HARDENING_M5_3_1_1_2026-11-27.md",
+      "size_bytes": 7789,
+      "sha256": "7cb2a3bb6715b56d5445ad27951a2db8926004ba342d29bf962a4a454ba4c0b2"
+    },
+    {
+      "path": "docs/NESS_SUITE_DEVICE_SETTINGS_AND_NOTIFICATIONS_AUDIT_M5_3_1_3C_2026-11-28.json",
+      "size_bytes": 4077,
+      "sha256": "1c629d78be47d7ec536f91e1c54ab37c9acbf6f4cc20afcfd43984fc95ce2527"
+    },
+    {
+      "path": "docs/NESS_SUITE_DEVICE_SETTINGS_AND_NOTIFICATIONS_AUDIT_M5_3_1_3C_2026-11-28.md",
+      "size_bytes": 13546,
+      "sha256": "9bdc5790acda14e198034a422336ed9b4d96aee233f77f449aa1eb482d6ff9b0"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_10_BURN_API_RUNTIME_HARDENING_2026-12-01.json",
+      "size_bytes": 3898,
+      "sha256": "f618698076f559dad70c944ff9fcd35159a794f6d1facd022895b16e3832c76d"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_10_BURN_API_RUNTIME_HARDENING_2026-12-01.md",
+      "size_bytes": 7829,
+      "sha256": "707d1845d36c4c4d02b26cd1d15547e5095b8de1c06b81caddb4b60e54b8bc54"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_11_BURN_API_DEVELOPER_UX_2026-12-01.json",
+      "size_bytes": 2801,
+      "sha256": "ffa0c1c532f446520790e116493428131dc0703f5bb2a0a4c661fa8adfab6d09"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_11_BURN_API_DEVELOPER_UX_2026-12-01.md",
+      "size_bytes": 6219,
+      "sha256": "f31b7fe7fd0cac32de07db163690f65604c61d330fa31ad85bdb1c6184683ef0"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_12_BURN_API_TRANSACTIONAL_ASSURANCE_2026-12-01.json",
+      "size_bytes": 3809,
+      "sha256": "cedf9379487bee711b98aaac24813e7bc6a1e534578b4194578c34d1a11981ac"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_12_BURN_API_TRANSACTIONAL_ASSURANCE_2026-12-01.md",
+      "size_bytes": 8603,
+      "sha256": "c6c78fdbe8c1d07da191c1faeccdca77c6d882c501f150e35bf4821adbd04d23"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_13_BURN_XPUB_FIBER_CHAIN_HARDENING_2026-12-01.json",
+      "size_bytes": 5511,
+      "sha256": "d0334b654a5ba0ecc846189046ab74c37cdf8287087d477d6f3281470d1b23b3"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_13_BURN_XPUB_FIBER_CHAIN_HARDENING_2026-12-01.md",
+      "size_bytes": 9193,
+      "sha256": "67295124e555f00d7a107d822e5347d37ca662ba74c94b72c55368146cc02d17"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_13_FIBER_XPUB_OPERATIONS_2026-12-01.md",
+      "size_bytes": 7973,
+      "sha256": "d9e9ac4d7881632f34fbec4676b21a16287e316c353efd85b11e3313946a1a4e"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_14_PUBLIC_EXPLORER_XPUB_2026-12-01.json",
+      "size_bytes": 4168,
+      "sha256": "ff8f34e00cfe57fdec360844a995a774bc8c58f22851d33cb6af6984b7a16303"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_14_PUBLIC_EXPLORER_XPUB_CONFIGURATION_2026-12-01.md",
+      "size_bytes": 10496,
+      "sha256": "90f94436a8a05b17a36a91413a6622c69616e2832729c779dfb566d4437c015a"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_15_PAYMENT_INTENT_RECOVERY_2026-12-01.json",
+      "size_bytes": 4578,
+      "sha256": "248f4ae965529102e3c238c8b616c843cabdf1763ac1bd944ee69a8cb2111ef6"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_15_PAYMENT_INTENT_RECOVERY_2026-12-01.md",
+      "size_bytes": 10174,
+      "sha256": "b375eb78bcb06be6ece8bc98496c6baf3c4e5bb30177ee7e27a1cdd04ca9989a"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_16_PAYMENT_INTENT_DIAGNOSTICS_XPUB_VALIDATOR_2026-12-01.md",
+      "size_bytes": 3729,
+      "sha256": "379b18580184927759bfc91284838393d95e9059993d17d969c968d63f37166d"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_17_OPTIONAL_DEPENDENCIES_USER_ERROR_PRIVACY_2026-12-01.md",
+      "size_bytes": 3325,
+      "sha256": "1f031cd07bf8ee96df4b2125923445743f4725fda96b8cf30f59997e81bb2e0a"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_18_WEBPUSH_TERMUX_XPUB_RUNTIME_2026-12-01.md",
+      "size_bytes": 7583,
+      "sha256": "665bc0d4cde04ff8d69682aa2460969d5d860574920d9d9812c4a3c535d82758"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_19_WEBPUSH_OPERATOR_PROVISIONING_DEVICE_SETTINGS_VPS_2026-12-01.md",
+      "size_bytes": 8061,
+      "sha256": "8fc82182b6b5aeb4c3456bcb9290ddd03c57fb31e7ebaa69186214fd47d51f65"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_20_TERMUX_WEBPUSH_PRIVATE_KEY_PERMISSIONS_2026-12-01.md",
+      "size_bytes": 5086,
+      "sha256": "ab31feb3d65dff992c8c7c91ee08be5c968bc10474f65f37210469cc82279433"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_21_EXTERNAL_PROJECT_PRIVATE_SECRETS.md",
+      "size_bytes": 3236,
+      "sha256": "dc80743aae81bf6352ca3b36b849ad52016d30f6a1b945774b2f974eb6512c55"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_21_EXTERNAL_PROJECT_PRIVATE_SECRETS_2026-12-01.md",
+      "size_bytes": 4651,
+      "sha256": "c3181abdc8ad49a9c7f2a1a8b34c1efb5a78f4d4bc36f847345a71bfe3fbe393"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_22_FIBER_SOURCE_BOUND_PAYMENT_PUSH_DIAGNOSTICS_2026-12-02.json",
+      "size_bytes": 4983,
+      "sha256": "55b2466537bb888860de09986eab23afefb2a7393638ef08580ce694657975dd"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_22_FIBER_SOURCE_BOUND_PAYMENT_PUSH_DIAGNOSTICS_2026-12-02.md",
+      "size_bytes": 9650,
+      "sha256": "189cec6603a17485698f461a92b835130bfa5cadcf2d536a915515311c63d0e7"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_23_VOIP_QR_AUDIO_SOCIAL_PREVIEW_2026-12-02.json",
+      "size_bytes": 5415,
+      "sha256": "744438c468e687a83188b64cb781ddcbbdb6b244be2fbe385cd054e7d7be9ae7"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_23_VOIP_QR_AUDIO_SOCIAL_PREVIEW_2026-12-02.md",
+      "size_bytes": 6806,
+      "sha256": "e01d8536950bcc49ca9dd154dd13a01b818f32a574b988380f25e2c46eb73ae5"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_24_ANDROID_DOZE_VOIP_QR_PAYMENT_QR_2026-12-02.md",
+      "size_bytes": 8856,
+      "sha256": "342637775b50e08550125611724a1d6871d7f4a1d080f372c3c9e0a497dbe70f"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_25_WEBPUSH_REPEAT_ALERT_HARDENING_2026-12-02.md",
+      "size_bytes": 6663,
+      "sha256": "3a6380d7373e9dc60d35c11c0f64eb701229f1725aab576814e37134a142ffc1"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_26_WEBPUSH_ALERT_RETRY_CALL_CANCEL_RECOVERY_2026-12-02.md",
+      "size_bytes": 6813,
+      "sha256": "e7b4ed9c33820ffea329b564f6784574b7ce4cdf1ad9b3c54b1e2610fd545bdd"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_27_PWA_CALL_READINESS_AND_PUSH_HANDOFF_2026-12-03.md",
+      "size_bytes": 9054,
+      "sha256": "de330e1826d941d11964fe9b406cdc74acaff93bc4b6ee26c7f15690c247fdf8"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_28_THREE_SECOND_WEBPUSH_RING_ALERTS_2026-12-03.md",
+      "size_bytes": 6579,
+      "sha256": "a9a3085ba6f5eebf24bdd83fa79091774d8108a6ea7ab70e795366a2ab3e6131"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_29_UI_BOOTSTRAP_AND_NO_SCREEN_WAKE_LOCK_2026-12-03.md",
+      "size_bytes": 2493,
+      "sha256": "28aa92193298429818392b2d0838e777eef217e8f78bb2927a4c4f53e3137043"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_30_DEVICE_NOTIFICATION_GUIDANCE_2026-12-03.md",
+      "size_bytes": 7047,
+      "sha256": "d0d32e66fae30159b575837f78d8debd0baa09f82ba44f24b9c31c9b6b945ebd"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_32_DEVICE_SETTINGS_PERSISTENT_ALERT_STATE_2026-12-04.md",
+      "size_bytes": 4367,
+      "sha256": "8bfbdcf09ac83f6d3d555cee9a83c7bdce0e529d8169e6c47421ea13990d744f"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_33_NOTIFICATION_PERMISSION_OWNERSHIP_2026-12-04.md",
+      "size_bytes": 3580,
+      "sha256": "3951cb06bdaf9ace13060864e459797c629f803bc133dc795b206c9446362104"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_34_VOIP_BACKGROUND_FOREGROUND_HANDOFF_2026-12-05.md",
+      "size_bytes": 7679,
+      "sha256": "3fa92201d5e70474b70dbfb026551af2e755f58ba57278ced1f5df16e4e73303"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_35_PAYMENT_VERIFICATION_QR_RECOVERY_2026-12-05.md",
+      "size_bytes": 5320,
+      "sha256": "c870c391f63f8568d35f68775c57a839f2d0e2e3f51b77c5669bd88b1decd608"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_36_PAYMENT_402_DIAGNOSTICS_2026-12-05.md",
+      "size_bytes": 2975,
+      "sha256": "443d12751f55f68f5f5686c9e19e7923dc50a181e234ac89e0eae811bd9cd043"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_37_PERMANENT_PAYMENT_INTENT_LEDGER_2026-12-06.md",
+      "size_bytes": 4930,
+      "sha256": "78cb2a4dcbcffdd4e69b430996d5da629eb8e9a2c1797f13c3515e62986337b7"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_38_PAYMENT_CHECKOUT_CONTINUITY_2026-12-06.md",
+      "size_bytes": 11202,
+      "sha256": "6a6d625c565754bc855366407a60f4dd6deaee78483dafc0ba23876f2472df5b"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_39_FAST_FINALITY_PAYMENT_RECOVERY_2026-12-06.md",
+      "size_bytes": 7535,
+      "sha256": "dd1dd32973948f4604b33c5e91acdc5757a3167f0aeaa483ddcb1c1d7bdaf37a"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_41_SOURCE_BOUND_LATE_XPUB_RECOVERY_2026-12-07.md",
+      "size_bytes": 6665,
+      "sha256": "ebd81b35b593853352eea7cad897b88c92ec02e7f2eac141b8d4651896ba6f52"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_42_POST_SETTLEMENT_DIAGNOSTIC_FIX_2026-12-07.md",
+      "size_bytes": 6170,
+      "sha256": "54d155b81f5ea832126a54ab99cac66b9478755d2f31cd8e5cf40a819b51bd7d"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_43_PAYMENT_FULFILLMENT_RESILIENCE_2026-12-07.md",
+      "size_bytes": 8590,
+      "sha256": "22520becdf5e7850b3297db5f280ee44e03d230fe718fcfe991d9405e58c7dbf"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_4A_R1_DEVICE_SETTINGS_BURN_NEWSREADER_2026-11-30.md",
+      "size_bytes": 8508,
+      "sha256": "1e236ed6c9dafe33dc0ddc18233225ef0a8867a42db0e0c1a459f8341e22feb6"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_4B_IOS_NATIVE_SUITE_APNS_2026-11-30.md",
+      "size_bytes": 11323,
+      "sha256": "101d70991ba06a628f3628f81bb6d78fee14017c87562aa9c142378197fe6d36"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_4C_NATIVE_DELIVERY_RECEIPTS_2026-11-30.md",
+      "size_bytes": 10023,
+      "sha256": "b4ffb421bfb66fa870af07e6a4d684da061b6104b17107069e41d9d4cd0dbb95"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_4D_NATIVE_DELIVERY_RACE_AND_TOKEN_LIFECYCLE_2026-11-30.md",
+      "size_bytes": 9568,
+      "sha256": "21808285c5eec19af3f21f51e6bbee1894ad91dd841754fbdb1be3711b23c1a3"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_5_NATIVE_NOTIFICATION_INTELLIGENCE_2026-11-30.md",
+      "size_bytes": 10880,
+      "sha256": "2e94b9653e3455646bc6f4384305e8eaa1169653f800ae36561eee52ad306fc3"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_6_NATIVE_RELEASE_QUALIFICATION_RUNTIME_ASSURANCE_2026-11-30.md",
+      "size_bytes": 9889,
+      "sha256": "3c132c90517168af83a358be3fbdd3a220b7410d6df05bd7ccc93d63f4142196"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_7_PRODUCTION_RUNTIME_HARDENING_2026-11-30.md",
+      "size_bytes": 10986,
+      "sha256": "b57a139f8158aa72a361a244b9ebb8368b9d0a4ef215d4f4eeaa1c4743241cb2"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_8_BURN_PUBLIC_API_MONTH_TECHNICAL_REPORT_2026-11-30.md",
+      "size_bytes": 10076,
+      "sha256": "85aad4a1569b866e728767eaba85574572223e93ba87ca133b9cd3d5d95b6393"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_8_R1_BURN_API_UI_ENV_CONFIGURATION_2026-11-30.md",
+      "size_bytes": 9654,
+      "sha256": "4ac85c0493dd3705cd9855cf78feef6fbae928c787dbe8bb66d72b60cab607d7"
+    },
+    {
+      "path": "docs/NESS_SUITE_M5_3_1_9_BURN_DEVELOPER_PLATFORM_2026-12-01.md",
+      "size_bytes": 6041,
+      "sha256": "d82b2228999aa0c2f0cdf5a349948c92802d3b54fc208e4371347cfaeaaa2c49"
+    },
+    {
+      "path": "docs/NESS_SUITE_NATIVE_CALL_ALERT_ENGINE_M4_3_M4_4_2026-11-26.md",
+      "size_bytes": 10980,
+      "sha256": "00a7d1405ddfdb23091726d4d6f6d03ea2407b83488303496ee27a886f16c091"
+    },
+    {
+      "path": "docs/NESS_SUITE_NATIVE_IDENTITY_PUSH_CONTROL_PLANE_M3_2026-11-26.md",
+      "size_bytes": 13712,
+      "sha256": "7e8a88998ae17798ca069a28a26ead4ec5c63c68460402c3840a4c90606e2822"
+    },
+    {
+      "path": "docs/NESS_SUITE_NATIVE_MEDIA_SESSION_LIFECYCLE_M5_1_2026-11-27.md",
+      "size_bytes": 8514,
+      "sha256": "cdf775d0f9d8fd70255a4d6bacbf2f7e328cf9613d7a1cb876d97b23fc9d07cd"
+    },
+    {
+      "path": "docs/NESS_SUITE_NATIVE_PUSH_DELIVERY_M4_2026-11-26.md",
+      "size_bytes": 4535,
+      "sha256": "1d8f67852a7b330edc7afc66e0251b44a2a3b09d8ab126ca5fe70595a9813565"
+    },
+    {
+      "path": "docs/NESS_SUITE_NATIVE_SERVICE_NOTIFICATION_BRIDGE_M5_3_1_4_2026-11-29.json",
+      "size_bytes": 1703,
+      "sha256": "f2803ba9e3bdfb3bdbaf1001cbaed276a4ca3fa48a9cca736661022d77036075"
+    },
+    {
+      "path": "docs/NESS_SUITE_NATIVE_SHELL_M2_2026-11-26.md",
+      "size_bytes": 8683,
+      "sha256": "ee7a10da5674d9928a33a7d0fd953a11babb5e14723190282c4f753209f84b68"
+    },
+    {
+      "path": "docs/NESS_SUITE_NATIVE_SUITE_NOTIFICATION_BRIDGE_M5_3_1_4A_2026-11-29.json",
+      "size_bytes": 3117,
+      "sha256": "9d024e30da7c9a918fcfa2db117046f2d184b8e675c2fcc04141a6c3a927fb12"
+    },
+    {
+      "path": "docs/NESS_SUITE_NATIVE_SUITE_NOTIFICATION_BRIDGE_M5_3_1_4A_2026-11-29.md",
+      "size_bytes": 11033,
+      "sha256": "2f092392e8b39c4e78a52989bca4552fe8c55252807c749e4e4ed9bc06cc87a2"
+    },
+    {
+      "path": "docs/NESS_SUITE_NATIVE_WEBRTC_ENGINE_FOUNDATION_M5_2_2026-11-27.md",
+      "size_bytes": 8160,
+      "sha256": "fd854fa3066ff3b253b1a157bc20bf7fdde36e7d5e6ba1e654590ad7dd7541d7"
+    },
+    {
+      "path": "docs/NESS_SUITE_PLATFORM_BRIDGE_IMPLEMENTATION_2026-11-26.md",
+      "size_bytes": 5987,
+      "sha256": "74aa00e60aedc428a3c3751448ef61bb0eb60f831c6cacabb50a2a1140103e35"
+    },
+    {
+      "path": "docs/NESS_SUITE_PWA_CONTINUITY_AND_NOTIFICATIONS.md",
+      "size_bytes": 16457,
+      "sha256": "40c597ce676feedb1cd07702cdedb5aaf1720b727070241fb6e7db1ab2cf7fb3"
+    },
+    {
+      "path": "docs/NESS_SUITE_PWA_HOME_LAUNCH_2026-11-25.md",
+      "size_bytes": 2077,
+      "sha256": "552b8cc9eec2f987c0faea758e2671e7781cfba87eae8381994edc653744b90a"
+    },
+    {
+      "path": "docs/NESS_SUITE_QR_CAMERA_PERMISSION_UNBLOCK_M5_3_1_3B_2026-11-28.md",
+      "size_bytes": 7758,
+      "sha256": "78c570f2312091a67117c2488a8f6bce7cd0788829ce45fc402fe6488d5c6e84"
+    },
+    {
+      "path": "docs/NESS_SUITE_VOIP_CONTACT_LAUNCH_QR_UX_REFINEMENT_2026-11-28.json",
+      "size_bytes": 2375,
+      "sha256": "ff4c40367d81b3868d49b817402fa63f4caeb87f43313c2ebf50b05aebff5b8b"
+    },
+    {
+      "path": "docs/NESS_SUITE_VOIP_CONTACT_LAUNCH_QR_UX_REFINEMENT_2026-11-28.md",
+      "size_bytes": 7725,
+      "sha256": "8e600c10846cf5ddd3eadfd40dc45690276e18372c91f79332d95a002f6a157a"
+    },
+    {
+      "path": "docs/NESS_SUITE_VOIP_QR_SCANNER_ANDROID_PERMISSION_HARDENING_M5_3_1_3A_2026-11-28.md",
+      "size_bytes": 6426,
+      "sha256": "50d8def99bffd9f0f646453e94308157e091e20dc6b1e9d8574667101cc897d3"
+    },
+    {
+      "path": "docs/NESS_VOICE.md",
+      "size_bytes": 34497,
+      "sha256": "b9ed159b7d7bd3f8c417a25a00450b6c599b3602d1348b51eb976260d67fa3e4"
+    },
+    {
+      "path": "docs/NESS_VOICE_AUDIBLE_ALERTS_ANDROID_2026-11-25.md",
+      "size_bytes": 12342,
+      "sha256": "e565142688908a33e1c75789fea26ddd12ef0af90e1e1d38bb3fce0f4b77b51f"
+    },
+    {
+      "path": "docs/NESS_VOICE_AUDIBLE_ALERT_HARDENING_REPORT_2026-11-25.md",
+      "size_bytes": 5865,
+      "sha256": "85398766d876e491338044a1ca118a17dd756388ac8870556c594f38bb980c62"
+    },
+    {
+      "path": "docs/NESS_VOICE_CALL_PRESENTATION_AND_UI_2026-11-25.md",
+      "size_bytes": 7991,
+      "sha256": "ea8c6334264df45fa91ff502ecd96ee06e3ecfc3088fdd8b04204542eb952d8f"
+    },
+    {
+      "path": "docs/NESS_VOICE_CONTINUITY_ENGINE.md",
+      "size_bytes": 8499,
+      "sha256": "88c542d4f9cb76f257ed7ee4aee9bd7b796223698d7cc19fe277749d465b1958"
+    },
+    {
+      "path": "docs/NESS_VOICE_HISTORY_AND_XPUB_AUDIT_2026-11-24.md",
+      "size_bytes": 6876,
+      "sha256": "aef48fcb957525da6b9dc717fb17125fed01b82f140c692b8fc6a0f02295437c"
+    },
+    {
+      "path": "docs/NESS_VOICE_IDENTITY_AND_PURCHASE_SAFETY.md",
+      "size_bytes": 16111,
+      "sha256": "3e4c3ce70b0ff0542a59de4b526fb56068905ef27b935cf2e6c5189cb632bf58"
+    },
+    {
+      "path": "docs/NESS_VOICE_IDENTITY_RECOVERY_HARDENING_2026-11-25.md",
+      "size_bytes": 7511,
+      "sha256": "6020fe33a914a202148292a77b2f2d081fb0858ac741639836c9f843730e916c"
+    },
+    {
+      "path": "docs/NESS_VOICE_PUSH_OPERATIONS.md",
+      "size_bytes": 12051,
+      "sha256": "605c5d3689b4e83909b6cdb9a349288bd09552a19824916e836a296c0b3f43c5"
+    },
+    {
+      "path": "docs/NESS_VOICE_PWA_INSTALL_PERMISSION_UI.md",
+      "size_bytes": 3648,
+      "sha256": "37f676b0aa74631af9379869d88c3ea27ae088a0f1d9786aabc685c02ca92940"
+    },
+    {
+      "path": "docs/PAYMENTS.md",
+      "size_bytes": 30988,
+      "sha256": "358d95612e5998200e5f1699658b3b18d92f0c622f0e2f3b1534fa8617d43063"
+    },
+    {
+      "path": "docs/SUITE_DRAWER_ANDROID_PAINT_HARDENING_2026-11-25.md",
+      "size_bytes": 2937,
+      "sha256": "0d11d9bed35d251e23e34114b34103197973f560e6dbb116fcaca6d6eef06c4a"
+    },
+    {
+      "path": "docs/UPDATE_2026-11-24.md",
+      "size_bytes": 3400,
+      "sha256": "e8ca0c3998ffb84035c473271c4a150e55ea27de157bad0e2a27c22619f7bf69"
+    },
+    {
+      "path": "docs/UPDATE_2026-11-24_CSP_PWA_UI_FIX.md",
+      "size_bytes": 3107,
+      "sha256": "ebfd39944d0e7ea1ad65419a68bfe502e40ddfa2ba2674a69123aaaaeb735882"
+    },
+    {
+      "path": "docs/UPDATE_2026-11-24_UI_AUDIT_REFINEMENTS.md",
+      "size_bytes": 4262,
+      "sha256": "15091df80f35c7e1a830e9bf0e8abd4c79829e25fe46669907e4ac8bea852556"
+    },
+    {
+      "path": "docs/UPDATE_2026-11-24_UI_UX_CALL_MANAGER.md",
+      "size_bytes": 3365,
+      "sha256": "0af0f9ec7ac63befb04920ea394878715fbd5d862534d91d100837bd4507cd1e"
+    },
+    {
+      "path": "docs/VOIP_ARCHITECTURE_REVIEW_NOTES_2026-11-25.md",
+      "size_bytes": 9844,
+      "sha256": "e0c5280d7a1a5f2ccd19acf086466b141ddd9f04faa0313b9904ee3d376af412"
+    },
+    {
+      "path": "docs/diagnostics/ness-diag-original.js",
+      "size_bytes": 9922,
+      "sha256": "7b6d135475638258e133aff9ef5d782efb301082968842183c853d364f61e53f"
+    },
+    {
+      "path": "docs/diagnostics/ness-diag.js",
+      "size_bytes": 9923,
+      "sha256": "57f83aae438b14051fc2ea3359dc5c213be4eac4c63e9cb8f6d851750a12f079"
+    },
+    {
+      "path": "docs/native/NESS_ANDROID_WEBVIEW_CAMERA_PERMISSION_AND_M5_3_1_3A.md",
+      "size_bytes": 1020,
+      "sha256": "a083ad7c849aad01a03fad6c16c5cba0f693b5966c5576d31101234631574fce"
+    },
+    {
+      "path": "examples/ness_burn_api_client.py",
+      "size_bytes": 8843,
+      "sha256": "049373a52b13c7b268db875696b93a11da7f5bef210f8eb72fde874db1cff4ce"
+    },
+    {
+      "path": "examples/ness_burn_sandbox_client.py",
+      "size_bytes": 2992,
+      "sha256": "4ce25d0604fa0f27ea7ffcedd079a1aba7f048a9a729c48dfd1b5a52049948aa"
+    },
+    {
+      "path": "examples/ness_burn_webhook_receiver.py",
+      "size_bytes": 6509,
+      "sha256": "0fef54938e7b58a11af18c087b2a13953e8cf51a8d9637d65ecaafeb80066ab1"
+    },
+    {
+      "path": "fiber_payment_assets.py",
+      "size_bytes": 3101,
+      "sha256": "61ab3aa5f2d7277e18cd2089c843a96d01aaf350aee7620dc8941f73d34dadbe"
+    },
+    {
+      "path": "invoice.py",
+      "size_bytes": 35958,
+      "sha256": "0abb2de9728c1d9d0759ca7f6e11d93044de249658a4ce8620efcde25dbbc5b3"
+    },
+    {
+      "path": "native/.env.example",
+      "size_bytes": 865,
+      "sha256": "3f74728ee7204490ef968d41cb16d91f87001014a900695a7c8be2bc4b11c2c4"
+    },
+    {
+      "path": "native/.gitignore",
+      "size_bytes": 797,
+      "sha256": "1fd0bd426ddd68059e6d55bbffefb8cee356b169c769153ae2ae92c4536b6b66"
+    },
+    {
+      "path": "native/README.md",
+      "size_bytes": 33105,
+      "sha256": "dcdb9eaca37a45480558a1cb5a98656065daac8a113ae62209569fc8488167d4"
+    },
+    {
+      "path": "native/android/app/build.gradle",
+      "size_bytes": 3971,
+      "sha256": "88a596e6cdc657a2a956e0dd7a6b5999663de51b25ea8cd5f3fd9e85cb799bc5"
+    },
+    {
+      "path": "native/android/app/proguard-rules.pro",
+      "size_bytes": 153,
+      "sha256": "183599d31fd8c5dc1e65f841dc24a6532add5da3d98199283af50658a4cf16ac"
+    },
+    {
+      "path": "native/android/app/src/androidTestNativeWebRtc/java/network/privateness/nesssuite/NativeWebRtcRuntimeQualificationTest.java",
+      "size_bytes": 8664,
+      "sha256": "0595b368a37aa2a4ef47e41ca80d1f80b7cdc65af08087b6b02b90fe028e6284"
+    },
+    {
+      "path": "native/android/app/src/main/AndroidManifest.xml",
+      "size_bytes": 3207,
+      "sha256": "6e9b111884da9a7fcd754416c543e93953a3225c380c2bf600701b26bd1393d8"
+    },
+    {
+      "path": "native/android/app/src/main/java/network/privateness/nesssuite/CallActionReceiver.java",
+      "size_bytes": 1816,
+      "sha256": "cf1bc5558cb15c0844025e0d7268e05a35a566089f51a4bec2dba94675c1ab18"
+    },
+    {
+      "path": "native/android/app/src/main/java/network/privateness/nesssuite/CallAlertExpiryReceiver.java",
+      "size_bytes": 745,
+      "sha256": "c8a60b2689db9221b84bd9d1084f68b6d9d02f75c511d5d047e8a64145afecf2"
+    },
+    {
+      "path": "native/android/app/src/main/java/network/privateness/nesssuite/IncomingCallMessagingService.java",
+      "size_bytes": 5329,
+      "sha256": "d842a2b9f20a6f289d3c2443c1b725db9d23fd037bd031424ce13780b647806c"
+    },
+    {
+      "path": "native/android/app/src/main/java/network/privateness/nesssuite/MainActivity.java",
+      "size_bytes": 52919,
+      "sha256": "57fef6b6933723db8255933f5d2659bc35acf2376804c7e94804cc2ff698127b"
+    },
+    {
+      "path": "native/android/app/src/main/java/network/privateness/nesssuite/NativeCallAlertService.java",
+      "size_bytes": 27405,
+      "sha256": "f6c50b7f121f86c8853450ed19f21e4a4870c617209f73b4527a11007d73c6a5"
+    },
+    {
+      "path": "native/android/app/src/main/java/network/privateness/nesssuite/NativeCallMediaSessionService.java",
+      "size_bytes": 9555,
+      "sha256": "e5bb5ca295ceae8bbe65c0c731863e70423c829bdd527da73285fb6bb522724f"
+    },
+    {
+      "path": "native/android/app/src/main/java/network/privateness/nesssuite/NativeDeviceIdentity.java",
+      "size_bytes": 26479,
+      "sha256": "cf9f0403164dad2482aad4a8d33332b0688f9705f779463d5b5cee66bcfccccc"
+    },
+    {
+      "path": "native/android/app/src/main/java/network/privateness/nesssuite/NativePushRegistrar.java",
+      "size_bytes": 9636,
+      "sha256": "bbbe1c7ac58b2bbcd9de9a27ab4ef33151dbe3ade936ee1b68d0bcd2a0da70d1"
+    },
+    {
+      "path": "native/android/app/src/main/java/network/privateness/nesssuite/NativePushRegistrationJob.java",
+      "size_bytes": 1892,
+      "sha256": "ab78f241bde6960fd166b3004a90c393e15f319796e68614f97f9e5cd476a5b5"
+    },
+    {
+      "path": "native/android/app/src/main/java/network/privateness/nesssuite/NativeSuiteNotificationRegistrar.java",
+      "size_bytes": 39003,
+      "sha256": "099af017d5f903dedaa33afd68b4a5dee5ceeee21e8c0dc446ffeb9d8a33608f"
+    },
+    {
+      "path": "native/android/app/src/main/java/network/privateness/nesssuite/SuiteNotificationContract.java",
+      "size_bytes": 3220,
+      "sha256": "ce080429f33e1770b62dd0a4b4a3fcca249ba3d73ca6858440bba2c7f9bc6a95"
+    },
+    {
+      "path": "native/android/app/src/main/java/network/privateness/nesssuite/SuiteNotificationPresenter.java",
+      "size_bytes": 3576,
+      "sha256": "67960e973b3d20b2d1abc3f1287f4e5ee70db4b011280b9dd67613f65384d38f"
+    },
+    {
+      "path": "native/android/app/src/main/res/drawable-nodpi/ness_launch_mark.png",
+      "size_bytes": 32980,
+      "sha256": "f02785ab9cdffd35f609cffc6b5d3f8216fe49070e80c2ad0ef5277a1ecd35ec"
+    },
+    {
+      "path": "native/android/app/src/main/res/drawable-nodpi/ness_suite_mark.png",
+      "size_bytes": 51787,
+      "sha256": "2a137e7e2950bdbd7215b49659186f9a2b3617a0a35d2fd113b435683e31e953"
+    },
+    {
+      "path": "native/android/app/src/main/res/drawable-nodpi/ness_voice_notification_large.png",
+      "size_bytes": 15625,
+      "sha256": "54a16542ba06b2f6b6b9eea6eab4a99ec7645dd6b082d8086826f39eff6516c4"
+    },
+    {
+      "path": "native/android/app/src/main/res/drawable-nodpi/ness_voice_notification_small.png",
+      "size_bytes": 5293,
+      "sha256": "1768792440d2858c0522d0e508f2bf548bf78c8121ad59c79566be18fee4f287"
+    },
+    {
+      "path": "native/android/app/src/main/res/drawable/ness_launch_screen.xml",
+      "size_bytes": 381,
+      "sha256": "ae109d0ffc96f23632b688709e40402ab28ae7a41981f595f30b298f871d3f17"
+    },
+    {
+      "path": "native/android/app/src/main/res/values/colors.xml",
+      "size_bytes": 121,
+      "sha256": "3f058814a66cf15c21331428fb80194c837633e123d41cccb67ab2b1bf16d431"
+    },
+    {
+      "path": "native/android/app/src/main/res/values/styles.xml",
+      "size_bytes": 601,
+      "sha256": "93205cac8cf6f2cc08cf04960cf77c18051da9ba0de05a3056a9eb7e3e24de25"
+    },
+    {
+      "path": "native/android/app/src/main/res/xml/network_security_config.xml",
+      "size_bytes": 254,
+      "sha256": "dbc726438a7e99c69fdfc39146cd51ef8300dacb236843bbce3ecd2a1712a80f"
+    },
+    {
+      "path": "native/android/app/src/nativeWebRtc/java/network/privateness/nesssuite/NativeWebRtcCallSession.java",
+      "size_bytes": 46586,
+      "sha256": "46599bd9f84ffd9997fdc18a5a1a993dde8e497e6cd0d7b7bf93629e7cb40290"
+    },
+    {
+      "path": "native/android/app/src/nativeWebRtc/java/network/privateness/nesssuite/NativeWebRtcEngine.java",
+      "size_bytes": 6934,
+      "sha256": "c71937abfa8d9e2bb229a01b0dd277f0d1aa2575994b0dcfb7cb05f5c802e9ad"
+    },
+    {
+      "path": "native/android/app/src/nativeWebRtc/java/network/privateness/nesssuite/NativeWebRtcProtocolValidator.java",
+      "size_bytes": 12720,
+      "sha256": "dcbce32b4cb2a5ea03e10108e15ea3cc74f43c3edb113ec89f821dd9bec775a4"
+    },
+    {
+      "path": "native/android/build.gradle",
+      "size_bytes": 142,
+      "sha256": "3dc4aebf3c4994eaeabfd2523116644488975a9c899f8ecc51de600a2b06fa57"
+    },
+    {
+      "path": "native/android/gradle.properties",
+      "size_bytes": 252,
+      "sha256": "57e4727d00ac7515f1893c10a50c339f7ca6a9699cb9db6fa91c2f1721ff6783"
+    },
+    {
+      "path": "native/android/settings.gradle",
+      "size_bytes": 329,
+      "sha256": "66f6820e138b07caf5cac1baad22a9a098b52a5d3df3754520ea4b8d9eb7f0ed"
+    },
+    {
+      "path": "native/docs/qualification/M5_3_1_2_ANDROID_NATIVE_WEBRTC_QUALIFICATION.json",
+      "size_bytes": 2908,
+      "sha256": "7f35756687b4d7a958dfd95fec34429e96ef0dad56e5ae672989df169bb0f484"
+    },
+    {
+      "path": "native/docs/qualification/M5_3_1_3_ANDROID_NATIVE_WEBRTC_RUNTIME_GATE.json",
+      "size_bytes": 3895,
+      "sha256": "f343ad9bd646f525f6fc20788237a613f6220c23ffab5c6230f02012381b7b92"
+    },
+    {
+      "path": "native/docs/qualification/M5_3_1_6_DEVICE_RUNTIME_MATRIX_TEMPLATE.json",
+      "size_bytes": 12740,
+      "sha256": "6be4097f92e5d5671cd8a6969b162044937a131fb446f499ec75455f4c8caf62"
+    },
+    {
+      "path": "native/docs/qualification/NESS_SUITE_M5_3_1_6_RUNTIME_QUALIFICATION_2026-11-30.json",
+      "size_bytes": 9462,
+      "sha256": "974ef40098b75fbfbc26db4fb6e5282a62eb1327b3c028cb37ad25e70efe2c5c"
+    },
+    {
+      "path": "native/ios/Config/Native.xcconfig.example",
+      "size_bytes": 239,
+      "sha256": "d5894d5c4c3f90a868f27f33bc1320bd5c077a711383b781b7fcd6e61fbf8a88"
+    },
+    {
+      "path": "native/ios/NESS_SUITE.xcodeproj/project.pbxproj",
+      "size_bytes": 12651,
+      "sha256": "e909ad4d413516ddc8a6c3a2b000a7cf1fb35c0e2340ce698428bc9a969e12b8"
+    },
+    {
+      "path": "native/ios/NESS_SUITE.xcodeproj/xcshareddata/xcschemes/NESS_SUITE.xcscheme",
+      "size_bytes": 2178,
+      "sha256": "2ba1e58709e18b3ae4ed5fc24198a3b8f9e8f38f24db7f19fff2966d998270f1"
+    },
+    {
+      "path": "native/ios/NESS_SUITE/AppDelegate.swift",
+      "size_bytes": 4120,
+      "sha256": "55ff6203933e64ce5675ff4c91e910f4b8319bbd5133965fd504d56119852f6b"
+    },
+    {
+      "path": "native/ios/NESS_SUITE/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
+      "size_bytes": 51787,
+      "sha256": "2a137e7e2950bdbd7215b49659186f9a2b3617a0a35d2fd113b435683e31e953"
+    },
+    {
+      "path": "native/ios/NESS_SUITE/Assets.xcassets/AppIcon.appiconset/Contents.json",
+      "size_bytes": 216,
+      "sha256": "9cf2928dad89427abd581b6852db081352417f400afb65e60c479228cdc4f4da"
+    },
+    {
+      "path": "native/ios/NESS_SUITE/Assets.xcassets/Contents.json",
+      "size_bytes": 63,
+      "sha256": "0fd49ba3c3585c709678e0046a821c3c60685ec7063720d30d3a3448be3a208b"
+    },
+    {
+      "path": "native/ios/NESS_SUITE/Assets.xcassets/NESSLaunchMark.imageset/Contents.json",
+      "size_bytes": 188,
+      "sha256": "cc1fd69a06e0d3820d5b17372321f30cfc989baf24bd521962ebc3e1cf60a4fa"
+    },
+    {
+      "path": "native/ios/NESS_SUITE/Assets.xcassets/NESSLaunchMark.imageset/ness-launch-mark.png",
+      "size_bytes": 106944,
+      "sha256": "b1621804ac5fb3c133803de777a8c20dabc71098f70ca25da1bd86a43743ca9a"
+    },
+    {
+      "path": "native/ios/NESS_SUITE/Base.lproj/LaunchScreen.storyboard",
+      "size_bytes": 2771,
+      "sha256": "1acfee389087e12f4f65ff0a401db25b242668f714440261a45d8b277bbfd248"
+    },
+    {
+      "path": "native/ios/NESS_SUITE/Info.plist",
+      "size_bytes": 1399,
+      "sha256": "ab9a845fdd04877e0056f60efcac97301e67f3dc9bb64638397a70cd82f2c550"
+    },
+    {
+      "path": "native/ios/NESS_SUITE/NESSCallCoordinator.swift",
+      "size_bytes": 18619,
+      "sha256": "668ab5a4a498df9831c36624d34b8dbd13772cf0b5b35c02c9829b2d880cb9d6"
+    },
+    {
+      "path": "native/ios/NESS_SUITE/NESSMainViewController.swift",
+      "size_bytes": 31972,
+      "sha256": "ef91a5dc98e67cfe5b9cf65f68081ee8aa773c3c429aae95b33129f6010a6b8f"
+    },
+    {
+      "path": "native/ios/NESS_SUITE/NESSNativeMediaSession.swift",
+      "size_bytes": 9434,
+      "sha256": "f4d713744bb2128eba0d5db520cc55752ba4fb5e59f3c63d036bab3895540bd7"
+    },
+    {
+      "path": "native/ios/NESS_SUITE/NESS_SUITE.entitlements",
+      "size_bytes": 255,
+      "sha256": "24ebf6390a8ecd68cabe2fd9909c5ab769014b7201351fec09a28cb7929863ce"
+    },
+    {
+      "path": "native/ios/NESS_SUITE/NativeDeviceIdentity.swift",
+      "size_bytes": 25188,
+      "sha256": "34243792ece1685768c4a5748698c66bfae7ec71fecdf4e380933e7f1b78a04b"
+    },
+    {
+      "path": "native/ios/NESS_SUITE/NativePushRegistrar.swift",
+      "size_bytes": 11290,
+      "sha256": "e168a19ee7d6d1a673b624924392e9c9ba3a3a28d3470a8f09199b99f20ada80"
+    },
+    {
+      "path": "native/ios/NESS_SUITE/NativeSuiteNotificationContract.swift",
+      "size_bytes": 1930,
+      "sha256": "56de58e3f77f56f706fe05af8b52421d1add8b95cd09df7dc1a411f988349c4d"
+    },
+    {
+      "path": "native/ios/NESS_SUITE/NativeSuiteNotificationRegistrar.swift",
+      "size_bytes": 36862,
+      "sha256": "5507444dcd2f6ea94768a7ac6b155aecf1f38f0dea142dad44df5f73a0d5bc97"
+    },
+    {
+      "path": "native/package.json",
+      "size_bytes": 1663,
+      "sha256": "040f0ed28ef11c5fc80565dd7aeb8a83ab2053596264cfa1d8c4f77fbdd71c55"
+    },
+    {
+      "path": "native/scripts/ensure-build-dir.mjs",
+      "size_bytes": 251,
+      "sha256": "c4aefa40a4271aa9808f0dae0cdc3f047b848cc69f01353b423d1d53e4e854dc"
+    },
+    {
+      "path": "native/scripts/lib/native-release-core.mjs",
+      "size_bytes": 17790,
+      "sha256": "0fcba990609911fa1e1f33563f295ada3e6b963179382833b4078e13dc1745b2"
+    },
+    {
+      "path": "native/scripts/preflight.mjs",
+      "size_bytes": 7366,
+      "sha256": "bb985a7aa2bf035acefe81acc30484de0a52a02d6c21cf301cfd9c010760c181"
+    },
+    {
+      "path": "native/scripts/qualify-android-native-webrtc.mjs",
+      "size_bytes": 21281,
+      "sha256": "95e5a27a7465aaadccbdda9e91fb71d5ff52f2a8d8e01f351426b641d8c72b83"
+    },
+    {
+      "path": "native/scripts/qualify-native-release.mjs",
+      "size_bytes": 37212,
+      "sha256": "0c5d319fdfbae3032483e6ce220c322d6adc65108ece8fb5e88a34f0d74bb2da"
+    },
+    {
+      "path": "native/scripts/render-config.mjs",
+      "size_bytes": 2812,
+      "sha256": "125bc64a9df9445633e3a7f72d47f029d5406723a01c877d4b70567db6d66241"
+    },
+    {
+      "path": "native/scripts/validate-device-qualification.mjs",
+      "size_bytes": 1642,
+      "sha256": "f853784e99988e0f1caf2e23bd79478c225164dcfa1c712e04f114ce23fa7843"
+    },
+    {
+      "path": "native/tests/java/network/privateness/nesssuite/NativeWebRtcProtocolValidatorTest.java",
+      "size_bytes": 9462,
+      "sha256": "cc5f9aaa72bad47544b3264185fd20e59085bdaf4d110a6e948a7e876b726357"
+    },
+    {
+      "path": "native/tests/native-release-qualification.test.mjs",
+      "size_bytes": 16197,
+      "sha256": "b9cc967b680f6bae7c8df7a262ca50264d6f5d4031ec5a31b161bd6a4f97dbf0"
+    },
+    {
+      "path": "native/tests/native-shell.test.mjs",
+      "size_bytes": 21675,
+      "sha256": "ac4e481b5d31bb4e4bb7d3e97990fcaefa42a43a25dbaf50ebb38bb5ef4356e9"
+    },
+    {
+      "path": "native/tests/native-suite-notification-contract.test.mjs",
+      "size_bytes": 19889,
+      "sha256": "91fc1ad4d91a2b6a0df6ec0582f127fc7791469fac9a44e6b912b136b47ffcfb"
+    },
+    {
+      "path": "native/tests/native-webrtc-engine.test.mjs",
+      "size_bytes": 9971,
+      "sha256": "e9b6bfd700830a78a4ca31fcd28fe41c0b091ddf1b0c68843d8287b5ae070ef4"
+    },
+    {
+      "path": "native/tests/native-webrtc-protocol-validator.test.mjs",
+      "size_bytes": 1760,
+      "sha256": "1a3a4d8c1c3da3e3d1f676485fb04f637f4db65f8981317f9d88cceb978c0707"
+    },
+    {
+      "path": "native/tests/native-webrtc-qualification-contract.test.mjs",
+      "size_bytes": 5305,
+      "sha256": "1e501ecba525855242b60890b8d442ee16f0c725e67d9541ea527d3dc134150c"
+    },
+    {
+      "path": "native/webrtc/THIRD_PARTY_NOTICE_STATUS.md",
+      "size_bytes": 1016,
+      "sha256": "8e832d5fa929d1225ca25cb1a68e02df7a61ad5d457bdbec4fb910a11e9050a9"
+    },
+    {
+      "path": "native/webrtc/WEBRTC_DEPENDENCY_LOCK.json",
+      "size_bytes": 4360,
+      "sha256": "5e45c45ed278cbad56007e12edd4ad1018fbd5dd43d018ef597dd3cf92bf08e1"
+    },
+    {
+      "path": "native/webrtc/ios/Package.swift",
+      "size_bytes": 507,
+      "sha256": "a3b0c63c7361df2849e377c7bda767eef6ebb2d310ee7d33858c558f79a1a4e3"
+    },
+    {
+      "path": "native/webrtc/ios/Sources/NESSNativeWebRTC/Exports.swift",
+      "size_bytes": 185,
+      "sha256": "f6adb7a08a85b83f6351fa03cd8fbd5889509fa4cc4c5d86e73eab446b13e501"
+    },
+    {
+      "path": "native_push_delivery.py",
+      "size_bytes": 12365,
+      "sha256": "c52e76a93fcc8dad3bd84ca9c5771a63dcc2d5e3976c68aed963dd96716de009"
+    },
+    {
+      "path": "native_suite_operations.py",
+      "size_bytes": 24236,
+      "sha256": "e92a609c9935f397e4fe112603ae4ee55aff96d9fc151693a1ee0a012e5dc1ff"
+    },
+    {
+      "path": "native_suite_push_delivery.py",
+      "size_bytes": 6822,
+      "sha256": "bf28c4f7a1fb8c8f2faaec6a5d8e332401910c229b54a0b8b91e6c5dfe3cd1de"
+    },
+    {
+      "path": "nch_xpub.py",
+      "size_bytes": 19486,
+      "sha256": "917659b3d740c695f85fb55242e9af67e4b959631b467ad6720f79cb0a1ac1b1"
+    },
+    {
+      "path": "nch_xpub_vectors.py",
+      "size_bytes": 2453,
+      "sha256": "f8afec28913f534f3680b58bf9e4778e3775e86d1d502029bb6086fe65235cd8"
+    },
+    {
+      "path": "notifications.py",
+      "size_bytes": 100071,
+      "sha256": "1b1976a95883803ea1c79006d40403748d2c8cdfb7f492db5b1bd8b547d0fbea"
+    },
+    {
+      "path": "payment_intents.py",
+      "size_bytes": 84453,
+      "sha256": "0a2614ff528f5c74272d5817e10e0811ae994f21538c187366fc17ebfbef3958"
+    },
+    {
+      "path": "payment_security.py",
+      "size_bytes": 3304,
+      "sha256": "fcb960c1253884f2b63faac0188709da66b7d1fdb2fe5028a23ddb98fb972b49"
+    },
+    {
+      "path": "platform/bridge/CONTRACT_V1.md",
+      "size_bytes": 13034,
+      "sha256": "4d56009678372c3315ae4c988a882e36801e94049b2932297bbfcacef3e7d35b"
+    },
+    {
+      "path": "private_env.py",
+      "size_bytes": 4813,
+      "sha256": "efe9183d13de27f5bd8f30eaac2af3703ee2f07e3ac2aede085c219aa6d17779"
+    },
+    {
+      "path": "redteam/README.md",
+      "size_bytes": 5502,
+      "sha256": "70f8e05f2e170dd5f51ecb40556f866d73c0fd33c00f1f940681eb709a34609e"
+    },
+    {
+      "path": "redteam/engine/burn_client.py",
+      "size_bytes": 2281,
+      "sha256": "f52f7b60eb6a4519c5cd0cc455455743ffd31f2f4f12ddd97f597750ccfccc3a"
+    },
+    {
+      "path": "redteam/engine/probes/__init__.py",
+      "size_bytes": 81,
+      "sha256": "6406ecc99b753058058265a2ff6e22a75ce77293bb1b0b0f5a14a1451ee0adb6"
+    },
+    {
+      "path": "redteam/engine/probes/p_authz.py",
+      "size_bytes": 6842,
+      "sha256": "4caeebc8eceeb091dc0f82b060b5c7611f83837cf10515034e34965c457fab71"
+    },
+    {
+      "path": "redteam/engine/probes/p_browser.py",
+      "size_bytes": 6962,
+      "sha256": "8bd8eefdebe19f9f5ca6a5d3ea6344cf6e5a7c9f51ebd66c8ae909067f4206b2"
+    },
+    {
+      "path": "redteam/engine/probes/p_disclosure.py",
+      "size_bytes": 2734,
+      "sha256": "7542f08fe2f92f479e37abf5bda87d2909c768adf552354c1ef08b67750ed9b7"
+    },
+    {
+      "path": "redteam/engine/probes/p_dos.py",
+      "size_bytes": 3297,
+      "sha256": "a3ede32b21b6cd209495bd4dab87fa29ae4c3594793b79b3732d1d97775b2525"
+    },
+    {
+      "path": "redteam/engine/probes/p_headers.py",
+      "size_bytes": 9676,
+      "sha256": "3b7167924bf0c842d8eb9171cb9cf73bdc6814a375bac1d944217d1bbde87e5a"
+    },
+    {
+      "path": "redteam/engine/probes/p_injection.py",
+      "size_bytes": 10099,
+      "sha256": "7505b8e944c4323cdf5c84552a9245cfe0ce8ec31729549078c22c1ede8879de"
+    },
+    {
+      "path": "redteam/engine/probes/p_payments.py",
+      "size_bytes": 6223,
+      "sha256": "bd8306004fc525ce10664f58e68d5fc33f68414085d062598c500fd049d11463"
+    },
+    {
+      "path": "redteam/engine/probes/p_recon.py",
+      "size_bytes": 4213,
+      "sha256": "9edc8ffc2aaf429cc6795f71025893e80efaf958b28ce43868d69311db5d721f"
+    },
+    {
+      "path": "redteam/engine/probes/p_tokens.py",
+      "size_bytes": 3143,
+      "sha256": "1c7532ca715bf7e9befe7eb0068945581d99c94b8ba6635ea58ec717eb842a03"
+    },
+    {
+      "path": "redteam/engine/report_html.py",
+      "size_bytes": 4994,
+      "sha256": "e9a65bcdd3d9f34c25399133b10ff02e7498e01acbe801ec3a1f05d89d27984f"
+    },
+    {
+      "path": "redteam/engine/rtcore.py",
+      "size_bytes": 8672,
+      "sha256": "136c445f910e48c2c4eec456659df126a7a1616c6ac45b7851442f82f6000ecc"
+    },
+    {
+      "path": "redteam/engine/run.py",
+      "size_bytes": 5079,
+      "sha256": "325664703b58edfcf7845ba5e7b564dd65ec15149fd5bad3e1f8619df01a55f1"
+    },
+    {
+      "path": "redteam/ness-redteam.sh",
+      "size_bytes": 4184,
+      "sha256": "0855f9f9d22680b52075045f1ce3b5568a4af934e81e1d3e86bfc12c5ece4bf1"
+    },
+    {
+      "path": "redteam/reference/NESS_redteam_report_after_hardening_2026-11-27.html",
+      "size_bytes": 16399,
+      "sha256": "45d652aead69ad397f79828ef501ed705ae6b71faa7245942f9c05011212f45f"
+    },
+    {
+      "path": "reports/NESS_SUITE_M5_3_1_38_RELEASE_MANIFEST.json",
+      "size_bytes": 79239,
+      "sha256": "6a74476fbccf9a56a3c6cfd84c1e3a02c4559883fb329df0192a76d791b74b68"
+    },
+    {
+      "path": "reports/NESS_SUITE_M5_3_1_39_RELEASE_MANIFEST.json",
+      "size_bytes": 79891,
+      "sha256": "39ac081534216edf5b363da09728a40f5f5dea24d9f8ad795d26acd722ca766a"
+    },
+    {
+      "path": "reports/NESS_SUITE_M5_3_1_40_PAYMENT_ADDRESS_CREDIT_RECOVERY_2026-12-06.md",
+      "size_bytes": 9886,
+      "sha256": "878a1e40c762734d544bf26008cffe6e6ebc11bb442a899176de131b0aa88ca4"
+    },
+    {
+      "path": "reports/NESS_SUITE_M5_3_1_40_RELEASE_MANIFEST.json",
+      "size_bytes": 80537,
+      "sha256": "5fa40d3e6e3476b2bf633f4588cc9c156b1dd5ec148c7fbc6902e8e3ca172341"
+    },
+    {
+      "path": "reports/NESS_SUITE_M5_3_1_41_RELEASE_MANIFEST.json",
+      "size_bytes": 81556,
+      "sha256": "2d05b015220b69b99eb0a36f21d7551cad8b6eb63dfbd0d6f284117840c3b158"
+    },
+    {
+      "path": "reports/NESS_SUITE_M5_3_1_42_RELEASE_MANIFEST.json",
+      "size_bytes": 82544,
+      "sha256": "2765d5ced2097602f5f0e3c8323e58e0ad47671dfff281f84a028e8fe9dcac59"
+    },
+    {
+      "path": "reports/NESS_SUITE_M5_3_1_4A_R1_QUALIFICATION_2026-11-30.json",
+      "size_bytes": 3005,
+      "sha256": "3e74e10999051af96c0dc2e91101bbc69ab6fbc7ecc5d22b06b9177a7b821c80"
+    },
+    {
+      "path": "reports/NESS_SUITE_M5_3_1_4B_QUALIFICATION_2026-11-30.json",
+      "size_bytes": 3880,
+      "sha256": "74d6b4d14f5c5832fabd218f5708e1ea6908a6909d42bda4ee2462c7344ff84d"
+    },
+    {
+      "path": "reports/NESS_SUITE_M5_3_1_4C_QUALIFICATION_2026-11-30.json",
+      "size_bytes": 4372,
+      "sha256": "81945eb06ba30de0b607b9e49a0a4eeb8a013c7332c53bade79e61624ce0055b"
+    },
+    {
+      "path": "reports/NESS_SUITE_M5_3_1_4D_QUALIFICATION_2026-11-30.json",
+      "size_bytes": 6262,
+      "sha256": "75bc0a111d912117dc4c324b21ad26df615323873f29f997e8db413078935f12"
+    },
+    {
+      "path": "reports/NESS_SUITE_M5_3_1_5_QUALIFICATION_2026-11-30.json",
+      "size_bytes": 3765,
+      "sha256": "9ce0697b80277e018dfc847736c096e5a6bcc23a1e5128a643d365b98de8b545"
+    },
+    {
+      "path": "reports/NESS_SUITE_M5_3_1_7_QUALIFICATION_2026-11-30.json",
+      "size_bytes": 10353,
+      "sha256": "8f15c2f18d20357e7e474b1497abf56ac4bacd1a5989c38a92cb8c3755e75a52"
+    },
+    {
+      "path": "reports/NESS_SUITE_M5_3_1_8_QUALIFICATION_2026-11-30.json",
+      "size_bytes": 3058,
+      "sha256": "dfbf9e8ba052e877a2cb4f676cfec08de0456e7a988cae76cdaf92005fb6ac3d"
+    },
+    {
+      "path": "reports/NESS_SUITE_M5_3_1_8_R1_QUALIFICATION_2026-11-30.json",
+      "size_bytes": 3127,
+      "sha256": "a63faba2d723d3aeb1a0af815682782d952e59fc25941a5952c8dfe3f97ffc46"
+    },
+    {
+      "path": "reports/NESS_SUITE_M5_3_1_9_QUALIFICATION_2026-12-01.json",
+      "size_bytes": 2153,
+      "sha256": "91d17cb9f6105c925c25c632bb63efb9bee3328c6407f70532633649aa82cd3f"
+    },
+    {
+      "path": "requirements-webpush-termux.txt",
+      "size_bytes": 310,
+      "sha256": "2e650fc7ff759ef3e3c94bbc51e4d49b4f398d2b0f54124f74f6247aa7160f1e"
+    },
+    {
+      "path": "requirements-webpush.txt",
+      "size_bytes": 84,
+      "sha256": "5c3eb09e787e3c2bf6080af4592bf4443a7dd238796602d8e088ecb5b6cd424c"
+    },
+    {
+      "path": "requirements-xpub-termux.txt",
+      "size_bytes": 130,
+      "sha256": "50d95872784c1b2cbecd6f68f1e387ab959b1d56e585bdcf66a10f74dc4c92e6"
+    },
+    {
+      "path": "requirements-xpub.txt",
+      "size_bytes": 164,
+      "sha256": "193396bb48554111766aa7ae6de7634ff41b77d2357fed0be8373ef72cd8a3e5"
+    },
+    {
+      "path": "requirements.txt",
+      "size_bytes": 377,
+      "sha256": "8a4ff8aa798f2381fefb420e2193e170ffd5591b4b12cc15edcc98a981d6d38b"
+    },
+    {
+      "path": "scripts/audit_payment_intent_binding.py",
+      "size_bytes": 12606,
+      "sha256": "d5120cf6edc8875762ee68511f8a641a8290c7c9d3bd59422317d00f0f7645bd"
+    },
+    {
+      "path": "scripts/backup_cycle.sh",
+      "size_bytes": 365,
+      "sha256": "d55030ff4949c0a924e29d8cb4091735cab175dc342ee6043224d3eda6d91ec1"
+    },
+    {
+      "path": "scripts/backup_database.py",
+      "size_bytes": 43551,
+      "sha256": "3057c8537adaca73ef43ae38d67aa82e9883deb2a4e60ce6ac6bb0fbdb3a1f67"
+    },
+    {
+      "path": "scripts/backup_health.py",
+      "size_bytes": 4942,
+      "sha256": "ce38d2b073ec1c8d06015c485d98424e3fbe806d6c57f15348b20e781ab8fb25"
+    },
+    {
+      "path": "scripts/backup_lock.py",
+      "size_bytes": 1045,
+      "sha256": "b9c07bf7a507b1568d0df46245835d6939d75d5b3b5988fb21d4006086a13769"
+    },
+    {
+      "path": "scripts/backup_offsite.py",
+      "size_bytes": 12620,
+      "sha256": "7540b2e3c18c94067b5cec074999f01af729d8223d1b64d6e9c624391e9b60f8"
+    },
+    {
+      "path": "scripts/check_webpush_runtime.py",
+      "size_bytes": 3983,
+      "sha256": "6b11ae0dbd940c3e7506a19193bb256b8b28f3e448f39197475e930de90a4450"
+    },
+    {
+      "path": "scripts/configure_xpub_backend.py",
+      "size_bytes": 1286,
+      "sha256": "c0ce257365cc766a939a07d74fd7ce248ccadf960842d7935e43a45225804d04"
+    },
+    {
+      "path": "scripts/deploy-user.sh",
+      "size_bytes": 24483,
+      "sha256": "89db656a7f5d12e9bae28ee2d63639b4a536e1d995dee95b6996ef5a88da98c1"
+    },
+    {
+      "path": "scripts/deploy-vps.sh",
+      "size_bytes": 30250,
+      "sha256": "12e28666acadfdde254ffd4434a6990249a11741acc90b7449e4ce0ba475bd8c"
+    },
+    {
+      "path": "scripts/deployment_source_audit.py",
+      "size_bytes": 6291,
+      "sha256": "afe24b1986fe942e5e244fa72530033133ac83d73970d303713a89911511d843"
+    },
+    {
+      "path": "scripts/diagnose_payment_tx.py",
+      "size_bytes": 24425,
+      "sha256": "b99b8e47c049691722b2614afe3e715ee663d3ff31b5e685d3bd15265490e14a"
+    },
+    {
+      "path": "scripts/diagnose_payments.py",
+      "size_bytes": 7698,
+      "sha256": "49766222608de68108ec83382e72677d38dfd27fba2b1e7b7d9ea3af416dddc7"
+    },
+    {
+      "path": "scripts/diagnose_webpush.py",
+      "size_bytes": 7082,
+      "sha256": "c3cde37ebadf07c259ab7c44dbc77d71b8b2beb5f8d62f7cc5b6a56d40bf1fa3"
+    },
+    {
+      "path": "scripts/generate-voice-push-keys.py",
+      "size_bytes": 1282,
+      "sha256": "18712659f32fb1d24da00b965013dd152cb1f7c024b04253e1ffe661de6ebeac"
+    },
+    {
+      "path": "scripts/inspect_nch_chain.py",
+      "size_bytes": 15916,
+      "sha256": "60c51e0e95d9d69036a8d5ce3de0bd1d620af02d09e3686cad84b41d548dc2c2"
+    },
+    {
+      "path": "scripts/inspect_nch_node.py",
+      "size_bytes": 2932,
+      "sha256": "355ec6043c55da81b17f4a37a91c011bb6a38b6bfe531d32a804cb81c4c9724e"
+    },
+    {
+      "path": "scripts/inspect_payment_intent_snapshot.py",
+      "size_bytes": 5107,
+      "sha256": "dc5ac1043ef81189f21d5eb4d393961de6d1d2a66cb21c3f3908b1f6b9213592"
+    },
+    {
+      "path": "scripts/install_webpush_termux.sh",
+      "size_bytes": 2508,
+      "sha256": "f016c00152704423771697a1c9eadcabb92bce748653a3c9f86b91e2db612281"
+    },
+    {
+      "path": "scripts/launch.py",
+      "size_bytes": 17023,
+      "sha256": "a78efae009f3df23b4e2e27c83b17c362f8ef5a7dd587594caefcc3694d7e98c"
+    },
+    {
+      "path": "scripts/native_suite_ops.py",
+      "size_bytes": 6406,
+      "sha256": "0aeaa8e6e5a40fb005288534cc3c1ce81aafcc87fa7f88db5dd86eec9e7d1582"
+    },
+    {
+      "path": "scripts/native_suite_repo_audit.py",
+      "size_bytes": 6670,
+      "sha256": "a8e43af14ccbcd3ce4f071e39abbfce8f5d86d9bf715edb0eb84a481ae04f965"
+    },
+    {
+      "path": "scripts/package.py",
+      "size_bytes": 4741,
+      "sha256": "6c19d522fabff8db2b79af9286b833ff9ab6ece012ce119feaa1638542905ef9"
+    },
+    {
+      "path": "scripts/production_preflight.py",
+      "size_bytes": 30009,
+      "sha256": "3c93c70b4abdf56767a9048f00cb948907dbaa5874e41be219124eefd71b5891"
+    },
+    {
+      "path": "scripts/serve.py",
+      "size_bytes": 4004,
+      "sha256": "dee3c430143bc32998e513605c688b911c237d7f3f37534acdd274f67f2fec8e"
+    },
+    {
+      "path": "scripts/setup_webpush.py",
+      "size_bytes": 16043,
+      "sha256": "4f5b37642af46b0b66221afe2387ca8faa24d6a881e7855ec835d7aeefcf2dc5"
+    },
+    {
+      "path": "scripts/validate_nch_xpub.py",
+      "size_bytes": 5535,
+      "sha256": "d978d7a2632246aac5313011261d3d1e99a9b6be2b874c14c07450472a3231de"
+    },
+    {
+      "path": "ssh.py",
+      "size_bytes": 37787,
+      "sha256": "294fc3e00bcae4628d82f22f279950436d5e818fb9c07ae3ef26ecdb9d00e966"
+    },
+    {
+      "path": "start.bat",
+      "size_bytes": 722,
+      "sha256": "6244db1e8bb88e03606556ba341cef47b63d47834cca20297562364648c876ff"
+    },
+    {
+      "path": "start.sh",
+      "size_bytes": 472,
+      "sha256": "4a57157beed7a00b1d5c9d585aff5d7bb920ea310487e90a4f61be63c6cd2ec1"
+    },
+    {
+      "path": "static/brand/ness-mark.png",
+      "size_bytes": 68115,
+      "sha256": "facfcde8c9d82451b58652243ad63c7cb623ddf209e16dba27e45edc631d014e"
+    },
+    {
+      "path": "static/css/app.css",
+      "size_bytes": 28234,
+      "sha256": "85b4d8a8c630bd8ab67b794d89954a51909e3fbacc9aeb6d9bc7af34fc023abf"
+    },
+    {
+      "path": "static/css/burn.css",
+      "size_bytes": 38480,
+      "sha256": "b7ad7fd3caf3370e822e9b10b2a9c5102e51a6cca05b0504eb0a462a52edc131"
+    },
+    {
+      "path": "static/css/console.css",
+      "size_bytes": 19181,
+      "sha256": "19370d9361bc42961f3994402a3689b56caca8429518a345c83b3dbb9b67806b"
+    },
+    {
+      "path": "static/css/invoice.css",
+      "size_bytes": 5560,
+      "sha256": "f829cdb6ba49b6927513451aa73160eab553985b49015fa53a917b7090d0b6c4"
+    },
+    {
+      "path": "static/css/ness-suite-runtime.css",
+      "size_bytes": 12245,
+      "sha256": "31c0b53680cb1a1172fcc481e572e1cdffdb268e947673c1ec159f1ba24de2e8"
+    },
+    {
+      "path": "static/css/ssh.css",
+      "size_bytes": 6661,
+      "sha256": "ab6a3e98aba5f0584b732be03385dc46f43ae758a0c1dc0feee78cbc83d30328"
+    },
+    {
+      "path": "static/css/storage.css",
+      "size_bytes": 2569,
+      "sha256": "783d2847509c88c453b7199be866ef2dd8d51756d87e9f87e61af3f1f0e27666"
+    },
+    {
+      "path": "static/css/suite-home.css",
+      "size_bytes": 13193,
+      "sha256": "bcd9bf60312298cf8d1c01f1d061b5a8cba8924d0c2fd1a2307ce321a27f5e8a"
+    },
+    {
+      "path": "static/css/suite-nav.css",
+      "size_bytes": 15383,
+      "sha256": "697a62e4ed74962206f4e747ccb796f8bde5b59f2c4b1fc9352c0a1193fb3050"
+    },
+    {
+      "path": "static/css/voip.css",
+      "size_bytes": 96041,
+      "sha256": "6f7929041874690a9d4081b9dcc59e1bf523f8e3b27851f1ba776fde045a5455"
+    },
+    {
+      "path": "static/css/wormhole.css",
+      "size_bytes": 9851,
+      "sha256": "55c4d280ae6b7645a71d8e26845e9ee52733569f68c21c9c016b8f21e906ac9a"
+    },
+    {
+      "path": "static/icons/ness-suite-180.png",
+      "size_bytes": 13809,
+      "sha256": "622a8eeeaaec32dbe8138c632f8005ce37daf2fed78989c71ebcfc1ff740ec44"
+    },
+    {
+      "path": "static/icons/ness-suite-192.png",
+      "size_bytes": 22922,
+      "sha256": "806e17b4a66be8d1f610f781b28dc139aeaab06677c60445d3e23de2cbfffd95"
+    },
+    {
+      "path": "static/icons/ness-suite-512.png",
+      "size_bytes": 51754,
+      "sha256": "a6d1932eebe4f6ed4f2d68afee927af184704468acc377184bd6eeca5f2fdb11"
+    },
+    {
+      "path": "static/icons/ness-suite-badge.png",
+      "size_bytes": 3852,
+      "sha256": "1737855468bc1ee37b048d8bee33342d38522fd2d16c8540004c651f7721471a"
+    },
+    {
+      "path": "static/icons/ness-suite-mark-96.png",
+      "size_bytes": 10281,
+      "sha256": "dba7fc7f16648387d881ebbe1b76c9b9486ca507d85b3d356b22c7af1fdbe29c"
+    },
+    {
+      "path": "static/icons/ness-suite-maskable-512.png",
+      "size_bytes": 45612,
+      "sha256": "0d1acbd73bb04c2fe7228c6edcec14a2770a50a48e9ae1303f7adbc579ed1e38"
+    },
+    {
+      "path": "static/icons/ness-suite-network-mark-128.png",
+      "size_bytes": 15625,
+      "sha256": "54a16542ba06b2f6b6b9eea6eab4a99ec7645dd6b082d8086826f39eff6516c4"
+    },
+    {
+      "path": "static/icons/ness-voice-192.png",
+      "size_bytes": 1787,
+      "sha256": "c3d8776e9f6ade6c10b1910e5743f264795acab1c6aaff13e6f910a65603abcf"
+    },
+    {
+      "path": "static/icons/ness-voice-512.png",
+      "size_bytes": 5135,
+      "sha256": "e96594eb310628f6821ade27760b32c70b6ecd34694eb354316bbdf0e082b72d"
+    },
+    {
+      "path": "static/icons/ness-voice-badge.png",
+      "size_bytes": 831,
+      "sha256": "5ff5cd0ae0c77c24a34e34fa01798457d1425249d5006e8185f24adbd1bb3de1"
+    },
+    {
+      "path": "static/img/logos/emercoin.png",
+      "size_bytes": 7396,
+      "sha256": "760869f76b1731e3278f5022feca346c990ef9976bac18a2e7b250fd594ee69c"
+    },
+    {
+      "path": "static/img/logos/ness.png",
+      "size_bytes": 9670,
+      "sha256": "4ac89dbaeb053e22c41a18d729912a336dc7ea7a435732489cdd13580478145f"
+    },
+    {
+      "path": "static/img/logos/postmet.png",
+      "size_bytes": 4752,
+      "sha256": "3cc79a76440cd87fcc48c670a0812144c0385173b228f8faceaea46624706bd3"
+    },
+    {
+      "path": "static/img/logos/skywire.png",
+      "size_bytes": 1916,
+      "sha256": "163aa1ef7c9457995e7d3120ce95ba17172f9d544dd688759a235a908eb3f1bc"
+    },
+    {
+      "path": "static/img/logos/xbts.png",
+      "size_bytes": 7470,
+      "sha256": "7fdb5e2c87969dfa89efa45f11d2a86aa8bbb75b964639b51a3cb86faaccacb4"
+    },
+    {
+      "path": "static/js/app.js",
+      "size_bytes": 49735,
+      "sha256": "541f7f62a17fdec655aad21868ddd5aa19699d9570c66ed91bc434ffc217fc4a"
+    },
+    {
+      "path": "static/js/burn.js",
+      "size_bytes": 170626,
+      "sha256": "0b9f70c7bf364898aec04c376f98e1946b1fa0c01d26fd2629cbd13d54c4b8e9"
+    },
+    {
+      "path": "static/js/confirm-modal.js",
+      "size_bytes": 3054,
+      "sha256": "837f854920a342249cd6339e62cf4b8ea8122f2ebffa9de5f603762f741ba670"
+    },
+    {
+      "path": "static/js/console.js",
+      "size_bytes": 27730,
+      "sha256": "54c68cc1f88730de2a78af113f32835f0de0771b1c4299486e7b0c49de4eba45"
+    },
+    {
+      "path": "static/js/entropy.js",
+      "size_bytes": 22374,
+      "sha256": "5f72f007d11da256d45b4226cca73e28317a79ba1b54a4ee7236bb7afd0064d8"
+    },
+    {
+      "path": "static/js/invoice.js",
+      "size_bytes": 45934,
+      "sha256": "8708f4191c54e3f2b4d9d020218028d7187a3021a6cf93d27b5968b7a04b7975"
+    },
+    {
+      "path": "static/js/ness-crypto.js",
+      "size_bytes": 10486,
+      "sha256": "459816a0fc025f37ccab44052570e7892b53ac7e732bfd06280df98dc2445cb4"
+    },
+    {
+      "path": "static/js/ness-media-engine-authority.js",
+      "size_bytes": 2880,
+      "sha256": "54efe4c832a489ad274095109743fa6ae006bf3934db5c1a7775e3fe79b03b15"
+    },
+    {
+      "path": "static/js/ness-native-host-adapter.js",
+      "size_bytes": 11528,
+      "sha256": "ffa03c418221e9c56ba7638f56b403efcf2a920496223acc7b5b33a897438f3e"
+    },
+    {
+      "path": "static/js/ness-platform-bridge.js",
+      "size_bytes": 19723,
+      "sha256": "abff195f03b7b538c9c74386e221b797733a1825763c04e425182363bd9d5177"
+    },
+    {
+      "path": "static/js/ness-suite-runtime.js",
+      "size_bytes": 52919,
+      "sha256": "f6886433722f3ed62ca38d60d506c41c79a2e19fdab2e3cc7841ca1a6f853ef2"
+    },
+    {
+      "path": "static/js/ness-voice-qr.js",
+      "size_bytes": 2780,
+      "sha256": "5f563b3fa7e6578970de011d01567b6c9b065f08d733f72161be119145d3673a"
+    },
+    {
+      "path": "static/js/payment-checkout.js",
+      "size_bytes": 5853,
+      "sha256": "f05c43fff735027da1c01e410fd9431defb872a1a3ef8bca5e56fc28100900db"
+    },
+    {
+      "path": "static/js/ssh.js",
+      "size_bytes": 36920,
+      "sha256": "c8d105af7ff01e95ac7e5e4eea23e8988bbc5ee916cb9b5c3bf67241805044c2"
+    },
+    {
+      "path": "static/js/storage.js",
+      "size_bytes": 36181,
+      "sha256": "29c897c1a9c6978bc3fa35ec9640830bc026dd836843517cf9459f2838dfa73a"
+    },
+    {
+      "path": "static/js/suite-nav.js",
+      "size_bytes": 14127,
+      "sha256": "c43c0d3795293f87ba4e412f4216359baf6cae50cd2f4b425002e517afe01862"
+    },
+    {
+      "path": "static/js/theme.js",
+      "size_bytes": 4149,
+      "sha256": "fc056c7c2c70f590b0baf329e9ccea9d7ed2c7733f955c1364d13b68ba129c1f"
+    },
+    {
+      "path": "static/js/voice-identity-storage.js",
+      "size_bytes": 10221,
+      "sha256": "3eaabb93c868848d6ceca3474cfeb336836e0ae83d931bdaa8632b112047cb27"
+    },
+    {
+      "path": "static/js/voice-identity.js",
+      "size_bytes": 5004,
+      "sha256": "54dbc05acffee9966e4a293bad772f0e6baa5594c08f0f9b19bac27e4adfe995"
+    },
+    {
+      "path": "static/js/voip.js",
+      "size_bytes": 331617,
+      "sha256": "0759542bd5c011b9ca9349c0933794475a5e4496c75494d7be7b41e3a159f548"
+    },
+    {
+      "path": "static/js/wormhole-core.js",
+      "size_bytes": 12189,
+      "sha256": "72f101955738078a34371cb3a679517a7286ceab67ae15047007e486d736e240"
+    },
+    {
+      "path": "static/js/wormhole-dpo.js",
+      "size_bytes": 21691,
+      "sha256": "1b965c2ca520f14a0710e6a4ab9123d9d1f835faab4d2ec8490c2ad941ab3f31"
+    },
+    {
+      "path": "static/js/wormhole-offline.js",
+      "size_bytes": 15846,
+      "sha256": "13fe690918fd51b5580e9a987e9f53a829767cf7dc604185c6ca78391d81a682"
+    },
+    {
+      "path": "static/js/wormhole-pay.js",
+      "size_bytes": 13035,
+      "sha256": "dcc6d64488460b527204ed24c05723bce8ecc0196634e331a2a71789cc951b9a"
+    },
+    {
+      "path": "static/js/wormhole-qr.js",
+      "size_bytes": 17570,
+      "sha256": "e99f5c55fc1eea24444c9b1a96d873486b906f6b8f8d0d3e7db382c129d46b93"
+    },
+    {
+      "path": "static/js/wormhole-suite.js",
+      "size_bytes": 3750,
+      "sha256": "836cf3893d181531f1fb446a31fa6cf69952f22f5e508875bfc613fcfcefe056"
+    },
+    {
+      "path": "static/manifest.webmanifest",
+      "size_bytes": 972,
+      "sha256": "584a0c5a61a8bc60094e389ae281994027203e8f6cde5b6e9626884828e9d6b5"
+    },
+    {
+      "path": "static/service-worker.js",
+      "size_bytes": 18353,
+      "sha256": "c6ec49813dc5e77e01f103800a1876f47316211fbac477de5a016aae00f211d8"
+    },
+    {
+      "path": "static/vendor/VENDOR.md",
+      "size_bytes": 1495,
+      "sha256": "ce4c32646f2e425e3c672eec737c5ab2e00645c0b1ea44e2a46c9e93fd9ff588"
+    },
+    {
+      "path": "static/vendor/qrcode-1.5.3.min.js",
+      "size_bytes": 25025,
+      "sha256": "c196a79fe89ce144d443d93d9b5d386dbeeff060165854203f073ceae58e62ec"
+    },
+    {
+      "path": "static/vendor/qrcode-LICENSE.txt",
+      "size_bytes": 1076,
+      "sha256": "8df47c6ad9ac2c41eb9b2a72def9908959da0ede8dadd56c7b249c1bdb0c5ce6"
+    },
+    {
+      "path": "stop.bat",
+      "size_bytes": 588,
+      "sha256": "9aadc39012d5dbdbce34a920ffc195f01f7f4b44e9a45d989b3d82136492e3e4"
+    },
+    {
+      "path": "stop.sh",
+      "size_bytes": 434,
+      "sha256": "84cfb49e9783a2f39d914ce7826380b5db3c119fe43b416ac7f977f00b98a005"
+    },
+    {
+      "path": "storage.py",
+      "size_bytes": 52410,
+      "sha256": "3850a211b193d008175c9b293b99ee501413a776c9deedb176c6ca2b1e40e496"
+    },
+    {
+      "path": "templates/burn.html",
+      "size_bytes": 34371,
+      "sha256": "df98dc1c20b6c59b8cd9f77bba57fd9eba7dc0daf0f0bb8c538e1e0fcf7db0e5"
+    },
+    {
+      "path": "templates/console.html",
+      "size_bytes": 12705,
+      "sha256": "6136788b61ab2ed1e8fddd668e8dfbea3d4ae4ddabc310ca81b1f329cb46aae7"
+    },
+    {
+      "path": "templates/index.html",
+      "size_bytes": 8967,
+      "sha256": "d1b4987c2c789202ae5aabd3d00a1fd8b18448397b4f6a9b1e1d8e9e86b897c2"
+    },
+    {
+      "path": "templates/invoice.html",
+      "size_bytes": 11774,
+      "sha256": "56db510308476bcd61ddb59bdeb258da2dbba646b35ba2eb72855a6fb889c927"
+    },
+    {
+      "path": "templates/ssh.html",
+      "size_bytes": 10569,
+      "sha256": "23a5eb2074fe82829439c8694c61e66858d34e9946a2fa299d4a0124656541e4"
+    },
+    {
+      "path": "templates/storage.html",
+      "size_bytes": 7610,
+      "sha256": "36339cedea7a11072530c6dbc001d66c304d9c2e0a8456f32597dd1b43f34fa6"
+    },
+    {
+      "path": "templates/suite.html",
+      "size_bytes": 7965,
+      "sha256": "466f793ca92ef1374794a4a11130caab7f6a11ce84e8efb8bcda36baa4f49f60"
+    },
+    {
+      "path": "templates/voip.html",
+      "size_bytes": 62599,
+      "sha256": "56a449d5cbc0a590d5a347c4dbbec49119012265f978dacb453e5b6cf53d5713"
+    },
+    {
+      "path": "templates/wormhole.html",
+      "size_bytes": 6190,
+      "sha256": "6e7a509291016aed136cd712ea521bcd3941d42b15fe37eb0664499690335b2f"
+    },
+    {
+      "path": "templates/wormhole_dpo.html",
+      "size_bytes": 15590,
+      "sha256": "ec13e4e1e9a93dd883952fd0ad38c9c7f3434905e2f49b0d9d96bbdb589f1bd8"
+    },
+    {
+      "path": "templates/wormhole_offline.html",
+      "size_bytes": 12183,
+      "sha256": "322e646339a8fd5a37a22043aa0ffe5c98040ef186d8d88d9cac61615276e158"
+    },
+    {
+      "path": "tests/browser/identity-storage.html",
+      "size_bytes": 270,
+      "sha256": "d086034a190bb1a31eaeb8ac3c5bebe1b78b53fd48ae91ad03689f16bbba8efa"
+    },
+    {
+      "path": "tests/browser/voip-call-ui-smoke.html",
+      "size_bytes": 2389,
+      "sha256": "5b7c31d166c5652970ce231f377083d8c01064357aa19d28ffa1e7f362a5c791"
+    },
+    {
+      "path": "tests/browser/webrtc-smoke.html",
+      "size_bytes": 222,
+      "sha256": "0d2af4032268bacdcc410b975ec6eb9c9cbc33d6da9c9276c9307a3aadac6847"
+    },
+    {
+      "path": "tests/test_backup_database.py",
+      "size_bytes": 15127,
+      "sha256": "e64d8997c75b6729094c9765b1eb3702d4bb5f9c9eacc9634d3afd923e7de48e"
+    },
+    {
+      "path": "tests/test_backup_health.py",
+      "size_bytes": 2398,
+      "sha256": "c8be1507db6a1f779e88a24888bb62e8490bd5b3777dcb4295df3f51f4edd998"
+    },
+    {
+      "path": "tests/test_backup_offsite.py",
+      "size_bytes": 7255,
+      "sha256": "644a06c6c1716394829e08c83551de846ed592c7a73178a0b49f056a99cb2ca7"
+    },
+    {
+      "path": "tests/test_backup_payment_ledger_integrity.py",
+      "size_bytes": 11435,
+      "sha256": "81b7cf2ede6cdb747877d60876aae40f9bf2264813cbcd8da7242eab20d7e085"
+    },
+    {
+      "path": "tests/test_burn_api_configuration_ui.py",
+      "size_bytes": 11627,
+      "sha256": "58d6c46a86c89b6865fed8c0b85216593a140c6cef8f248f252897b2c8ddde59"
+    },
+    {
+      "path": "tests/test_burn_api_paid_settlement_integrity.py",
+      "size_bytes": 2760,
+      "sha256": "faebb5d02495cc9586899746b26d13bee389c13195e1ee3d8dd5a65e8d0fdabe"
+    },
+    {
+      "path": "tests/test_burn_api_transactional_assurance.py",
+      "size_bytes": 10541,
+      "sha256": "ac080948f450b6abc463a45ef65581e331d7ca255f8eb0d8e59026228f8acbd8"
+    },
+    {
+      "path": "tests/test_burn_download_quota.py",
+      "size_bytes": 20253,
+      "sha256": "0a983c534d26f6510c43009b406cd271e65ccedd023c7af576c828b4576d177a"
+    },
+    {
+      "path": "tests/test_burn_orphan_cleanup.py",
+      "size_bytes": 1618,
+      "sha256": "f0ddf06baf2b0e214f6444fcc89b3a6b994b2b73486d6ecb4944bbc9824d447a"
+    },
+    {
+      "path": "tests/test_burn_public_api.py",
+      "size_bytes": 28691,
+      "sha256": "867feaa2e84645954f775dcc051e63e932d66bf05d370c72fda21655f37448b0"
+    },
+    {
+      "path": "tests/test_burn_public_api_platform_security.py",
+      "size_bytes": 25775,
+      "sha256": "2493173b8964e4862b636fa1b81340a47dc58e236e5cd150ede0f4f60ce6b327"
+    },
+    {
+      "path": "tests/test_burn_unlock_lockout.py",
+      "size_bytes": 1981,
+      "sha256": "3dbfea1efcda7b6418ee5cb53cdfe36143e735c4ba8abb9b3c8d5627cee74fc8"
+    },
+    {
+      "path": "tests/test_console_merge_safety.py",
+      "size_bytes": 3614,
+      "sha256": "6e56a1f299a22b5c4259e05e3536b669848fd0c0660ece54c9e94aa4b7287e64"
+    },
+    {
+      "path": "tests/test_diagnose_payment_tx.py",
+      "size_bytes": 13781,
+      "sha256": "1aa32b0b98adb8bdbf0cfb0e9541eac7874fbc682d071bebbd659cdb0dde3d82"
+    },
+    {
+      "path": "tests/test_drawer_paint_contract.py",
+      "size_bytes": 3032,
+      "sha256": "3281bdc40b00942b3bf380773533a2343cab68e86c82b7f2a03263e89c620cea"
+    },
+    {
+      "path": "tests/test_frontend_contracts.py",
+      "size_bytes": 23476,
+      "sha256": "12a4de73347d9e650f06d33d770434fe95e28018776c744bed077e860066f1be"
+    },
+    {
+      "path": "tests/test_inspect_payment_intent_snapshot.py",
+      "size_bytes": 1640,
+      "sha256": "706f4f5325139f2cd0c09410ea642b4e301db7cab98a3a4f6e067a105108415f"
+    },
+    {
+      "path": "tests/test_invoice_paid_replay_integrity.py",
+      "size_bytes": 2283,
+      "sha256": "7f9149d950fa84a637674358e40742df866d01cc6c823e2223c2956e9339ad97"
+    },
+    {
+      "path": "tests/test_invoice_paid_retention.py",
+      "size_bytes": 1281,
+      "sha256": "56deb024df748ea9af86fcef956e2d184b0775978539fe562920ac068e15fb27"
+    },
+    {
+      "path": "tests/test_m5231_24_regressions.py",
+      "size_bytes": 6561,
+      "sha256": "1b3ca23700355a8d4f048c59a0b83c0128852c37d62a55bc9a16d1bfdfbd71ef"
+    },
+    {
+      "path": "tests/test_native_push_delivery.py",
+      "size_bytes": 6600,
+      "sha256": "052a5c024da28807f35ce85b42a77aa93da4c39c24c7bf7734c42f1cda18248d"
+    },
+    {
+      "path": "tests/test_native_suite_notification_hardening.py",
+      "size_bytes": 3043,
+      "sha256": "f4e2361fc410299a5fefc7ad93973965e2db07da8ccd163631aa13b5f77d356d"
+    },
+    {
+      "path": "tests/test_native_suite_operations.py",
+      "size_bytes": 13370,
+      "sha256": "7892c329daf7cdd60f465de294e71acc3ae102920bf569f2a092811656a74bba"
+    },
+    {
+      "path": "tests/test_native_suite_ops_cli.py",
+      "size_bytes": 5433,
+      "sha256": "11e0a3cb9c1bcc91039746b26fab8b8651c5bfa8331e16481bc341cb8984940a"
+    },
+    {
+      "path": "tests/test_native_suite_repo_audit.py",
+      "size_bytes": 3559,
+      "sha256": "faec02901edda3f0afa55aa0b3cc6601360b41024b3ea52e7a82f8b01c6f58f6"
+    },
+    {
+      "path": "tests/test_native_webrtc_dependency_lock.mjs",
+      "size_bytes": 3850,
+      "sha256": "2ca73ed86e0a27584e77e8780d27d8561c15bf279cca39abab2ef426cfc5b0df"
+    },
+    {
+      "path": "tests/test_nch_chain_inspector.py",
+      "size_bytes": 9361,
+      "sha256": "509b4386e1eb5cdab31e39c7d58f1adcb66e1a5cd8385d2af9b14501bf75517d"
+    },
+    {
+      "path": "tests/test_nch_explorer_pinning.py",
+      "size_bytes": 2293,
+      "sha256": "4acd3c3ebd65f34f3a32af32596b3659f5603c9707934546620e84a556772a34"
+    },
+    {
+      "path": "tests/test_nch_node_api.py",
+      "size_bytes": 12676,
+      "sha256": "eba831a2328b21ee5625491ed9061927c793085ac840f8441e4dd7d5d9c750ec"
+    },
+    {
+      "path": "tests/test_nch_node_inspector.py",
+      "size_bytes": 2294,
+      "sha256": "b763bf30e59da1d7fc9a38a56c0c74f48d6f4e78dff26306e27a1fdee9a438d2"
+    },
+    {
+      "path": "tests/test_nch_payment_intent_xpub.py",
+      "size_bytes": 20746,
+      "sha256": "9aab8e0963b819f8941949bf20f6984b7797776033fea4d99851fd6df61b2885"
+    },
+    {
+      "path": "tests/test_nch_payment_verification.py",
+      "size_bytes": 20976,
+      "sha256": "e07e7dcc4b09f3dd7923b64b08722b6b988431ad03d884d607919172d2f7e11e"
+    },
+    {
+      "path": "tests/test_nch_xpub_codec.py",
+      "size_bytes": 7862,
+      "sha256": "3efbc1fb6756d991798b0aaf231c624e181bec079405137ac999e988507eb274"
+    },
+    {
+      "path": "tests/test_nch_xpub_integration_contract.py",
+      "size_bytes": 2053,
+      "sha256": "9a242d33b970d23582d0c19c361256485175852e2552c7fc6e0c34d376297a56"
+    },
+    {
+      "path": "tests/test_nch_xpub_validator_input.py",
+      "size_bytes": 3726,
+      "sha256": "dd8fb411c7ad3378c30c980ef1a4fb624489b40b2409a8d86ef83cc114a8073f"
+    },
+    {
+      "path": "tests/test_nch_xpub_vectors_env.py",
+      "size_bytes": 1617,
+      "sha256": "b763c32d6aa9ba14563a4ac6a5e1ee7e238a812f4853238d8d6d87605cd42aba"
+    },
+    {
+      "path": "tests/test_ness_media_engine_authority.mjs",
+      "size_bytes": 3247,
+      "sha256": "1f9cdf2603eea70c0486252259bcf5191e7f6704fd4534a956f66ea7c160b002"
+    },
+    {
+      "path": "tests/test_ness_media_engine_call_integration.mjs",
+      "size_bytes": 1903,
+      "sha256": "396c2e17b03b4b053dbfe71a3038f3e812e0f48a5bf6b8bdd332e42634557b40"
+    },
+    {
+      "path": "tests/test_ness_native_host_adapter.mjs",
+      "size_bytes": 12048,
+      "sha256": "b4472b29596100afe602a3593e5fa779e25348d5c5b0f0a21a40ad8ab564fc41"
+    },
+    {
+      "path": "tests/test_ness_native_media_lifecycle.mjs",
+      "size_bytes": 6739,
+      "sha256": "5bcf8265eaefc0339ce20ae20959a70ec495f033d28536069108d7e08839f72a"
+    },
+    {
+      "path": "tests/test_ness_platform_bridge.js",
+      "size_bytes": 7950,
+      "sha256": "da4f1476ca65b8aee29e57f708e7474b20a75881ce62e01f93958cd3c85761f5"
+    },
+    {
+      "path": "tests/test_ness_vault_runtime.js",
+      "size_bytes": 1838,
+      "sha256": "ff4360a7d60788a3a0dcee4a2bf31e8caf94dfc7f3a92fbe646646e853269793"
+    },
+    {
+      "path": "tests/test_ness_voice_qr.js",
+      "size_bytes": 2789,
+      "sha256": "a10176f64c5f02327896ca547fbca7fe2b8188a2bba2a18941a9de72c7c8cc60"
+    },
+    {
+      "path": "tests/test_notifications_and_free_mode.py",
+      "size_bytes": 68675,
+      "sha256": "c3b833b8e10d14e94ba510fb33e986eb19f5aff59a7237de9612022504c46dea"
+    },
+    {
+      "path": "tests/test_optional_dependency_policy.py",
+      "size_bytes": 3972,
+      "sha256": "8bceaa877f3379e616a1c6a59ca61616e6ea037ee19311c8c48d922b311c822b"
+    },
+    {
+      "path": "tests/test_payment_address_credit_ledger.py",
+      "size_bytes": 13407,
+      "sha256": "bba780322e5ccf5c51aa9d00c547fa00013371f7756c65a700f747020793f35e"
+    },
+    {
+      "path": "tests/test_payment_checkout_idempotency.py",
+      "size_bytes": 11957,
+      "sha256": "2a717489f553174d3a1afda2f031351e9ef7e8c8bb5727ea514648348942d834"
+    },
+    {
+      "path": "tests/test_payment_checkout_runtime.js",
+      "size_bytes": 4115,
+      "sha256": "298e416ef83a6fa13f6c754e9bef36737518254ecbfecf74603820777eab0cb4"
+    },
+    {
+      "path": "tests/test_payment_checkout_runtime.py",
+      "size_bytes": 1502,
+      "sha256": "06647eaa7a8af77aafe44f44eb6920445f4daaf8a469d1e83b6fe199321900a0"
+    },
+    {
+      "path": "tests/test_payment_error_privacy.py",
+      "size_bytes": 1907,
+      "sha256": "c27f96c727075693fcabb2b20d1e87153e7dab538f5c1a7e54ef8232e722f1f9"
+    },
+    {
+      "path": "tests/test_payment_fulfillment_immutability.py",
+      "size_bytes": 8286,
+      "sha256": "d67ce7d8b072cbf518ecf7dd7532d8e98d182165d63ac13a7517feca418ee16b"
+    },
+    {
+      "path": "tests/test_payment_intent_binding_audit.py",
+      "size_bytes": 3342,
+      "sha256": "580313d85a9a1921666f8fb344abc5de0f4a9f4e5ba57799a1b0f33e2155016d"
+    },
+    {
+      "path": "tests/test_payment_intent_error_ui.py",
+      "size_bytes": 4146,
+      "sha256": "086b670891ba05bfebcff64110327d598b6315663f20bd526ef5c063c870bbcb"
+    },
+    {
+      "path": "tests/test_payment_intent_ledger_retention.py",
+      "size_bytes": 9548,
+      "sha256": "37cfd251528f244c39df7b3f85d6e2a007593527db5ccae0b9e12bdd7f060345"
+    },
+    {
+      "path": "tests/test_payment_qr_runtime.js",
+      "size_bytes": 1847,
+      "sha256": "d1e592c84f6f05379fc90ae4ae2cd818b5af8222de00b6189f85bd54b1760e98"
+    },
+    {
+      "path": "tests/test_payment_security.py",
+      "size_bytes": 4216,
+      "sha256": "ca1a9486caacf1f61e5745946b552123d9d0da0ff20c3b3786d57ba086316424"
+    },
+    {
+      "path": "tests/test_payment_source_bound_policy.py",
+      "size_bytes": 699,
+      "sha256": "7645aac8dd2f1703998ba8050d458d4d5da88d0e9ab585df87c42d16bd79351f"
+    },
+    {
+      "path": "tests/test_payment_verification_api_errors.py",
+      "size_bytes": 3350,
+      "sha256": "034b9d49249e249e09909c7d23a03cfe2a424690f5d2286daf7605fad839783c"
+    },
+    {
+      "path": "tests/test_payment_verification_ui.js",
+      "size_bytes": 2376,
+      "sha256": "a4617b2112d4ea5b791af9ebefb6959032eed9fc586c2ef27af8c3e240d305f4"
+    },
+    {
+      "path": "tests/test_platform_bridge_contracts.py",
+      "size_bytes": 2691,
+      "sha256": "0ea67d38a8c22e30ddaf43aef2378daf96442fe817dfa3ed5894ac756bc70e68"
+    },
+    {
+      "path": "tests/test_production_deploy_contracts.py",
+      "size_bytes": 9148,
+      "sha256": "2bacfffcfbbe0af09aefaf522636d72454dc586514a09fe2efbea3ecd778dbcf"
+    },
+    {
+      "path": "tests/test_production_runtime.py",
+      "size_bytes": 20540,
+      "sha256": "25b452cdc6f54aa4ef2fc7ad3cda1b89d05c30abbe0b3895dc6ab2bcfc395480"
+    },
+    {
+      "path": "tests/test_redteam_merge_security_headers.py",
+      "size_bytes": 2580,
+      "sha256": "96b5ccef4b98b4ffed691b08b753dfc90d89ff16cc47cf49fe40d949f07a7625"
+    },
+    {
+      "path": "tests/test_service_worker_voice_alerts.mjs",
+      "size_bytes": 12649,
+      "sha256": "72389954ee9445a58fb2551cd41bb39d8622d782e4417d917710cb77397c49a1"
+    },
+    {
+      "path": "tests/test_storage_orphan_cleanup.py",
+      "size_bytes": 4050,
+      "sha256": "aea9b6ca62b8efbd57e88f20e12d43db74b2c077ce40ba948ea7d45616aef6f5"
+    },
+    {
+      "path": "tests/test_theme_sync.js",
+      "size_bytes": 5831,
+      "sha256": "b92d533b0631c7cca1b7e08a6c63d7070e5aa848cdc96f6c83a7447434d43a1d"
+    },
+    {
+      "path": "tests/test_ui_audit_fixes.py",
+      "size_bytes": 8557,
+      "sha256": "fe03b4debe3750eb97e4a19de955ef14f204735c1fd602fc7aa5258f323a41d9"
+    },
+    {
+      "path": "tests/test_voice_identity_parser.js",
+      "size_bytes": 4585,
+      "sha256": "641fb6c899244824de77875280d1439e205c5ec44e2f876ffef51e5f53d77ca9"
+    },
+    {
+      "path": "tests/test_voice_identity_storage_browser.py",
+      "size_bytes": 13109,
+      "sha256": "8532df76915780bb8777a4547c721db4023bc98e2d4eb6a489a5d343ffc725dd"
+    },
+    {
+      "path": "tests/test_voice_identity_ui.py",
+      "size_bytes": 13808,
+      "sha256": "9c16749fd0caecde085a94891a85d19ffcc4a742d740bfad1785d7993a47cd56"
+    },
+    {
+      "path": "tests/test_voip_audio_output_probe_browser.py",
+      "size_bytes": 3346,
+      "sha256": "a156b59fa5d43f0e7724f5c732e1c45aa448bd003b844b2a28b5e9e4f395fde6"
+    },
+    {
+      "path": "tests/test_voip_call_ui_browser_smoke.py",
+      "size_bytes": 6157,
+      "sha256": "ada574c02919f005e746ab2440f2cb76ce8e4a67891126a3380d7158bb0c18b9"
+    },
+    {
+      "path": "tests/test_voip_continuity_invariants.py",
+      "size_bytes": 9605,
+      "sha256": "0753f205e47472ad9147a26014af477564d560a6bbe4e96a903d4c4cc6b6a9d3"
+    },
+    {
+      "path": "tests/test_voip_device_settings_and_alert_state.py",
+      "size_bytes": 5024,
+      "sha256": "c95932a87dcf0758887b27e7ea2ea369189e47854edb94e17ccd5f0c34be9cee"
+    },
+    {
+      "path": "tests/test_voip_disclosures.py",
+      "size_bytes": 11490,
+      "sha256": "fcb2eee3fa3eca2c93845ac09b14a655c27cfc7d16f3c4bb73a9d58aeebc78e2"
+    },
+    {
+      "path": "tests/test_voip_identity_storage_contracts.py",
+      "size_bytes": 2447,
+      "sha256": "bf63cfad8c4df2bd608517fad878359bb35c548514494967e7cda3e36240b418"
+    },
+    {
+      "path": "tests/test_voip_install_notifications.py",
+      "size_bytes": 13199,
+      "sha256": "b03a44974675ff9dd18b23295ab09099abbeb553fb3e33ce389774a59206e63f"
+    },
+    {
+      "path": "tests/test_voip_ledger.py",
+      "size_bytes": 11569,
+      "sha256": "fd96bc0c53e6f2fbc5fbce0196f5a648a90340c558def1f108ec3c3984969fb1"
+    },
+    {
+      "path": "tests/test_voip_native_devices.py",
+      "size_bytes": 29197,
+      "sha256": "86f912e0090227cf9d83d2b7feaff8ef52fb0c8dc1fe513eedc8499784160aaf"
+    },
+    {
+      "path": "tests/test_voip_paid_settlement_integrity.py",
+      "size_bytes": 3110,
+      "sha256": "2df2c55336e76d5dc070eef9abe9f67bf372d32cfe5e85dedb4aa80966433591"
+    },
+    {
+      "path": "tests/test_voip_pre_auth_rate_limit.py",
+      "size_bytes": 2373,
+      "sha256": "5c8d5862e96e12ce52114ecb15799d2fb36aae3896e6e783adccf5e06fa14dbb"
+    },
+    {
+      "path": "tests/test_voip_push.py",
+      "size_bytes": 46146,
+      "sha256": "454495087989e52b58c18cf4cb1205cd5a442a432235ffb880ea7c0c34de3a9f"
+    },
+    {
+      "path": "tests/test_voip_qr_scanner.py",
+      "size_bytes": 4235,
+      "sha256": "8fd3848d2c2308013d78093b997dd0117145f8ec0af50f3a7ad6106cfd4a01cb"
+    },
+    {
+      "path": "tests/test_voip_qr_tabs_pagination.py",
+      "size_bytes": 8979,
+      "sha256": "c22c53a2df314900513911124e5b8f95ce67c58d0d3d0d617ce647ac2d2d32aa"
+    },
+    {
+      "path": "tests/test_voip_routes.py",
+      "size_bytes": 78537,
+      "sha256": "6a35814b03cddaf05f6cdb3e23767e90e9803685eb92bdbb26539c51bf8e7753"
+    },
+    {
+      "path": "tests/test_voip_shared_vault_contracts.py",
+      "size_bytes": 6606,
+      "sha256": "ecd088f6a9c607e4920f80a92f16adb2cb475cf5bc914e3b55e68fa8ec03627f"
+    },
+    {
+      "path": "tests/test_voip_visual_contracts.py",
+      "size_bytes": 9193,
+      "sha256": "964cf9505f663056c92be13cab56eef0fa9ad1dd284a48a7b83a088170961eb3"
+    },
+    {
+      "path": "tests/test_voip_webrtc_browser_smoke.py",
+      "size_bytes": 8171,
+      "sha256": "addc76b4f9d7e1e537a06943cbcbfb9c2e2b18459d07bde7a938da406b634e24"
+    },
+    {
+      "path": "tests/test_webpush_runtime.py",
+      "size_bytes": 10146,
+      "sha256": "50944761e1a8ab95bb10104ab32ab58e57e7264c431968551d8c0d08903720be"
+    },
+    {
+      "path": "tests/test_webpush_setup.py",
+      "size_bytes": 12281,
+      "sha256": "1092e2cd81afa7f431c618408fe46c8821839b9059b831e63e91401ef4a2454b"
+    },
+    {
+      "path": "tests/test_xpub_backend_selection.py",
+      "size_bytes": 1469,
+      "sha256": "b213ec3ca65d847ddcef000d5b7ffffb2b9ddf57865c015fe0e6caea78ffd77a"
+    },
+    {
+      "path": "voip.py",
+      "size_bytes": 235893,
+      "sha256": "6fb826d0aae61ffd8c5ccfe73994b30292c744585e9f50e63962346467ed76d8"
+    },
+    {
+      "path": "webpush_runtime.py",
+      "size_bytes": 8460,
+      "sha256": "0f6398129c745ce71bccf5962c2dd8aaafed6dab74ea5d6ad06983a43955d71a"
+    },
+    {
+      "path": "wormhole.py",
+      "size_bytes": 22727,
+      "sha256": "666934a71ac874c428c5fc046fc412572173fd2592edbb8bcda441ee487c71f3"
+    }
+  ]
+}

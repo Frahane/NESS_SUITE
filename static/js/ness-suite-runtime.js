@@ -65,7 +65,7 @@
       return Promise.reject(new Error('Background alerts need a secure NESS SUITE connection and a browser that supports device notifications. Open NESS SUITE from its secure address and try again.'));
     }
     if (!registrationPromise) {
-      registrationPromise = navigator.serviceWorker.register('/service-worker.js?v=20261204-voip-background-test-v1', { scope: '/', updateViaCache: 'none' })
+      registrationPromise = navigator.serviceWorker.register('/service-worker.js?v=20261205-voip-foreground-coordination-v2', { scope: '/', updateViaCache: 'none' })
         .then(function (registration) {
           return registration.update().catch(function () {}).then(function () { return registration; });
         })

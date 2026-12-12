@@ -1,0 +1,30 @@
+[Unit]
+Description=NESS Voice mTLS egress bridge to local Coturn
+Wants=network-online.target
+After=network-online.target coturn.service
+Requires=coturn.service
+
+[Service]
+Type=simple
+User=ness-privacy
+Group=ness-privacy
+EnvironmentFile=/etc/ness-privacy-relay/egress.env
+ExecStart=/usr/bin/python3 /opt/ness-privacy-relay/ness_privacy_tunnel.py egress
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryDenyWriteExecute=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

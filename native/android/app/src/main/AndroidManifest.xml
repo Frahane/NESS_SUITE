@@ -53,6 +53,11 @@
             android:stopWithTask="false"
             android:foregroundServiceType="microphone|mediaPlayback" />
         <service
+            android:name=".NativeConferenceMediaSessionService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="microphone|mediaPlayback" />
+        <service
             android:name=".NativePushRegistrationJob"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />

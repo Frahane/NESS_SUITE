@@ -1,4 +1,7 @@
 /* NESS Storage — private vault; plan-first; encrypted drafts; no restore after intentional clear */
+function compactNch(value) { return window.NessPaymentCheckout ? NessPaymentCheckout.formatNchCompact(value) : String(value == null ? "—" : value).replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
+function exactNch(value) { return window.NessPaymentCheckout ? NessPaymentCheckout.formatNchExact(value) : String(value == null ? "—" : value).replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
+function renderStorageExactAmount(value) { var raw=String(value == null ? "" : value).trim(); if(!/^\d+$/.test(raw) || /^0+$/.test(raw)) throw new Error("Invalid exact NCH amount returned by payment service."); el("pay-amount").setAttribute("data-amount-nch", raw); el("pay-amount").innerHTML = exactNch(raw) + " <span>NCH</span>"; }
 (function () {
   "use strict";
 
@@ -7,6 +10,7 @@
   var selectedFiles = [];
   var pendingIntentId = null;
   var pendingIntentAmount = null;
+  var activePaymentCheckout = null;
   var STG_DRAFT_KEY = "ness_stg_draft_v1";
   var STG_IDB_NAME = "ness_stg_idb";
   var STG_IDB_STORE = "files";
@@ -65,9 +69,27 @@
     return mb + " MB";
   }
 
-  function formatPrice(n) {
-    n = Number(n) || 0;
-    return n <= 0 ? "Free" : n.toLocaleString("en-US") + " NCH";
+  function formatPrice(tier) {
+    if (!tier || tier.is_paid !== true) return "Free";
+    return tier.price_nch && /^\d+$/.test(String(tier.price_nch))
+      ? compactNch(tier.price_nch) + " NCH" : "NCH price unavailable";
+  }
+
+  function loadStorageCatalogPrices() {
+    if (!window.NessPaymentCheckout) return Promise.resolve(false);
+    Object.keys(TIERS || {}).forEach(function (id) { if (TIERS[id].is_paid) TIERS[id].price_nch_status = "loading"; });
+    renderPlans();
+    return NessPaymentCheckout.loadCatalogPrices("storage").then(function (quotes) {
+      Object.keys(TIERS || {}).forEach(function (id) {
+        var quote=quotes[id] || {};
+        TIERS[id].price_nch = quote.status === "quoted" ? String(quote.amount_nch) : null;
+        TIERS[id].price_nch_status = quote.status || "unavailable";
+      });
+      renderPlans(); return true;
+    }).catch(function () {
+      Object.keys(TIERS || {}).forEach(function (id) { if (TIERS[id].is_paid) TIERS[id].price_nch_status = "unavailable"; });
+      renderPlans(); return false;
+    });
   }
 
   function formatRemain(iso) {
@@ -85,7 +107,10 @@
     try {
       var id = localStorage.getItem("ness-device-id");
       if (id && /^[A-Za-z0-9_\-]{16,64}$/.test(id)) return id;
-      id = "d_" + Math.random().toString(36).slice(2) + Date.now().toString(36);
+      if (!window.crypto || typeof crypto.getRandomValues !== "function") return "anon";
+      var bytes = new Uint8Array(24);
+      crypto.getRandomValues(bytes);
+      id = Array.prototype.map.call(bytes, function (b) { return b.toString(16).padStart(2, "0"); }).join("");
       localStorage.setItem("ness-device-id", id);
       return id;
     } catch (e) { return "anon"; }
@@ -134,7 +159,7 @@
       btn.setAttribute("data-plan", id);
       btn.innerHTML =
         '<span class="badge ' + escapeHtml(t.badge_class || "") + '">' + escapeHtml(t.label || id) + "</span>" +
-        '<span class="plan-price">' + escapeHtml(formatPrice(t.price_nch)) + "</span>" +
+        '<span class="plan-price">' + escapeHtml(formatPrice(t)) + "</span>" +
         '<span class="plan-meta">' + escapeHtml(formatQuotaMb(t.max_size_mb)) + (Number(t.max_objects) > 0 ? " · " + escapeHtml(String(t.max_objects)) + " objects" : " · unlimited files") + "</span>" +
         '<span class="plan-tag">' + escapeHtml(t.tagline || "") + "</span>";
       btn.addEventListener("click", function () {
@@ -299,7 +324,7 @@
     var t = TIERS[selectedPlanId] || {};
     if (el("compose-plan-hint")) {
       el("compose-plan-hint").textContent =
-        (t.label || selectedPlanId) + " · " + (t.max_size_mb || 0) + " MB · " + formatPrice(t.price_nch);
+        (t.label || selectedPlanId) + " · " + (t.max_size_mb || 0) + " MB · " + formatPrice(t);
     }
     renderFileList();
     showOnly("compose-card");
@@ -460,6 +485,12 @@
   }
 
   function openPay() {
+    var selected = TIERS[selectedPlanId] || {};
+    if (!TIERS[selectedPlanId] || TIERS[selectedPlanId].is_paid !== true || !/^\d+$/.test(String(selected.price_nch || "")) || /^0+$/.test(String(selected.price_nch || ""))) {
+      toast("A current NCH price is unavailable for this plan. Please retry shortly.", "warn");
+      renewToken = null;
+      return;
+    }
     pendingIntentId = null;
     pendingIntentAmount = null;
     var t = TIERS[selectedPlanId] || {};
@@ -471,9 +502,19 @@
     el("pay-modal").style.display = "flex";
     // Persist compose before leaving to pay
     saveStorageDraft();
+    try {
+      if (!window.NessPaymentCheckout) throw new Error("Payment recovery module unavailable");
+      activePaymentCheckout = NessPaymentCheckout.begin("storage", "purchase_" + selectedPlanId, "new");
+    } catch (e) { toast(e.message || "Payment recovery storage unavailable", "err"); el("pay-modal").style.display = "none"; return; }
+    var savedTx = activePaymentCheckout.tx_hash || "";
+    el("tx-hash").value = savedTx;
+    el("tx-hash").oninput = function () {
+      try { NessPaymentCheckout.saveTx(activePaymentCheckout, this.value); } catch (e) {}
+    };
     var fd = new FormData();
     fd.append("product", "storage");
     fd.append("plan", selectedPlanId);
+    fd.append("checkout_key", activePaymentCheckout.checkout_key);
     fetch("/api/payment/intent", { method: "POST", headers: ajaxHeaders(), body: fd, credentials: "same-origin" })
       .then(function (r) { return r.json(); })
       .then(function (data) {
@@ -483,22 +524,27 @@
           return;
         }
         if (typeof data.pay_address !== "string" || !data.pay_address.trim()) throw new Error("We couldn't prepare your payment right now. Please try again shortly.");
+        activePaymentCheckout = NessPaymentCheckout.saveIntent(activePaymentCheckout, data);
         pendingIntentId = data.intent_id;
         pendingIntentAmount = data.amount_nch;
-        try {
-          sessionStorage.setItem(STG_INTENT_KEY, JSON.stringify({
-            intent_id: data.intent_id,
-            amount_nch: data.amount_nch,
-            plan: data.plan,
-            expires_at: data.expires_at,
-            pay_address: data.pay_address,
-          }));
-        } catch (e) {}
-        el("pay-sub").textContent =
-          "Send at least " + Number(data.amount_nch).toLocaleString() +
-          " NCH to the address below, then paste the transaction hash.";
+        el("tx-hash").value = activePaymentCheckout.tx_hash || savedTx;
+        var checkoutState = NessPaymentCheckout.state(data);
+        var verifyButton = el("btn-pay-confirm");
+        if (verifyButton) {
+          verifyButton.disabled = checkoutState === "closed";
+          verifyButton.textContent = checkoutState === "paid" ? "Recover storage" : checkoutState === "recover" ? "Recover payment" : checkoutState === "closed" ? "Verification unavailable" : "Verify & store";
+        }
+        if (checkoutState === "paid") {
+          el("pay-sub").textContent = "This intent is already settled. Paste the SAME original transaction hash and verify to retrieve the exact storage result. Do not send another payment.";
+        } else if (checkoutState === "recover") {
+          el("pay-sub").textContent = "This request expired for new transfers. Its original xPub address remains bound to this intent. If you already paid, paste the SAME TXID to recover it. Do not send another payment.";
+        } else if (checkoutState === "closed") {
+          el("pay-sub").textContent = "This request cannot be safely recovered. Do not pay again. Contact support with the original transaction details.";
+        } else {
+          el("pay-sub").textContent = "Send exactly " + exactNch(data.amount_nch) + " NCH to the address below, then paste the transaction hash.";
+        }
         el("pay-address").textContent = data.pay_address;
-        el("pay-amount").innerHTML = Number(data.amount_nch).toLocaleString() + " <span>NCH</span>";
+        renderStorageExactAmount(data.amount_nch);
       })
       .catch(function () {
         toast("We couldn't prepare your payment right now. Please try again shortly.", "err");
@@ -507,34 +553,55 @@
   }
 
   function storePaid(tx) {
-    if (!pendingIntentId) {
-      try {
-        var _pi = JSON.parse(sessionStorage.getItem(STG_INTENT_KEY) || "null");
-        if (_pi && _pi.intent_id && (!_pi.expires_at || new Date(_pi.expires_at).getTime() > Date.now())) {
-          pendingIntentId = _pi.intent_id;
-          pendingIntentAmount = _pi.amount_nch;
-        }
-      } catch (e) {}
+    if (!activePaymentCheckout) {
+      try { activePaymentCheckout = NessPaymentCheckout.read("storage", "purchase_" + selectedPlanId, "new"); } catch (e) {}
+    }
+    if (!pendingIntentId && activePaymentCheckout) {
+      pendingIntentId = activePaymentCheckout.intent_id;
+      pendingIntentAmount = activePaymentCheckout.amount_nch;
     }
     if (!pendingIntentId) {
       toast("Payment session expired — reopen payment", "warn");
       return;
     }
     var btn = el("btn-pay-confirm");
+    try { NessPaymentCheckout.saveTx(activePaymentCheckout, tx); } catch (e) {}
     setPayBtnBusy(btn, true);
+    if (NessPaymentCheckout.state(activePaymentCheckout) === "paid") {
+      var replayForm = new FormData();
+      replayForm.append("plan", selectedPlanId);
+      replayForm.append("tx_hash", tx);
+      replayForm.append("intent_id", pendingIntentId);
+      fetch("/api/storage/pay", { method: "POST", headers: ajaxHeaders(), body: replayForm, credentials: "same-origin" })
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          setPayBtnBusy(btn, false, "Recover storage");
+          if (!data || !data.success) { toast((data && data.error) || "Storage recovery failed", "err"); return; }
+          try { NessPaymentCheckout.clear(activePaymentCheckout); } catch (e) {}
+          activePaymentCheckout = null;
+          el("pay-modal").style.display = "none";
+          toast("Previously verified storage result recovered", "ok");
+          afterSuccessfulStore();
+        })
+        .catch(function () { setPayBtnBusy(btn, false, "Recover storage"); toast("Storage recovery is temporarily unavailable. Keep the same TXID.", "err"); });
+      return;
+    }
     buildEncryptedForm({ tx_hash: tx, intent_id: pendingIntentId })
       .then(function (fd) {
+        // Keep large encrypted uploads single-shot. Chain pre-verification and
+        // bounded retries belong on a lightweight endpoint, not this upload.
         return fetch("/api/storage/pay", {
           method: "POST", headers: ajaxHeaders(), body: fd, credentials: "same-origin",
-        });
+        }).then(function (response) { return response.json(); });
       })
-      .then(function (r) { return r.json(); })
       .then(function (data) {
         setPayBtnBusy(btn, false, "Verify & store");
         if (!data || !data.success) {
           toast((data && data.error) || "Payment failed", "err");
           return;
         }
+        try { NessPaymentCheckout.clear(activePaymentCheckout); } catch (e) {}
+        activePaymentCheckout = null;
         el("pay-modal").style.display = "none";
         try { sessionStorage.removeItem(STG_INTENT_KEY); } catch (e) {}
         toast("Payment verified · stored privately", "ok");
@@ -631,12 +698,19 @@
   function openRenewFlow(token, plan) {
     renewToken = token;
     selectedPlanId = plan && TIERS[plan] ? plan : selectedPlanId;
-    if (!TIERS[selectedPlanId] || Number(TIERS[selectedPlanId].price_nch) <= 0) {
+    if (!TIERS[selectedPlanId] || TIERS[selectedPlanId].is_paid !== true || !TIERS[selectedPlanId].price_nch) {
       // Prefer first paid plan for free objects
       var ids = orderedPlanIds();
       for (var i = 0; i < ids.length; i++) {
-        if (Number(TIERS[ids[i]].price_nch) > 0) { selectedPlanId = ids[i]; break; }
+        var candidateAmount = String(TIERS[ids[i]].price_nch || "");
+        if (TIERS[ids[i]].is_paid === true && /^\d+$/.test(candidateAmount) && !/^0+$/.test(candidateAmount)) { selectedPlanId = ids[i]; break; }
       }
+    }
+    var selectedRenewAmount = String((TIERS[selectedPlanId] || {}).price_nch || "");
+    if (!TIERS[selectedPlanId] || TIERS[selectedPlanId].is_paid !== true || !/^\d+$/.test(selectedRenewAmount) || /^0+$/.test(selectedRenewAmount)) {
+      toast("No paid storage plan has a current NCH quote. Please retry shortly.", "warn");
+      renewToken = null;
+      return;
     }
     pendingIntentId = null;
     pendingIntentAmount = null;
@@ -647,9 +721,18 @@
     el("pay-amount").innerHTML = "…";
     el("tx-hash").value = "";
     el("pay-modal").style.display = "flex";
+    try {
+      activePaymentCheckout = NessPaymentCheckout.begin("storage", "renew_" + selectedPlanId, String(renewToken || ""));
+    } catch (e) { toast(e.message || "Payment recovery storage unavailable", "err"); el("pay-modal").style.display = "none"; renewToken = null; return; }
+    var savedRenewTx = activePaymentCheckout.tx_hash || "";
+    el("tx-hash").value = savedRenewTx;
+    el("tx-hash").oninput = function () {
+      try { NessPaymentCheckout.saveTx(activePaymentCheckout, this.value); } catch (e) {}
+    };
     var fd = new FormData();
     fd.append("product", "storage");
     fd.append("plan", selectedPlanId);
+    fd.append("checkout_key", activePaymentCheckout.checkout_key);
     fetch("/api/payment/intent", { method: "POST", headers: ajaxHeaders(), body: fd, credentials: "same-origin" })
       .then(function (r) { return r.json(); })
       .then(function (data) {
@@ -660,23 +743,27 @@
           return;
         }
         if (typeof data.pay_address !== "string" || !data.pay_address.trim()) throw new Error("We couldn't prepare your payment right now. Please try again shortly.");
+        activePaymentCheckout = NessPaymentCheckout.saveIntent(activePaymentCheckout, data);
         pendingIntentId = data.intent_id;
         pendingIntentAmount = data.amount_nch;
-        try {
-          sessionStorage.setItem(STG_INTENT_KEY, JSON.stringify({
-            intent_id: data.intent_id,
-            amount_nch: data.amount_nch,
-            plan: data.plan,
-            expires_at: data.expires_at,
-            pay_address: data.pay_address,
-            renew_token: renewToken,
-          }));
-        } catch (e) {}
-        el("pay-sub").textContent =
-          "Send at least " + Number(data.amount_nch).toLocaleString() +
-          " NCH. Remaining time will be added to the new period.";
+        el("tx-hash").value = activePaymentCheckout.tx_hash || savedRenewTx;
+        var checkoutState = NessPaymentCheckout.state(data);
+        var verifyButton = el("btn-pay-confirm");
+        if (verifyButton) {
+          verifyButton.disabled = checkoutState === "closed";
+          verifyButton.textContent = checkoutState === "paid" ? "Recover renewal" : checkoutState === "recover" ? "Recover payment" : checkoutState === "closed" ? "Verification unavailable" : "Renew storage";
+        }
+        if (checkoutState === "paid") {
+          el("pay-sub").textContent = "This renewal is already settled. Paste the SAME original transaction hash and verify to recover its exact result. Do not send another payment.";
+        } else if (checkoutState === "recover") {
+          el("pay-sub").textContent = "This request expired for new transfers. Its original xPub address remains bound to this renewal. If you already paid, paste the SAME TXID to recover it. Do not send another payment.";
+        } else if (checkoutState === "closed") {
+          el("pay-sub").textContent = "This renewal cannot be safely recovered. Do not pay again. Contact support with the original transaction details.";
+        } else {
+          el("pay-sub").textContent = "Send exactly " + exactNch(data.amount_nch) + " NCH. Remaining time will be added to the new period.";
+        }
         el("pay-address").textContent = data.pay_address;
-        el("pay-amount").innerHTML = Number(data.amount_nch).toLocaleString() + " <span>NCH</span>";
+        renderStorageExactAmount(data.amount_nch);
       })
       .catch(function () {
         toast("We couldn't prepare your payment right now. Please try again shortly.", "err");
@@ -686,28 +773,31 @@
   }
 
   function confirmRenew(tx) {
-    if (!renewToken) {
-      try {
-        var _pi = JSON.parse(sessionStorage.getItem(STG_INTENT_KEY) || "null");
-        if (_pi && _pi.renew_token) renewToken = _pi.renew_token;
-        if (_pi && _pi.intent_id) pendingIntentId = _pi.intent_id;
-      } catch (e) {}
+    if (!activePaymentCheckout) {
+      try { activePaymentCheckout = NessPaymentCheckout.read("storage", "renew_" + selectedPlanId, String(renewToken || "")); } catch (e) {}
     }
+    if (!renewToken && activePaymentCheckout && activePaymentCheckout.context) renewToken = activePaymentCheckout.context;
+    if (!pendingIntentId && activePaymentCheckout) pendingIntentId = activePaymentCheckout.intent_id;
     if (!renewToken || !pendingIntentId) {
       toast("Renew session expired — try again", "warn");
       return;
     }
     var btn = el("btn-pay-confirm");
+    try { NessPaymentCheckout.saveTx(activePaymentCheckout, tx); } catch (e) {}
     setPayBtnBusy(btn, true);
     if (btn) btn.innerHTML = '<span class="btn-spinner" aria-hidden="true"></span> Renewing…';
     var fd = new FormData();
     fd.append("plan", selectedPlanId);
     fd.append("tx_hash", tx);
     fd.append("intent_id", pendingIntentId);
-    fetch("/api/storage/" + encodeURIComponent(renewToken) + "/renew", {
+    NessPaymentCheckout.verifyFetch("/api/storage/" + encodeURIComponent(renewToken) + "/renew", {
       method: "POST", headers: ajaxHeaders(), body: fd, credentials: "same-origin",
+    }, {
+      maxAttempts: 3,
+      onAttempt: function (attempt, maxAttempts) {
+        if (btn) btn.textContent = "Checking transfer (" + attempt + "/" + maxAttempts + ")…";
+      }
     })
-      .then(function (r) { return r.json(); })
       .then(function (data) {
         setPayBtnBusy(btn, false, "Verify & store");
         if (!data || !data.success) {
@@ -715,6 +805,8 @@
           return;
         }
         el("pay-modal").style.display = "none";
+        try { NessPaymentCheckout.clear(activePaymentCheckout); } catch (e) {}
+        activePaymentCheckout = null;
         renewToken = null;
         pendingIntentId = null;
         try { sessionStorage.removeItem(STG_INTENT_KEY); } catch (e) {}
@@ -729,6 +821,7 @@
 
   function bind() {
     renderPlans();
+    loadStorageCatalogPrices();
 
     var vaultBoot = Promise.resolve();
     vaultBoot.then(function () {
@@ -742,7 +835,7 @@
     el("btn-continue-plan").addEventListener("click", function () {
       var t = TIERS[selectedPlanId] || {};
       el("compose-plan-hint").textContent =
-        (t.label || selectedPlanId) + " · " + (t.max_size_mb || 0) + " MB · " + formatPrice(t.price_nch);
+        (t.label || selectedPlanId) + " · " + (t.max_size_mb || 0) + " MB · " + formatPrice(t);
       // Keep existing files if same session; only reset when empty
       if (!selectedFiles.length && el("obj-label")) {
         /* leave label */
@@ -786,8 +879,10 @@
       if (!selectedFiles.length) { toast("Add a file", "warn"); return; }
       saveStorageDraft();
       var t = TIERS[selectedPlanId] || {};
-      if (Number(t.price_nch) > 0) openPay();
-      else storeFree();
+      if (t.is_paid === true) {
+        if (!t.price_nch) { toast("The current NCH price is unavailable. Please retry shortly.", "warn"); return; }
+        openPay();
+      } else storeFree();
     });
 
     el("btn-pay-cancel").addEventListener("click", function () {

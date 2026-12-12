@@ -50,6 +50,10 @@ class FrontendThemeContracts(unittest.TestCase):
         spec.loader.exec_module(packager)
         self.assertTrue(packager.skipped(Path("static/og/og-home.png")))
         self.assertTrue(packager.skipped(Path("static/og/og-tempmail.png")))
+        self.assertTrue(packager.skipped(Path("google-services.json")))
+        self.assertTrue(packager.skipped(Path("native/firebase-service-account.json")))
+        self.assertTrue(packager.skipped(Path("native/AuthKey_ABC123.p8")))
+        self.assertTrue(packager.skipped(Path("native/release-signing.keystore")))
         self.assertFalse(packager.skipped(Path("static/js/console.js")))
         self.assertFalse(packager.skipped(Path("templates/og/example.html")))
         cards = sorted((ROOT / "static/og").glob("og-*.png"))
@@ -208,8 +212,8 @@ class FrontendThemeContracts(unittest.TestCase):
         js = (ROOT / "static/js/burn.js").read_text(encoding="utf-8")
         html = (TEMPLATES / "burn.html").read_text(encoding="utf-8")
         self.assertIn('family=Newsreader:', html)
-        self.assertIn('/static/css/burn.css?v=6', html)
-        self.assertIn('/static/js/burn.js?v=6', html)
+        self.assertIn('/static/css/burn.css?v=7', html)
+        self.assertIn('/static/js/burn.js?v=11', html)
         canonical = css[css.index('/* Canonical editorial typography:'):css.index('#opt-password-wrap[hidden]')]
         self.assertIn('.note-editor *', canonical)
         self.assertIn('.note-view *', canonical)
@@ -358,3 +362,46 @@ class FrontendThemeContracts(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NchOnlyPricingUiContracts(unittest.TestCase):
+    def test_customer_pages_do_not_expose_usdt_or_checkout_placeholder_copy(self):
+        for path in sorted((ROOT / "templates").glob("*.html")) + sorted((ROOT / "static/js").glob("*.js")):
+            content = path.read_text(encoding="utf-8").lower()
+            with self.subTest(path=path.relative_to(ROOT)):
+                self.assertNotIn("nch at checkout", content)
+                self.assertNotIn("at checkout", content)
+                self.assertNotIn("price_usdt", content)
+                self.assertNotIn("catalog_price_usdt", content)
+
+    def test_each_customer_checkout_surface_has_exact_amount_copy_control(self):
+        pages = {
+            "index.html": "data-copy-nch-from=\"pay-amount\"",
+            "burn.html": "data-copy-nch-from=\"pay-amount\"",
+            "storage.html": "data-copy-nch-from=\"pay-amount\"",
+            "ssh.html": "data-copy-nch-from=\"ssh-pay-amount\"",
+            "wormhole.html": "data-copy-nch-from=\"wh-pay-amount\"",
+            "wormhole_dpo.html": "data-copy-nch-from=\"wh-pay-amount\"",
+            "wormhole_offline.html": "data-copy-nch-from=\"wh-pay-amount\"",
+            "voip.html": "data-copy-nch-from=\"payment-amount\"",
+            "invoice.html": "data-copy-nch-from=\"pay-amount\"",
+        }
+        for filename, marker in pages.items():
+            with self.subTest(page=filename):
+                self.assertIn(marker, (ROOT / "templates" / filename).read_text(encoding="utf-8"))
+        burn = (ROOT / "templates/burn.html").read_text(encoding="utf-8")
+        voice = (ROOT / "templates/voip.html").read_text(encoding="utf-8")
+        self.assertIn('data-copy-nch-from="burn-api-amount"', burn)
+        self.assertIn('data-copy-nch-from="conference-subscription-amount"', voice)
+
+    def test_exact_copy_uses_unformatted_integer_and_catalog_uses_k_m(self):
+        checkout = (ROOT / "static/js/payment-checkout.js").read_text(encoding="utf-8")
+        self.assertIn('await root.navigator.clipboard.writeText(amount)', checkout)
+        self.assertIn('return scaled(thousand, 1, "K")', checkout)
+        self.assertIn('return scaled(million, 2, "M")', checkout)
+        self.assertIn('function setGroupAmount(value)', (ROOT / "static/js/voip-conferences.js").read_text(encoding="utf-8"))
+    def test_invoice_amount_formatter_preserves_large_integer_precision(self):
+        invoice = (ROOT / "static/js/invoice.js").read_text(encoding="utf-8")
+        self.assertIn("window.NessPaymentCheckout.formatNchExact(raw)", invoice)
+        self.assertNotIn("Number(n).toLocaleString", invoice)
+

@@ -9,7 +9,7 @@ def read(path):
 
 def test_payment_qr_frame_is_not_destroyed_by_modal_open():
     app = read("static/js/app.js")
-    assert '$("#pay-qr-frame").empty();' in app
+    assert '$("#pay-qr-frame").empty()' in app
     assert '$("#pay-qr-wrap").empty();' not in app
     assert "function renderPayQr(address)" in app
     assert "renderPayQr(data.pay_address);" in app
@@ -121,3 +121,27 @@ def test_push_capable_debug_build_has_fail_closed_firebase_preflight():
     package = read("native/package.json")
     assert '"build:android:debug:push"' in package
     assert "--require-android-push" in package
+
+
+def test_payment_qr_uses_inline_svg_with_canvas_fallback_and_cache_bust():
+    app = read("static/js/app.js")
+    html = read("templates/index.html")
+    css = read("static/css/app.css")
+    assert "_parseGeneratedPaymentQrSvg" in app
+    assert 'QRCode.toString(' in app
+    assert 'QRCode.toCanvas(canvas, addr, options)' in app
+    assert 'button.addEventListener("click"' in app
+    assert 'app.js?v=17' in html
+    assert 'app.css?v=6' in html
+    assert '.pay-qr-frame svg' in css
+    assert 'data:image/svg+xml' not in app
+
+
+def test_payment_hash_is_validated_as_a_complete_fiber_txid_before_network_request():
+    app = read("static/js/app.js")
+    html = read("templates/index.html")
+    assert '/^[0-9a-f]{64}$/i.test(tx)' in app
+    assert 'complete 64-character transaction hash' in app
+    assert 'maxlength="64"' in html
+    assert 'aria-describedby="tx-hash-help"' in html
+    assert 'app.js?v=17' in html

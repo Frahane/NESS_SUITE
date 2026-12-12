@@ -91,7 +91,8 @@ def _activate(path: Path, snapshot, *, tx_hash=TX_HASH):
             intent_id="intent_transactional_0001",
             tx_hash=tx_hash,
             verified_intent=snapshot,
-            chain={"block_seq": 123, "block_hash": "b" * 64, "confirmations": 8},
+            chain={"block_seq": 123, "block_hash": "b" * 64, "confirmations": 8,
+                   "hours_received": int(snapshot["amount_nch"])},
             subscription_days=30,
             claim_transaction=_claim,
         )

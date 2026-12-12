@@ -648,9 +648,9 @@
 .burn-api-hero-tags span { padding:.33rem .55rem; border:1px solid var(--line); border-radius:999px; color:var(--text); background:var(--plan-bg); font-size:.67rem; }
 .burn-api-price-card { display:flex; flex-direction:column; align-items:flex-start; gap:.15rem; min-width:0; padding:1rem 1.05rem; border:1px solid var(--line-hi); border-radius:14px; background:linear-gradient(145deg,var(--accent-dim),var(--plan-bg)); }
 .burn-api-price-label,.burn-api-small-label { color:var(--muted); font:600 .62rem/1.4 "JetBrains Mono",monospace; letter-spacing:.1em; }
-.burn-api-price { display:flex; align-items:baseline; gap:.4rem; color:var(--text-hi); }
+.burn-api-price { display:flex; align-items:baseline; gap:.4rem; color:var(--success,#22a06b); }
 .burn-api-price strong { font-size:clamp(1.7rem,5vw,2.3rem); letter-spacing:-.055em; line-height:1.2; font-weight:750; }
-.burn-api-price span { color:var(--accent); font-size:.85rem; font-weight:700; }
+.burn-api-price span { color:var(--success,#22a06b); font-size:.85rem; font-weight:700; }
 .burn-api-price-term { color:var(--muted); font-size:.72rem; }
 .burn-api-sale-state { display:inline-flex; align-items:center; gap:.4rem; margin-top:.75rem; color:var(--muted); font-size:.68rem; font-weight:650; }
 .burn-api-sale-state i,.burn-api-availability-indicator { width:.48rem; height:.48rem; flex:0 0 auto; border-radius:50%; background:var(--warn); box-shadow:0 0 0 3px rgba(255,179,0,.14); }

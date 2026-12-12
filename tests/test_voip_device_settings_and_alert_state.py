@@ -63,13 +63,22 @@ def test_incoming_call_ui_only_says_alert_ringing_after_a_real_alert_or_audio_st
     js = (ROOT / "static/js/voip.js").read_text(encoding="utf-8")
     assert 'function markIncomingAlertRinging(source)' in js
     assert '"ALERT RINGING"' in js
-    assert 'alertActiveForCall' in js
-    assert 'Boolean(activeIncomingRing && String(activeIncomingRing.callId) === String(call.call_id))' in js
-    assert 'Number(call.push_alert_posted_at || 0)' in js
-    assert 'pendingIncomingCall.pushAlertPostedAt > 0' in js
-    assert 'startIncomingRingtone(presentedCallId).then(started =>' in js
-    assert 'markIncomingAlertRinging("system")' in js
+    # A historical OS notification receipt is not proof that the ringtone is
+    # currently audible. Keep background alert history distinct from in-app audio.
+    assert 'inAppRingtoneActive' in js
+    assert 'backgroundAlertPreviouslyPresented' in js
+    assert 'BACKGROUND ALERT RECEIVED' in js
+    assert 'Ringing in NESS Voice' in js
     assert 'markIncomingAlertRinging("audio")' in js
+    mark_fn = js[js.index('function markIncomingAlertRinging(source)'):js.index('function openIncomingInviteUI(call)')]
+    assert 'if (source === "system")' in mark_fn
+    assert 'BACKGROUND ALERT RECEIVED' in mark_fn
+    assert 'ALERT RINGING' not in mark_fn[mark_fn.index('if (source === "system")'):mark_fn.index('const detail =')]
+    assert 'ALERT RINGING' in mark_fn[mark_fn.index('const detail ='):]
+    assert 'pendingIncomingCall.pushAlertPostedAt > 0 && !activeIncomingRing' in js
+    # Foreground takeover must acquire and renew a server-side presentation lease.
+    assert 'startIncomingForegroundPresence(pendingIncomingCall)' in js
+    assert 'NESS_VOICE_PUSH_WAKE_QUERY' in js
 
 
 def test_voip_incoming_api_exposes_only_notification_service_post_receipt_for_alert_ringing():

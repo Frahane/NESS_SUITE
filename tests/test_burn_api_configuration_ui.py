@@ -16,7 +16,8 @@ def _env_values():
 def test_burn_api_sales_switch_is_explicit_and_fail_closed_in_example():
     values = _env_values()
     assert values["BURN_API_ENABLED"] == "0"
-    assert values["BURN_API_MONTH_PRICE_NCH"] == "5000"
+    assert values["BURN_API_MONTH_PRICE_USDT"] == "0.59"
+    assert values["BURN_API_MONTH_DAYS"] == "30"
     assert values["BURN_API_MONTH_DAYS"] == "30"
     assert "BURN_API_KEY_PEPPER" not in values
 
@@ -39,13 +40,17 @@ def test_burn_api_management_actions_start_disabled_and_have_distinct_danger_zon
 def test_api_portal_explains_exact_operator_env_switch_and_price():
     env = (ROOT / ".env.example").read_text(encoding="utf-8")
     assert "BURN_API_ENABLED=0" in env
-    assert "BURN_API_MONTH_PRICE_NCH=5000" in env
+    assert "BURN_API_MONTH_PRICE_USDT=0.59" in env
     assert "BURN_API_KEY_PEPPER" in env
     assert "BURN_API_RATE_LIMIT_PEPPER" in env
     template = (ROOT / "templates/burn.html").read_text(encoding="utf-8")
     assert "BURN_API_ENABLED=1" in template
-    assert "BURN_API_MONTH_PRICE_NCH" in template
+    assert "BURN_API_MONTH_PRICE_USDT" not in template
     assert "BURN_API_RATE_LIMIT_PEPPER" in template
+    assert "project <code>.env</code>" in template
+    assert "no second secrets file" in template
+    assert 'class="burn-api-requirements" open' in template
+    assert "The feature audit now uses the same readiness rules" in template
 
 
 def test_catalog_returns_safe_operator_readiness_reasons(monkeypatch):
@@ -59,7 +64,13 @@ def test_catalog_returns_safe_operator_readiness_reasons(monkeypatch):
 
     monkeypatch.setattr(config, "BURN_API_ENABLED", True)
     monkeypatch.setattr(config, "BURN_API_KEY_PEPPER", "")
-    monkeypatch.setattr(config, "BURN_API_MONTH_PRICE_NCH", 0)
+    monkeypatch.setattr(config, "BURN_API_MONTH_PRICE_USDT", "0")
+    monkeypatch.setattr(config, "NCH_XPUB_ENABLED", True)
+    monkeypatch.setattr(config, "NCH_ACCOUNT_XPUB", "xpub-test-account")
+    monkeypatch.setattr(config, "NCH_XPUB_WALLET_ID", "privateness-treasury")
+    monkeypatch.setattr(config, "NESS_EXPLORER_URLS", ["https://ness-explorer.example.test"])
+    monkeypatch.setenv("NESS_XBTS_ORACLE_ENABLED", "1")
+    monkeypatch.setenv("NESS_XBTS_PRICING_ACTIVATION_CONFIRMED", "1")
     monkeypatch.setattr(config, "BURN_API_MAX_DROP_MB", 2048)
     monkeypatch.setattr(config, "BURN_API_MONTHLY_BYTES_MB", 100)
     monkeypatch.delenv("MAX_CONTENT_LENGTH_MB", raising=False)
@@ -68,8 +79,34 @@ def test_catalog_returns_safe_operator_readiness_reasons(monkeypatch):
     assert set(catalog["availability_reasons"]) == {
         "key_pepper_missing", "rate_limit_pepper_missing_or_reused",
         "price_not_positive", "upload_limit_mismatch",
-        "monthly_quota_below_drop_limit",
+        "monthly_quota_below_drop_limit", "nch_price_unavailable",
     }
+
+
+def test_catalog_keeps_nch_price_visible_while_sale_readiness_is_blocked(monkeypatch):
+    import burn_public_api
+    import config
+
+    monkeypatch.setattr(config, "BURN_API_ENABLED", True)
+    monkeypatch.setattr(config, "BURN_API_KEY_PEPPER", "")
+    monkeypatch.setattr(config, "BURN_API_MONTH_PRICE_USDT", "20")
+    monkeypatch.setattr(config, "NCH_XPUB_ENABLED", True)
+    monkeypatch.setattr(config, "NCH_ACCOUNT_XPUB", "xpub-test-account")
+    monkeypatch.setattr(config, "NCH_XPUB_WALLET_ID", "privateness-treasury")
+    monkeypatch.setattr(config, "NESS_EXPLORER_URLS", ["https://ness-explorer.example.test"])
+    monkeypatch.setenv("NESS_XBTS_ORACLE_ENABLED", "1")
+    monkeypatch.setenv("NESS_XBTS_PRICING_ACTIVATION_CONFIRMED", "1")
+    monkeypatch.setattr(
+        "catalog_pricing.quote_catalog_prices",
+        lambda product: {"quotes": {"month": {"status": "quoted", "amount_nch": "205400"}}},
+    )
+
+    catalog = burn_public_api.public_catalog()
+    assert catalog["price_status"] == "quoted"
+    assert catalog["price_nch"] == "205400"
+    assert catalog["settlement_asset"] == "NCH"
+    assert catalog["available"] is False
+    assert "key_pepper_missing" in catalog["availability_reasons"]
 
 
 def test_catalog_becomes_available_when_all_sale_prerequisites_are_met(monkeypatch):
@@ -79,12 +116,20 @@ def test_catalog_becomes_available_when_all_sale_prerequisites_are_met(monkeypat
     monkeypatch.setattr(config, "BURN_API_ENABLED", True)
     monkeypatch.setattr(config, "BURN_API_KEY_PEPPER", "p" * 64)
     monkeypatch.setattr(config, "BURN_API_RATE_LIMIT_PEPPER", "r" * 64)
-    monkeypatch.setattr(config, "BURN_API_MONTH_PRICE_NCH", 5000)
+    monkeypatch.setattr(config, "BURN_API_MONTH_PRICE_USDT", "20")
+    monkeypatch.setattr(config, "NCH_XPUB_ENABLED", True)
+    monkeypatch.setattr(config, "NCH_ACCOUNT_XPUB", "xpub-test-account")
+    monkeypatch.setattr(config, "NCH_XPUB_WALLET_ID", "privateness-treasury")
+    monkeypatch.setattr(config, "NESS_EXPLORER_URLS", ["https://ness-explorer.example.test"])
+    monkeypatch.setenv("NESS_XBTS_ORACLE_ENABLED", "1")
+    monkeypatch.setenv("NESS_XBTS_PRICING_ACTIVATION_CONFIRMED", "1")
+    monkeypatch.setattr("catalog_pricing.quote_catalog_prices", lambda product: {"quotes": {"month": {"status": "quoted", "amount_nch": "2050000"}}})
     monkeypatch.setattr(config, "BURN_API_MAX_DROP_MB", 1984)
     monkeypatch.setattr(config, "BURN_API_MONTHLY_BYTES_MB", 102400)
     monkeypatch.delenv("MAX_CONTENT_LENGTH_MB", raising=False)
     catalog = burn_public_api.public_catalog()
     assert catalog["available"] is True
+    assert catalog["price_nch"] == "2050000"
     assert catalog["availability_reasons"] == []
     monkeypatch.setattr(config, "BURN_API_RATE_LIMIT_PEPPER", "p" * 64)
     catalog = burn_public_api.public_catalog()
@@ -202,7 +247,7 @@ def test_developer_platform_secondary_sections_are_collapsed_disclosures():
 def test_developer_platform_limits_and_operator_requirements_are_progressively_disclosed():
     template = (ROOT / "templates/burn.html").read_text(encoding="utf-8")
     assert '<details class="burn-api-disclosure burn-api-plan-details">' in template
-    assert '<details class="burn-api-requirements">' in template
+    assert '<details class="burn-api-requirements" open>' in template
     assert "View setup requirements" in template
     assert 'id="burn-api-facts"' in template
     assert 'BURN_API_RATE_LIMIT_PEPPER' in template
@@ -228,7 +273,7 @@ def test_developer_platform_disclosures_keep_existing_runtime_hooks_and_unique_i
 def test_developer_platform_styles_are_mobile_friendly_without_forced_open_panels():
     template = (ROOT / "templates/burn.html").read_text(encoding="utf-8")
     css = (ROOT / "static/css/burn.css").read_text(encoding="utf-8")
-    assert '/static/css/burn.css?v=6' in template
+    assert '/static/css/burn.css?v=7' in template
     assert "@media (max-width: 560px)" in css
     assert ".burn-api-disclosure-summary" in css
     assert "details[open]" in css

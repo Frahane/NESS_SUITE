@@ -25,6 +25,7 @@ Run:
 
 import base64
 import json
+import logging
 import os
 import random
 import re
@@ -42,6 +43,8 @@ from email.parser import BytesParser
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
+
+from payment_verification_errors import public_payment_verification_error
 
 if __name__ == "__main__" and os.environ.get("NESS_ENV", "development").strip().lower() == "production":
     raise SystemExit(
@@ -108,9 +111,15 @@ from config import (  # noqa: E402
     TIERS,
     TRUSTED_PROXIES,
 )
-from payment_security import payment_intent_is_live
+from payment_security import payment_intent_is_live, payment_intent_can_be_verified
 from payment_intents import (create_payment_intent as persist_payment_intent, PaymentIntentError,
-                              payment_intent_failure_response)
+                              payment_intent_failure_response, ensure_payment_intent_ledger,
+                              cleanup_payment_intent_records, payment_intent_history_failure, load_payment_intent_for_verification,
+                              record_payment_fulfillment, load_payment_fulfillment,
+                              validate_payment_checkout_owner,
+                              payment_intent_late_xpub_recovery_allowed,
+                              ensure_payment_address_credit_schema,
+                              record_payment_address_credit, find_payment_checkout)
 
 import burn as burn_product
 import invoice as invoice_product
@@ -305,6 +314,11 @@ def init_db():
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_mailboxes_public_token "
             "ON mailboxes(public_token)"
         )
+        conn.commit()
+        # Install durable intent history triggers and backfill any legacy xPub
+        # allocator rows whose short-lived operational intent was already pruned.
+        ensure_payment_intent_ledger(conn)
+        ensure_payment_address_credit_schema(conn)
         conn.commit()
     finally:
         conn.close()
@@ -516,8 +530,17 @@ if HAS_FLASK and app is not None:
             f"camera={camera_policy}, microphone=(self), geolocation=()"
         )
         if request.path == "/voip":
-            # NESS Voice has no inline scripts or third-party JavaScript. Keep its
-            # script execution policy substantially tighter than legacy pages.
+            # NESS Voice loads all executable code locally. The only cross-origin
+            # network exceptions are exact operator-configured LiveKit WSS/API
+            # origins; invalid/plaintext remote endpoints are silently excluded
+            # here and independently rejected by the SFU adapter.
+            connect_sources = ["'self'"]
+            try:
+                from ness_voice_sfu import csp_connect_origins
+                connect_sources.extend(csp_connect_origins())
+            except Exception:
+                pass
+            connect_src = " ".join(dict.fromkeys(connect_sources))
             resp.headers["Content-Security-Policy"] = (
                 "default-src 'self'; "
                 "script-src 'self'; "
@@ -525,7 +548,8 @@ if HAS_FLASK and app is not None:
                 "font-src 'self'; "
                 "img-src 'self' data: blob:; "
                 "media-src 'self' blob:; "
-                "connect-src 'self'; "
+                "worker-src 'self' blob:; "
+                f"connect-src {connect_src}; "
                 "object-src 'none'; "
                 "base-uri 'self'; "
                 "form-action 'self'; "
@@ -548,7 +572,14 @@ if HAS_FLASK and app is not None:
         hsts = _hsts_header_value()
         if hsts and _request_is_https():
             resp.headers["Strict-Transport-Security"] = hsts
-        # Avoid caching sensitive JSON
+        # Do not let an installed Android/PWA browser reuse an old HTML shell
+        # or stale payment-verification JavaScript after a server deployment.
+        # Static assets remain cacheable by their versioned URLs; the HTML must
+        # be revalidated so it can point at the current asset version.
+        if resp.mimetype == "text/html":
+            resp.headers["Cache-Control"] = "no-store, private, max-age=0"
+            resp.headers["Pragma"] = "no-cache"
+        # Avoid caching sensitive or stateful JSON endpoints.
         if request.path.startswith("/api/"):
             resp.headers["Cache-Control"] = "no-store"
         return resp
@@ -957,15 +988,10 @@ def cleanup_expired():
             now = datetime.now(timezone.utc)
             now_iso = now.isoformat()
             conn.execute("DELETE FROM mailboxes WHERE expires_at < ?", (now_iso,))
-            # Retain payment audit 90 days, then purge
-            cutoff = (now - timedelta(days=90)).isoformat()
-            conn.execute(
-                "DELETE FROM payment_intents WHERE created_at < ?", (cutoff,)
-            )
-            conn.execute(
-                "DELETE FROM payment_intents WHERE status = 'pending' AND expires_at < ?",
-                ((now - timedelta(hours=1)).isoformat(),),
-            )
+            # Expire pending checkout intents without deleting their payment
+            # evidence. Retain operational rows for 90 days; the permanent
+            # payment_intent_ledger mirrors all changes and survives pruning.
+            cleanup_payment_intent_records(conn, now=now, retention_days=90)
             # Never prune used_transactions. TXID replay protection is a permanent
             # financial invariant, not a 365-day audit convenience.
             conn.commit()
@@ -1025,7 +1051,11 @@ def _public_tiers():
             "max_attachment_mb": v["max_attachment_mb"],
             "priority": v["priority"],
             "api_access": v["api_access"],
-            "price_nch": v["price_nch"],
+            # The browser receives a paid/free bit only.  Commercial anchors
+            # remain server-side; live NCH card prices come from the NCH-only
+            # catalogue quote endpoint below.
+            "is_paid": float(v.get("price_usdt", "0") or 0) > 0,
+            "price_nch": None,
             "badge_class": v["badge_class"],
             "tagline": v["tagline"],
         }
@@ -1305,6 +1335,30 @@ def api_status():
     })
 
 
+@app.route("/api/catalog/nch-prices", methods=["GET"])
+def api_catalog_nch_prices():
+    """Return short-lived NCH-only display quotes for approved service catalogues."""
+    if not _rate_global("catalog_nch_prices", limit=180, window=60):
+        return jsonify({"success": False, "error": "service_busy"}), 503
+    if not _rate_ok(_rate_key("catalog_nch_prices"), limit=30, window=60):
+        return jsonify({"success": False, "error": "rate_limited"}), 429
+    product = str(request.args.get("product") or "").strip().lower()
+    allowed = {"mail", "burn", "storage", "ssh", "wormhole", "burn_api", "voip", "ip_privacy", "groups"}
+    if product not in allowed:
+        return jsonify({"success": False, "error": "catalog_product_invalid"}), 400
+    try:
+        from catalog_pricing import quote_catalog_prices
+        payload = quote_catalog_prices(product)
+    except Exception:
+        # Customer-facing errors must never contain private commercial anchors
+        # or internal oracle details.
+        return jsonify({"success": False, "error": "pricing_unavailable"}), 503
+    response = jsonify(payload)
+    response.headers["Cache-Control"] = "private, max-age=10"
+    response.headers["Vary"] = "Cookie"
+    return response
+
+
 # ==========================================================================
 # PAYMENT VERIFICATION — PrivateNess / NCH (on-chain, no simulation)
 # ==========================================================================
@@ -1324,10 +1378,12 @@ class ExplorerUnavailable(Exception):
 
 
 class PaymentVerificationError(Exception):
-    """Raised when the transaction is reachable but fails business rules."""
-    def __init__(self, message, http_status=400):
+    """Raised when a transaction cannot satisfy the payment verification policy."""
+    def __init__(self, message, http_status=400, *, code=None, details=None):
         super().__init__(message)
         self.http_status = http_status
+        self.code = str(code or "payment_verification_failed")
+        self.details = details if isinstance(details, dict) else {}
 
 
 def _is_connectivity_error(exc):
@@ -1439,6 +1495,92 @@ def _claim_tx(
         return False
 
 
+def _payment_intent_verification_policy(db, intent, *, product: str) -> tuple[bool, bool]:
+    """Return (eligible, late_xpub_authorized) for one immutable payment intent.
+
+    Normal live requests keep the configured transaction-age window. Only an
+    expired xPub intent whose operational row, permanent ledger, allocator and
+    wallet registry still match may use late recovery. Shared/static addresses
+    never bypass the age window.
+    """
+    if intent is None:
+        return False, False
+    try:
+        state = str(intent["status"] or "").strip().lower()
+    except (KeyError, IndexError, TypeError):
+        return False, False
+    if state == "pending" and payment_intent_is_live(intent):
+        return True, False
+    late = payment_intent_late_xpub_recovery_allowed(db, intent, product=product)
+    return bool(late), bool(late)
+
+
+def _persist_verified_payment_address_credit(
+    db, *, intent, tx_hash: str, chain: dict, product: str,
+    plan: str | None = None, fulfillment_reference: str | None = None,
+    address_source: str | None = None,
+):
+    """Durably record a verified inbound address credit before entitlement work.
+
+    This is a small payment-settlement saga boundary: canonical chain proof and
+    the immutable intent are committed to the append-only address-credit ledger
+    first. The service entitlement and global TXID consumption follow in their
+    own transaction. If provisioning then fails, the financial receipt remains
+    durable and an exact same-intent/same-TXID retry can finish fulfillment.
+    The receipt's UNIQUE TXID and intent constraints prevent cross-intent reuse.
+    """
+    if db.in_transaction:
+        raise RuntimeError("Address-credit receipt must be committed before entitlement transaction")
+    product = str(product or "").strip().lower()
+    intent_id = str(intent["intent_id"] if intent is not None else "")
+    if not product or not intent_id or not isinstance(chain, dict):
+        raise PaymentIntentError("Incomplete verified payment receipt request")
+
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        current = db.execute(
+            "SELECT * FROM payment_intents WHERE intent_id=? AND product=?",
+            (intent_id, product),
+        ).fetchone()
+        if not _payment_intent_snapshot_unchanged(current, intent):
+            raise PaymentIntentError("Payment intent changed before address credit", code="payment_credit_intent_changed")
+        if current["status"] not in ("pending", "expired") or str(current["tx_hash"] or "").strip():
+            raise PaymentIntentError("Payment intent is not available for address credit", code="payment_credit_intent_not_pending")
+        allowed, late_xpub = _payment_intent_verification_policy(db, current, product=product)
+        if not allowed or (bool(chain.get("late_xpub_recovery")) and not late_xpub):
+            raise PaymentIntentError("Payment intent is not eligible for verified address credit", code="payment_credit_recovery_denied")
+        if _tx_already_used(db, tx_hash, product=product, intent_id=intent_id):
+            raise PaymentIntentError("Transaction is already bound to another payment", code="payment_credit_txid_replayed")
+        record_payment_address_credit(
+            db, intent=current, tx_hash=tx_hash, chain=chain,
+            product=product, plan=plan, fulfillment_reference=fulfillment_reference,
+            address_source=address_source,
+        )
+        db.commit()
+        return dict(current)
+    except Exception:
+        db.rollback()
+        raise
+
+
+def _payment_intent_snapshot_unchanged(current, original) -> bool:
+    """Compare every immutable field that influenced chain verification."""
+    if current is None or original is None:
+        return False
+    fields = (
+        "intent_id", "product", "plan", "amount_nch", "pay_address",
+        "created_at", "expires_at", "address_source", "wallet_id",
+        "derivation_branch", "derivation_index", "chain_genesis_hash",
+    )
+    try:
+        for field in fields:
+            if str(current[field] if current[field] is not None else "") != str(original[field] if original[field] is not None else ""):
+                return False
+    except (KeyError, IndexError, TypeError):
+        return False
+    return True
+
+
 def _tx_already_used(db, txid: str, *, product=None, intent_id=None) -> bool:
     """Check the permanent suite ledger, allowing only an exact failed-intent retry."""
     txid = _normalize_txid(txid)
@@ -1458,6 +1600,28 @@ def _tx_already_used(db, txid: str, *, product=None, intent_id=None) -> bool:
             and row["intent_id"] == intent_id
             and row["state"] == "provisioning_failed"
         )
+
+    # A durable address receipt is also a permanent TXID reservation. It may be
+    # replayed only by the exact same product+intent pair to finish provisioning.
+    try:
+        credit = db.execute(
+            "SELECT tx_hash,product,intent_id FROM payment_address_credits WHERE tx_hash=?",
+            (txid,),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        credit = None
+    if credit:
+        return not bool(product and intent_id and credit["product"] == product and credit["intent_id"] == intent_id)
+    if intent_id:
+        try:
+            credit_by_intent = db.execute(
+                "SELECT tx_hash,product,intent_id FROM payment_address_credits WHERE intent_id=?",
+                (intent_id,),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            credit_by_intent = None
+        if credit_by_intent and not (credit_by_intent["tx_hash"] == txid and credit_by_intent["product"] == product):
+            return True
 
     if intent_id:
         other = db.execute(
@@ -1613,7 +1777,11 @@ def _explorer_get(path, query=None, *, base_url=None):
                 f"Required explorer endpoint {path} is unavailable on the transaction's source node",
                 http_status=503,
             )
-        raise PaymentVerificationError("Transaction not found on configured PrivateNess sources", http_status=404)
+        raise PaymentVerificationError(
+            "Transaction not found on configured PrivateNess sources",
+            http_status=404,
+            code="transaction_not_found",
+        )
     if network_failures > 0 and network_failures == total_failures:
         raise ExplorerUnavailable(
             last_err or "No network path to PrivateNess node or public explorers",
@@ -1781,9 +1949,16 @@ def _mailbox_by_token(db, token):
 
 
 def fetch_transaction(tx_hash):
-    """Fetch the full Skycoin/Fiber transaction record from the explorer."""
+    """Fetch the standard Skycoin/Fiber transaction record from the explorer.
+
+    The standard response includes the complete status flags (including
+    ``unknown``) and the transaction outputs needed for settlement. The
+    upstream verbose response omits ``status.unknown`` on documented builds
+    while adding larger input/output detail that this verifier does not need.
+    Keep the request small and the status contract explicit.
+    """
     txid = _normalize_txid(tx_hash)
-    data, base = _explorer_get("/api/transaction", {"txid": txid, "verbose": 1})
+    data, base = _explorer_get("/api/transaction", {"txid": txid})
     if not isinstance(data, dict):
         raise PaymentVerificationError("Explorer returned a malformed transaction payload", http_status=503)
     return data, base
@@ -1805,8 +1980,11 @@ def fetch_chain_head(explorer_base=None):
 
 def fetch_block(block_seq, explorer_base=None):
     """Fetch a block with transaction IDs from the transaction's source explorer."""
+    # The canonical-inclusion verifier only needs the standard block header
+    # and body.txns list. The non-verbose Fiber response is smaller and has the
+    # stable documented shape; verbose mode adds unnecessary transaction data.
     data, base = _explorer_get(
-        "/api/block", {"seq": int(block_seq), "verbose": 1}, base_url=explorer_base
+        "/api/block", {"seq": int(block_seq)}, base_url=explorer_base
     )
     if not isinstance(data, dict):
         raise PaymentVerificationError("Explorer returned a malformed block payload", http_status=503)
@@ -1885,36 +2063,98 @@ def _verify_tx_identity(payload, requested_txid):
 
 
 def _tx_status(payload):
+    """Parse both documented Fiber transaction-status response variants.
+
+    Standard responses contain ``confirmed``, ``unconfirmed`` and
+    ``unknown``. The upstream ``verbose=1`` response omits ``unknown`` while
+    retaining the two mutually exclusive state flags. When that field is
+    absent, its state is inferred only from an unambiguous confirmed or
+    unconfirmed flag pair; missing/ambiguous metadata still fails closed.
+    """
     status = payload.get("status")
     if not isinstance(status, dict):
         raise PaymentVerificationError("Explorer omitted transaction confirmation status", http_status=503)
-    confirmed = status.get("confirmed")
-    unconfirmed = status.get("unconfirmed")
-    unknown = status.get("unknown")
-    # The Skycoin/Fiber API returns JSON booleans. Numeric 0/1 is tolerated
-    # for compatible Fiber builds, but strings and missing flags are rejected.
-    def _bool_flag(value):
+
+    def _bool_flag(value, label):
         if value is True:
             return True
         if value is False:
             return False
+        # A few Fiber builds serialize booleans as JSON integers. Strings,
+        # floats and arbitrary truthy values are deliberately not accepted.
         if type(value) is int and value == 1:
             return True
         if type(value) is int and value == 0:
             return False
-        raise ValueError("invalid boolean status flag")
+        raise ValueError(f"invalid {label} status flag")
+
     try:
-        confirmed = _bool_flag(confirmed)
-        unconfirmed = _bool_flag(unconfirmed)
-        unknown = _bool_flag(unknown)
+        confirmed = _bool_flag(status.get("confirmed"), "confirmed")
+        unconfirmed = _bool_flag(status.get("unconfirmed"), "unconfirmed")
+    except ValueError as exc:
+        raise PaymentVerificationError(
+            "Explorer returned missing or invalid confirmed/unconfirmed status flags",
+            http_status=503,
+        ) from exc
+
+    if confirmed and unconfirmed:
+        raise PaymentVerificationError(
+            "Explorer returned contradictory confirmed and unconfirmed status flags",
+            http_status=503,
+        )
+
+    if "unknown" in status:
+        try:
+            unknown = _bool_flag(status.get("unknown"), "unknown")
+        except ValueError as exc:
+            raise PaymentVerificationError(
+                "Explorer returned an invalid unknown transaction-status flag",
+                http_status=503,
+            ) from exc
+        if unknown and (confirmed or unconfirmed):
+            raise PaymentVerificationError(
+                "Explorer returned contradictory unknown and transaction-status flags",
+                http_status=503,
+            )
+    else:
+        # The documented verbose response omits `unknown`. Its omission is
+        # safe to interpret only when one of the two explicit state flags is
+        # true. Both false means the transaction is not known to this source.
+        unknown = not confirmed and not unconfirmed
+
+    if unknown:
+        raise PaymentVerificationError(
+            "Explorer cannot determine this transaction's chain status",
+            http_status=402,
+            code="transaction_status_unavailable",
+        )
+    if unconfirmed:
+        raise PaymentVerificationError(
+            "Transaction is not confirmed in a canonical block",
+            http_status=402,
+            code="transaction_unconfirmed",
+        )
+    if not confirmed:
+        # An explicit unknown=false combined with both state flags false is
+        # internally inconsistent; do not treat it as a payable transaction.
+        raise PaymentVerificationError(
+            "Explorer returned an indeterminate transaction-status combination",
+            http_status=503,
+        )
+
+    try:
         confirmations = _strict_nonnegative_int(status.get("height"), "transaction confirmations")
         block_seq = _strict_nonnegative_int(status.get("block_seq"), "transaction block sequence")
     except ValueError as exc:
-        raise PaymentVerificationError("Explorer returned incomplete or invalid confirmation metadata", http_status=503) from exc
-    if unknown:
-        raise PaymentVerificationError("Explorer cannot determine this transaction's chain status", http_status=402)
-    if unconfirmed or not confirmed or confirmations < 1 or block_seq < 1:
-        raise PaymentVerificationError("Transaction is not confirmed in a canonical block", http_status=402)
+        raise PaymentVerificationError(
+            "Explorer returned invalid confirmation depth or inclusion block metadata",
+            http_status=503,
+        ) from exc
+    if confirmations < 1 or block_seq < 1:
+        raise PaymentVerificationError(
+            "Explorer marked a transaction confirmed without valid inclusion metadata",
+            http_status=503,
+        )
     return confirmations, block_seq
 
 
@@ -1952,7 +2192,11 @@ def _verify_canonical_inclusion(txid, block_seq, explorer_base):
             for item in txns
         )
         if not included:
-            raise PaymentVerificationError("Transaction is not present in the reported inclusion block", http_status=402)
+            raise PaymentVerificationError(
+                "Transaction is not present in the reported inclusion block",
+                http_status=402,
+                code="transaction_inclusion_pending",
+            )
         return block_hash, block_timestamp
 
     block_hash, block_timestamp = _block_identity(block_data)
@@ -2104,6 +2348,7 @@ def verify_fiber_asset_payment_on_chain(
     tx_hash, expected_address, required_amount_atomic, asset_code,
     exact_amount=False, *, not_before=None,
     expected_chain_genesis_hash=_NO_INTENT_CHAIN_BINDING,
+    allow_late_xpub_recovery=False,
 ):
     """Verify one Fiber asset using a single source-bound transaction proof.
 
@@ -2136,17 +2381,30 @@ def verify_fiber_asset_payment_on_chain(
     canonical = _verify_canonical_inclusion(txid, block_seq, explorer_base)
     if reported_confirmations > canonical["confirmations"]:
         raise PaymentVerificationError("Explorer confirmation metadata is internally inconsistent", http_status=503)
-    required_confirmations = max(6, int(PAYMENT_MIN_CONFIRMATIONS))
+    required_confirmations = max(1, int(PAYMENT_MIN_CONFIRMATIONS))
     if canonical["confirmations"] < required_confirmations:
         raise PaymentVerificationError(
             f"Need at least {required_confirmations} confirmations; current depth is {canonical['confirmations']}.",
             http_status=402,
+            code="confirmations_pending",
+            details={
+                "current_confirmations": canonical["confirmations"],
+                "required_confirmations": required_confirmations,
+            },
         )
 
     block_timestamp = canonical["block_timestamp"]
     age = int(time.time()) - block_timestamp
-    if age > PAYMENT_TX_MAX_AGE_SEC:
-        raise PaymentVerificationError("Transaction is too old to be used for a new activation", http_status=400)
+    if age > PAYMENT_TX_MAX_AGE_SEC and allow_late_xpub_recovery is not True:
+        raise PaymentVerificationError(
+            "Transaction is too old for a new activation and has no verified late-xPub recovery authorization",
+            http_status=400, code="transaction_too_old",
+        )
+    if allow_late_xpub_recovery is True and not_before is None:
+        raise PaymentVerificationError(
+            "Late xPub recovery requires the immutable payment-intent creation time",
+            http_status=500, code="late_recovery_binding_missing",
+        )
     if age < -300:
         raise PaymentVerificationError("Block timestamp is in the future", http_status=400)
     if not_before is not None:
@@ -2157,7 +2415,11 @@ def verify_fiber_asset_payment_on_chain(
     outputs = _extract_asset_outputs(payload, spec.code)
     matched = [item for item in outputs if item["dst"] == expected]
     if not matched:
-        raise PaymentVerificationError("No output pays the required payment address", http_status=402)
+        raise PaymentVerificationError(
+            "No output pays the required payment address",
+            http_status=402,
+            code="payment_address_mismatch",
+        )
     received_units = sum(item["amount_atomic"] for item in matched)
     comparison_failed = received_units != required_units if exact_amount else received_units < required_units
     if comparison_failed:
@@ -2173,7 +2435,16 @@ def verify_fiber_asset_payment_on_chain(
                 if exact_amount else
                 f"Insufficient base coins received: got {spec.format_atomic(received_units)}, need {spec.format_atomic(required_units)}."
             )
-        raise PaymentVerificationError(message, http_status=402)
+        raise PaymentVerificationError(
+            message,
+            http_status=402,
+            code="payment_amount_mismatch" if exact_amount else "payment_amount_insufficient",
+            details={
+                "received_amount": spec.format_atomic(received_units),
+                "required_amount": spec.format_atomic(required_units),
+                "asset_code": spec.code,
+            },
+        )
 
     result = {
         "ok": True,
@@ -2196,6 +2467,7 @@ def verify_fiber_asset_payment_on_chain(
         "chain_hours_ticker": chain_identity["hours_ticker"],
         "outputs_matched": matched,
         "timestamp": block_timestamp,
+        "late_xpub_recovery": bool(age > PAYMENT_TX_MAX_AGE_SEC and allow_late_xpub_recovery is True),
     }
     if spec.output_field == "hours":
         result["hours_received"] = received_units
@@ -2208,12 +2480,14 @@ def verify_fiber_asset_payment_on_chain(
 def verify_nch_payment_on_chain(
     tx_hash, expected_address, min_hours, exact_amount=False, *, not_before=None,
     expected_chain_genesis_hash=_NO_INTENT_CHAIN_BINDING,
+    allow_late_xpub_recovery=False,
 ):
     """Backward-compatible NCH coin-hours verifier using the shared Fiber rail."""
     return verify_fiber_asset_payment_on_chain(
         tx_hash, expected_address, min_hours, "FIBER_COIN_HOURS", exact_amount,
         not_before=not_before,
         expected_chain_genesis_hash=expected_chain_genesis_hash,
+        allow_late_xpub_recovery=allow_late_xpub_recovery,
     )
 
 
@@ -2287,10 +2561,10 @@ def create_mailbox():
 
     tier = TIERS[plan_id]
     # Only free tier can be created without payment
-    if tier["price_nch"] > 0:
+    if float(tier.get("price_usdt", "0") or 0) > 0:
         return jsonify({
             "success": False,
-            "error": "This plan requires NCH payment. Use the payment flow.",
+            "error": "This plan requires payment. Use the checkout flow.",
         }), 402
 
     custom_local = (request.form.get("custom_local") or "").strip() or None
@@ -2587,69 +2861,92 @@ def create_payment_intent():
     except Exception:
         body = {}
     product = (request.form.get("product") or body.get("product") or "mail").strip().lower()
-    if product not in ("mail", "burn", "storage", "wormhole", "ssh"):
+    if product not in ("mail", "burn", "storage", "wormhole"):
         return jsonify({"success": False, "error": "Invalid product"}), 400
     plan_id = (request.form.get("plan") or body.get("plan") or "").strip().lower()
+    checkout_key = (request.form.get("checkout_key") or body.get("checkout_key") or "").strip()
+    if not checkout_key:
+        return jsonify({"success": False, "error": "checkout_key_required; reload the current application before retrying"}), 400
+    device_id = _client_device_id()
+    if device_id == "anon":
+        return jsonify({"success": False, "error": "device_identity_required_for_checkout_recovery"}), 403
+    checkout_owner = f"{product}:{device_id}"
 
-    if product == "mail":
-        from config import TIERS as _T
-        if plan_id not in _T or int(_T[plan_id]["price_nch"]) <= 0:
-            return jsonify({"success": False, "error": "Invalid paid plan"}), 400
-        base = int(_T[plan_id]["price_nch"])
-    elif product == "burn":
-        from config import BURN_TIERS as _T
-        if plan_id not in _T or int(_T[plan_id]["price_nch"]) <= 0:
-            return jsonify({"success": False, "error": "Invalid paid plan"}), 400
-        base = int(_T[plan_id]["price_nch"])
-    elif product == "storage":
-        from config import STORAGE_TIERS as _T
-        if plan_id not in _T or int(_T[plan_id]["price_nch"]) <= 0:
-            return jsonify({"success": False, "error": "Invalid paid plan"}), 400
-        base = int(_T[plan_id]["price_nch"])
-    elif product == "wormhole":
-        # Prefer dedicated /api/wormhole/intent. Shared endpoint accepts tool as plan.
-        from config import WORMHOLE_TOOLS as _W
-        tool = (plan_id or "").strip().lower()
-        if tool not in _W or int(_W[tool]["price_nch"]) <= 0:
-            return jsonify({
-                "success": False,
-                "error": "Invalid wormhole tool — use plan=dpo or plan=offline",
-            }), 400
-        base = int(_W[tool]["price_nch"])
-        plan_id = f"wormhole:{tool}"
+    if product == "wormhole":
+        if plan_id.startswith("wormhole:"):
+            plan_id = plan_id.split(":", 1)[1]
+        intent_plan = f"wormhole:{plan_id}"
     else:
-        return jsonify({"success": False, "error": "Invalid product"}), 400
+        intent_plan = plan_id
 
-    # Catalog amount. Anti front-running is the secret intent_id (not shown in UI).
-    # Overpayment is accepted at verify (hours_received >= amount_nch).
-    amount = base
+    # An existing checkout must resume its original quote even if XBTS is now
+    # offline or the market has moved. Never recalculate an already-created intent.
+    db = get_db()
+    try:
+        resumed_intent = find_payment_checkout(
+            db, product=product, plan=intent_plan, checkout_key=checkout_key, checkout_owner=checkout_owner
+        )
+    except PaymentIntentError as exc:
+        payload, status = payment_intent_failure_response("suite_checkout_recovery", exc)
+        return jsonify(payload), status
+    if resumed_intent:
+        return jsonify({
+            "success": True, "intent_id": resumed_intent["intent_id"],
+            "amount_nch": resumed_intent["amount_nch"], "pay_address": resumed_intent["pay_address"],
+            "expires_at": resumed_intent["expires_at"], "plan": plan_id, "product": product,
+            "address_source": resumed_intent.get("address_source", "unknown"),
+            "recoverable_after_expiry": resumed_intent.get("address_source") == "xpub",
+            "status": resumed_intent.get("status", "pending"), "resumed": True,
+        })
+
+    try:
+        from catalog_pricing import quote_catalog_item, CatalogPricingError
+        pricing_snapshot = quote_catalog_item(product, plan_id)
+        amount = int(pricing_snapshot["settlement_amount"])
+    except (CatalogPricingError, Exception) as exc:
+        reason = getattr(exc, "code", "pricing_unavailable")
+        logging.getLogger("ness.pricing").warning(
+            "catalog_quote_unavailable product=%s plan=%s code=%s exception=%s",
+            product, plan_id, reason, type(exc).__name__,
+        )
+        return jsonify({
+            "success": False, "error": "pricing_unavailable",
+            "message": "The live market cannot prepare this price right now. Please retry shortly.",
+            "retryable": True,
+        }), 503
+
     intent_id = secrets.token_urlsafe(18)
     now = datetime.now(timezone.utc)
     expires = now + timedelta(minutes=15)
-    db = get_db()
     try:
         created_intent = persist_payment_intent(
-            db, intent_id=intent_id, product=product, plan=plan_id,
+            db, intent_id=intent_id, product=product, plan=intent_plan,
             amount_nch=amount, created_at=now.isoformat(), expires_at=expires.isoformat(),
+            checkout_key=checkout_key, checkout_owner=checkout_owner,
+            pricing_snapshot=pricing_snapshot,
         )
     except PaymentIntentError as exc:
         payload, status = payment_intent_failure_response("suite_checkout", exc)
         return jsonify(payload), status
     return jsonify({
         "success": True,
-        "intent_id": intent_id,
-        "amount_nch": amount,
+        "intent_id": created_intent["intent_id"],
+        "amount_nch": created_intent["amount_nch"],
         "pay_address": created_intent["pay_address"],
-        "expires_at": expires.isoformat(),
+        "expires_at": created_intent["expires_at"],
         "plan": plan_id,
         "product": product,
+        "address_source": created_intent.get("address_source", "unknown"),
+        "recoverable_after_expiry": created_intent.get("address_source") == "xpub",
+        "status": created_intent.get("status", "pending"),
+        "resumed": bool(created_intent.get("resumed", False)),
     })
 
 
 
 @app.route("/api/mailbox/renew", methods=["POST"])
 def api_mailbox_renew():
-    """Extend mailbox TTL: remaining time + full plan TTL (requires payment intent + tx)."""
+    """Renew a mailbox only after atomic chain-credit + intent settlement."""
     if not _rate_ok(_rate_key("mail_renew"), limit=10, window=60):
         return jsonify({"success": False, "error": "Too many attempts"}), 429
     token = (request.form.get("token") or "").strip()
@@ -2658,71 +2955,275 @@ def api_mailbox_renew():
     tx_hash = _normalize_txid(request.form.get("tx_hash") or "")
     if not token or not plan_id or not intent_id or not _is_plausible_txid(tx_hash):
         return jsonify({"success": False, "error": "Invalid renew request"}), 400
-    if TIERS[plan_id]["price_nch"] <= 0:
+    if float(TIERS[plan_id].get("price_usdt", "0") or 0) <= 0:
         return jsonify({"success": False, "error": "Renew requires a paid plan"}), 400
+
     db = get_db()
-    mb = _mailbox_by_token(db, token)
-    if not mb:
-        return jsonify({"success": False, "error": "Mailbox not found"}), 404
-    intent = db.execute(
-        "SELECT * FROM payment_intents WHERE intent_id = ? AND status = 'pending' AND product = 'mail'",
-        (intent_id,),
-    ).fetchone()
-    if not intent or (intent["plan"] or "") != plan_id:
+    device_id = _client_device_id()
+    if validate_payment_checkout_owner(
+        db, intent_id=intent_id, product="mail", owner_key=f"mail:{device_id}"
+    ) is False:
+        return jsonify({"success": False, "error": "payment_intent_owner_mismatch"}), 403
+    intent = load_payment_intent_for_verification(db, intent_id=intent_id, product="mail")
+    if not intent:
+        historical_failure = payment_intent_history_failure(db, intent_id, "mail")
+        if historical_failure:
+            body, status = historical_failure
+            return jsonify(body), status
+        return jsonify({"success": False, "error": "Payment intent not found"}), 404
+    if (intent["plan"] or "") != plan_id:
         return jsonify({"success": False, "error": "Invalid payment intent"}), 404
-    if not payment_intent_is_live(intent):
-        return jsonify({"success": False, "error": "Payment intent expired or invalid"}), 410
+    if intent["status"] == "paid":
+        if (intent["tx_hash"] or "").lower() != tx_hash:
+            return jsonify({"success": False, "error": "Payment intent was settled by a different transaction"}), 409
+        replay = load_payment_fulfillment(
+            db, intent_id=intent_id, product="mail", owner_key=f"mail:{device_id}", tx_hash=tx_hash
+        )
+        if replay and replay.get("resource_id") == token:
+            replay.pop("resource_id", None)
+            return jsonify(replay)
+        return jsonify({
+            "success": False, "error": "payment_fulfillment_recovery_required",
+            "message": "This mailbox renewal was already verified; its exact outcome requires recovery. Do not pay again.",
+            "recovery_required": True, "txid": tx_hash,
+        }), 503
+    if intent["status"] not in ("pending", "expired"):
+        return jsonify({"success": False, "error": "Payment intent is not verifiable"}), 409
+    allowed, late_xpub = _payment_intent_verification_policy(db, intent, product="mail")
+    if not allowed:
+        return jsonify({
+            "success": False, "error": "payment_intent_expired_or_not_recoverable",
+            "message": "This payment request cannot be safely recovered. Preserve the transaction hash and contact support. Do not pay again.",
+            "recovery_required": True,
+        }), 410
     required_nch = int(intent["amount_nch"])
-    if _tx_already_used(db, tx_hash, product="mail", intent_id=intent_id):
-        return jsonify({"success": False, "error": "Transaction already used"}), 409
     try:
         chain = verify_nch_payment_on_chain(
             tx_hash, expected_address=intent["pay_address"],
             min_hours=required_nch, exact_amount=False,
             not_before=intent["created_at"],
             expected_chain_genesis_hash=intent["chain_genesis_hash"],
+            allow_late_xpub_recovery=late_xpub,
         )
     except ExplorerUnavailable as e:
         return jsonify(_explorer_unavailable_payload(e)), 503
     except PaymentVerificationError as e:
-        return jsonify({"success": False, "error": str(e), "explorer_ok": True}), getattr(e, "http_status", 400)
-    if not _claim_tx(
-        db, tx_hash, "mail", amount_nch=required_nch, intent_id=intent_id,
-        block_seq=chain.get("block_seq"), block_hash=chain.get("block_hash"),
-        confirmations=chain.get("confirmations"),
-    ):
-        return jsonify({"success": False, "error": "Transaction already used"}), 409
+        return jsonify(public_payment_verification_error(e)), getattr(e, "http_status", 400)
+
+    try:
+        _persist_verified_payment_address_credit(
+            db, intent=intent, tx_hash=tx_hash, chain=chain, product="mail",
+            plan=plan_id, fulfillment_reference=token,
+        )
+    except Exception as exc:
+        db.rollback()
+        print(f"[PAY] mailbox renewal address-credit journal failed: {type(exc).__name__}")
+        return jsonify({"success": False, "error": "Blockchain payment was verified, but its permanent address receipt could not be saved. Keep the same TXID; do not pay again.", "recovery_required": True, "txid": tx_hash}), 503
+
     now = datetime.now(timezone.utc)
     try:
-        exp = datetime.fromisoformat(str(mb["expires_at"]).replace("Z", "+00:00"))
-        if exp.tzinfo is None:
-            exp = exp.replace(tzinfo=timezone.utc)
-    except Exception:
-        exp = now
-    remaining = max(0, (exp - now).total_seconds())
-    new_exp = now + timedelta(seconds=remaining) + timedelta(minutes=int(TIERS[plan_id]["ttl_minutes"]))
-    db.execute(
-        "UPDATE mailboxes SET expires_at = ?, plan = ? WHERE public_token = ?",
-        (new_exp.isoformat(), plan_id, token),
-    )
-    try:
+        db.execute("BEGIN IMMEDIATE")
+        current = db.execute(
+            "SELECT * FROM payment_intents WHERE intent_id=? AND product='mail'", (intent_id,)
+        ).fetchone()
+        if not _payment_intent_snapshot_unchanged(current, intent):
+            raise RuntimeError("Payment intent snapshot changed during verification")
+        allowed_now, late_now = _payment_intent_verification_policy(db, current, product="mail")
+        if not allowed_now or bool(chain.get("late_xpub_recovery")) and not bool(late_now) or current["status"] not in ("pending", "expired"):
+            raise PermissionError("Payment intent is no longer eligible for settlement")
+        if _tx_already_used(db, tx_hash, product="mail", intent_id=intent_id):
+            raise FileExistsError("Transaction already used")
+        mb = _mailbox_by_token(db, token)
+        if not mb:
+            raise LookupError("Mailbox not found")
+        if not _claim_tx(
+            db, tx_hash, "mail", amount_nch=int(chain["hours_received"]), intent_id=intent_id,
+            block_seq=chain.get("block_seq"), block_hash=chain.get("block_hash"),
+            confirmations=chain.get("confirmations"),
+        ):
+            raise FileExistsError("Transaction already used")
+        record_payment_address_credit(
+            db, intent=current, tx_hash=tx_hash, chain=chain, product="mail",
+            plan=plan_id, fulfillment_reference=token,
+        )
+        try:
+            exp = datetime.fromisoformat(str(mb["expires_at"]).replace("Z", "+00:00"))
+            if exp.tzinfo is None:
+                exp = exp.replace(tzinfo=timezone.utc)
+        except Exception:
+            exp = now
+        remaining = max(0, (exp - now).total_seconds())
+        new_exp = now + timedelta(seconds=remaining) + timedelta(minutes=int(TIERS[plan_id]["ttl_minutes"]))
+        updated = db.execute(
+            "UPDATE mailboxes SET expires_at=?, plan=? WHERE public_token=?",
+            (new_exp.isoformat(), plan_id, token),
+        )
+        if updated.rowcount != 1:
+            raise RuntimeError("Mailbox disappeared during renewal")
         changed = db.execute(
-            "UPDATE payment_intents SET status='paid', tx_hash=?, verified_at=? WHERE intent_id=? AND status='pending' AND product='mail'",
+            "UPDATE payment_intents SET status='paid',tx_hash=?,verified_at=? "
+            "WHERE intent_id=? AND status IN ('pending','expired') AND product='mail'",
             (tx_hash, now.isoformat(), intent_id),
         )
         if changed.rowcount != 1:
             raise RuntimeError("Mailbox renewal payment intent changed")
+        result = {"success": True, "expires_at": new_exp.isoformat(), "plan": plan_id,
+                  "hours_received": int(chain["hours_received"]), "txid": tx_hash}
+        record_payment_fulfillment(
+            db, intent_id=intent_id, product="mail", owner_key=f"mail:{device_id}",
+            fulfillment_kind="renewal", resource_id=token, tx_hash=tx_hash,
+            result=result, fulfilled_at=now.isoformat(),
+        )
         db.commit()
+        return jsonify(result)
+    except FileExistsError:
+        db.rollback()
+        return jsonify({"success": False, "error": "Transaction already used"}), 409
+    except PermissionError:
+        db.rollback()
+        return jsonify({"success": False, "error": "payment_intent_no_longer_eligible", "recovery_required": True}), 409
+    except LookupError:
+        db.rollback()
+        return jsonify({"success": False, "error": "Mailbox not found"}), 404
     except Exception as exc:
         db.rollback()
-        print(f"[PAY] mailbox renewal commit failed: {exc}")
-        return jsonify({"success": False, "error": "Mailbox renewal could not be committed"}), 500
-    return jsonify({
-        "success": True,
-        "expires_at": new_exp.isoformat(),
-        "plan": plan_id,
-        "hours_received": chain.get("hours_received"),
-    })
+        print(f"[PAY] mailbox renewal atomic settlement failed: {type(exc).__name__}")
+        return jsonify({"success": False, "error": "Mailbox renewal could not be committed. Keep the same TXID; do not pay again.", "recovery_required": True}), 503
+
+
+_PAYMENT_VERIFY_RETRY_MESSAGE = (
+    "We couldn't verify this transfer yet. Your service has not been activated. "
+    "Keep this transaction hash; do not send another payment. Please retry shortly."
+)
+
+
+_PAYMENT_VERIFICATION_PUBLIC_ERRORS = {
+    "transaction_not_found": (
+        "We couldn't find this transfer on the network yet. Check that the transaction hash is correct and that your wallet broadcast the payment. Keep the same hash and try again shortly.",
+        True,
+    ),
+    "transaction_status_unavailable": (
+        "The network has not confirmed the status of this transfer yet. Keep the same transaction hash and try again shortly. Do not send another payment.",
+        True,
+    ),
+    "transaction_unconfirmed": (
+        "Your transfer has been found but is not confirmed yet. Keep the same transaction hash and try again after the network confirms it. Do not send another payment.",
+        True,
+    ),
+    "transaction_inclusion_pending": (
+        "The network has not completed the confirmation record for this transfer yet. Keep the same transaction hash and try again shortly. Do not send another payment.",
+        True,
+    ),
+    "confirmations_pending": (
+        "Your transfer is confirmed but has not reached the required confirmation depth. Keep the same transaction hash and try again after more confirmations. Do not send another payment.",
+        True,
+    ),
+    "payment_address_mismatch": (
+        "This transfer does not show a payment to the address created for this order. Compare the destination in your wallet with the address shown by NESS SUITE. Do not send another payment until the destination has been checked.",
+        False,
+    ),
+    "payment_amount_insufficient": (
+        "The amount received for this order is below the required amount. Keep this transaction hash and contact support before making another transfer.",
+        False,
+    ),
+    "payment_amount_mismatch": (
+        "The amount in this transfer does not match the amount required for this order. Keep this transaction hash and contact support before making another transfer.",
+        False,
+    ),
+}
+
+
+def _payment_verification_failure_response(exc):
+    """Return stable, actionable payment errors without leaking explorer internals.
+
+    Business rejections retain a machine-readable code and a customer-safe
+    message. Infrastructure or malformed upstream metadata failures receive a
+    support reference; detailed diagnostics stay in the operator log. A failed
+    verification never activates a service or consumes the payment intent.
+    """
+    status = int(getattr(exc, "http_status", 503) or 503)
+    code = str(getattr(exc, "code", "payment_verification_failed"))
+    details = getattr(exc, "details", {})
+    if status < 500:
+        message, retryable = _PAYMENT_VERIFICATION_PUBLIC_ERRORS.get(
+            code,
+            (
+                "We couldn't verify this transfer for the current payment request. Check the transaction details and keep the same hash while contacting support if the issue continues.",
+                status in (404, 402),
+            ),
+        )
+        payload = {
+            "success": False,
+            "error": code,
+            "code": code,
+            "message": message,
+            "retryable": retryable,
+            "payment_status": "unverified",
+            "activation_status": "not_activated",
+            "explorer_ok": True,
+        }
+        if code == "confirmations_pending":
+            current = details.get("current_confirmations")
+            required = details.get("required_confirmations")
+            if isinstance(current, int) and isinstance(required, int):
+                payload["current_confirmations"] = current
+                payload["required_confirmations"] = required
+                payload["message"] = (
+                    f"Your transfer has {current} of {required} required confirmations. "
+                    "Keep the same transaction hash and try again after more confirmations. "
+                    "Do not send another payment."
+                )
+        logging.getLogger("ness.payments").info(
+            "payment_verification_rejected code=%s status=%s retryable=%s current_confirmations=%s required_confirmations=%s",
+            code,
+            status,
+            retryable,
+            payload.get("current_confirmations"),
+            payload.get("required_confirmations"),
+        )
+        return payload, status
+
+    reference = secrets.token_hex(4).upper()
+    detail = str(exc).replace("\n", " ")[:500]
+    logging.getLogger("ness.payments").error(
+        "payment_verification_failed reference=%s status=%s exception=%s detail=%s",
+        reference, status, type(exc).__name__, detail,
+    )
+    return {
+        "success": False,
+        "error": "payment_verification_unavailable",
+        "message": _PAYMENT_VERIFY_RETRY_MESSAGE,
+        "reference": reference,
+        "retryable": True,
+        "payment_status": "unverified",
+        "activation_status": "not_activated",
+    }, 503
+
+
+def _explorer_verification_unavailable_response(exc):
+    """Safe customer response for a chain source outage; never expose raw URLs."""
+    reference = secrets.token_hex(4).upper()
+    kind = getattr(exc, "kind", "explorer_down")
+    logging.getLogger("ness.payments").error(
+        "payment_verification_source_unavailable reference=%s kind=%s exception=%s",
+        reference, kind, type(exc).__name__,
+    )
+    if kind == "offline":
+        message = (
+            "Your internet connection is unavailable. Keep this transaction hash; "
+            "do not send another payment. Retry when your connection is restored."
+        )
+    else:
+        message = _PAYMENT_VERIFY_RETRY_MESSAGE
+    return {
+        "success": False,
+        "error": "payment_verification_unavailable",
+        "message": message,
+        "reference": reference,
+        "retryable": True,
+        "payment_status": "unverified",
+        "activation_status": "not_activated",
+    }, 503
 
 
 @app.route("/api/payment/verify", methods=["POST"])
@@ -2738,11 +3239,11 @@ def verify_payment():
       • Reject oversized / malformed txids early.
     """
     plan_id = _safe_plan_id(request.form.get("plan"))
-    if not plan_id or TIERS[plan_id]["price_nch"] <= 0:
+    if not plan_id or float(TIERS[plan_id].get("price_usdt", "0") or 0) <= 0:
         return jsonify({"success": False, "error": "Invalid paid plan"}), 400
 
     tier = TIERS[plan_id]
-    required_nch = int(tier["price_nch"])
+    required_nch = 0  # authoritative amount is loaded from the immutable payment intent below
     tx_hash = _normalize_txid(request.form.get("tx_hash") or "")
     intent_id = (request.form.get("intent_id") or "").strip()
 
@@ -2766,14 +3267,79 @@ def verify_payment():
 
     db = get_db()
 
-    intent = db.execute(
-        "SELECT * FROM payment_intents WHERE intent_id = ? AND status = 'pending' AND product = 'mail'",
-        (intent_id,),
-    ).fetchone()
+    intent = load_payment_intent_for_verification(db, intent_id=intent_id, product="mail")
+    if validate_payment_checkout_owner(
+        db, intent_id=intent_id, product="mail", owner_key=f"mail:{_client_device_id()}"
+    ) is False:
+        return jsonify({"success": False, "error": "payment_intent_owner_mismatch"}), 403
     if not intent:
-        return jsonify({"success": False, "error": "Payment intent not found or already used"}), 404
-    if not payment_intent_is_live(intent):
-        return jsonify({"success": False, "error": "Payment intent expired or invalid — open payment again"}), 410
+        historical_failure = payment_intent_history_failure(db, intent_id, "mail")
+        if historical_failure:
+            body, status = historical_failure
+            return jsonify(body), status
+        return jsonify({"success": False, "error": "payment_intent_not_found"}), 404
+    if intent["status"] == "paid":
+        if (intent["tx_hash"] or "").lower() != tx_hash.lower():
+            return jsonify({"success": False, "error": "payment_intent_settled_by_different_tx"}), 409
+        device_id = _client_device_id()
+        replay = load_payment_fulfillment(
+            db, intent_id=intent_id, product="mail", owner_key=f"mail:{device_id}", tx_hash=tx_hash
+        )
+        if replay:
+            if client_token and replay.get("token") != client_token:
+                return jsonify({"success": False, "error": "payment_fulfillment_owner_mismatch"}), 403
+            replay.pop("resource_id", None)
+            return jsonify(replay)
+        # Compatibility recovery for a pre-fulfillment-ledger purchase. Never
+        # infer an entitlement from amount/address; require exact TXID, plan and
+        # the same device binding recorded on the mailbox.
+        legacy = db.execute(
+            """SELECT m.*, s.plan AS paid_plan, s.amount_nch AS paid_amount,
+                      s.expires_at AS subscription_expires_at
+                 FROM subscriptions s JOIN mailboxes m ON m.id=s.mailbox_id
+                WHERE s.transaction_hash=? ORDER BY s.id DESC LIMIT 1""",
+            (tx_hash,),
+        ).fetchone()
+        current_device = _client_device_id()
+        if (legacy and legacy["paid_plan"] == plan_id
+                and (client_token is None or legacy["public_token"] == client_token)
+                and (current_device == "anon" or legacy["device_id"] == current_device)):
+            legacy_tier = TIERS.get(legacy["plan"], TIERS["free"])
+            return jsonify({
+                "success": True, "already_fulfilled": True,
+                "message": "Payment was already verified and the mailbox is active.",
+                "token": legacy["public_token"], "address": legacy["address"],
+                "plan": legacy["plan"], "plan_label": legacy_tier["label"],
+                "badge_class": legacy_tier["badge_class"],
+                "max_messages": legacy_tier["max_messages"],
+                "expires_at": legacy["expires_at"],
+                "hours_received": int(legacy["paid_amount"] or intent["amount_nch"]),
+                "txid": tx_hash,
+            })
+        return jsonify({
+            "success": False, "error": "payment_fulfillment_recovery_required",
+            "message": "Payment was verified but its mailbox result could not be safely reloaded. Do not pay again; contact support with the same TXID.",
+            "recovery_required": True, "txid": tx_hash,
+        }), 503
+    if intent["status"] not in ("pending", "expired"):
+        return jsonify({"success": False, "error": "payment_intent_already_settled"}), 409
+    # One policy for every entry point: a live intent is eligible normally;
+    # an expired intent is eligible only through exact, complete xPub recovery.
+    # Do not let the legacy lifecycle helper pre-empt that recovery decision.
+    allowed, late_xpub = _payment_intent_verification_policy(db, intent, product="mail")
+    if not allowed:
+        if intent["status"] == "pending" and not payment_intent_is_live(intent):
+            db.execute(
+                "UPDATE payment_intents SET status='expired' WHERE intent_id=? AND status='pending'",
+                (intent_id,),
+            )
+            db.commit()
+        return jsonify({
+            "success": False,
+            "error": "payment_intent_expired_or_not_recoverable",
+            "message": "This payment request cannot be safely recovered. Preserve the transaction hash and contact support. Do not pay again.",
+            "recovery_required": True,
+        }), 410
     if (intent["plan"] or "") != plan_id:
         return jsonify({"success": False, "error": "Plan mismatch with payment intent"}), 400
     required_nch = int(intent["amount_nch"])
@@ -2805,165 +3371,177 @@ def verify_payment():
             exact_amount=False,
             not_before=intent["created_at"],
             expected_chain_genesis_hash=intent["chain_genesis_hash"],
+            allow_late_xpub_recovery=late_xpub,
         )
     except ExplorerUnavailable as e:
-        return jsonify(_explorer_unavailable_payload(e)), 503
+        body, status = _explorer_verification_unavailable_response(e)
+        return jsonify(body), status
     except PaymentVerificationError as e:
-        return jsonify({
-            "success": False,
-            "error": str(e),
-            "explorer_ok": True,
-        }), e.http_status
+        body, status = _payment_verification_failure_response(e)
+        return jsonify(body), status
+
+    try:
+        _persist_verified_payment_address_credit(
+            db, intent=intent, tx_hash=tx_hash, chain=chain, product="mail",
+            plan=plan_id, fulfillment_reference=str(client_token or "new-mailbox"),
+        )
+    except Exception as exc:
+        db.rollback()
+        print(f"[PAY] mailbox payment address-credit journal failed: {type(exc).__name__}")
+        return jsonify({"success": False, "error": "Blockchain payment was verified, but its permanent address receipt could not be saved. Keep the same TXID; do not pay again.", "recovery_required": True, "txid": tx_hash}), 503
 
     hours_received = int(chain["hours_received"])
     now = datetime.now(timezone.utc)
-    if not _claim_tx(
-        db, tx_hash, "mail", amount_nch=hours_received, intent_id=intent_id,
-        block_seq=chain.get("block_seq"), block_hash=chain.get("block_hash"),
-        confirmations=chain.get("confirmations"),
-    ):
-        return jsonify({"success": False, "error": "Transaction already used"}), 409
-    changed = db.execute(
-        "UPDATE payment_intents SET status = 'paid', tx_hash = ?, verified_at = ? WHERE intent_id = ? AND status = 'pending' AND product='mail'",
-        (tx_hash, datetime.now(timezone.utc).isoformat(), intent_id),
-    )
-    if changed.rowcount != 1:
-        db.rollback()
-        return jsonify({"success": False, "error": "Payment intent changed during verification"}), 409
-
-    new_expires = now + timedelta(minutes=tier["ttl_minutes"])
-    address = None
-    public_token = None
-    mailbox_id = None
-
-    if client_token:
-        mb = _mailbox_by_token(db, client_token)
-        if not mb:
-            # Paid on-chain but upgrade target missing — critical ops state
-            print(
-                f"[PAY] CRITICAL: tx {chain['txid']} verified but mailbox "
-                f"token not found for upgrade"
-            )
-            return jsonify({
-                "success": False,
-                "error": "Payment verified on-chain but mailbox was not found. "
-                         "Contact support with your tx hash.",
-                "txid": chain["txid"],
-                "explorer": chain["explorer"],
-            }), 500
-        mailbox_id = mb["id"]
-        address = mb["address"]
-        public_token = mb["public_token"]
-        current_tier = TIERS.get(mb["plan"], TIERS["free"])
-        if tier["price_nch"] < current_tier["price_nch"]:
-            return jsonify({
-                "success": False,
-                "error": "Cannot downgrade an active mailbox. "
-                         "Let it expire or contact support.",
-            }), 400
-        db.execute(
-            """UPDATE mailboxes
-               SET plan = ?, expires_at = ?, max_messages = ?,
-                   device_id = COALESCE(device_id, ?)
-               WHERE id = ?""",
-            (tier["id"], new_expires.isoformat(), tier["max_messages"],
-             _client_device_id() if _client_device_id() != "anon" else None, mailbox_id),
-        )
-    else:
-        # Race window between pre-check and INSERT — retry like create_mailbox
-        for _attempt in range(5):
-            address, err = _build_address(tier, custom_local)
-            if err:
-                print(
-                    f"[PAY] CRITICAL: tx {chain['txid']} verified but "
-                    f"no mailbox: {err}"
-                )
-                return jsonify({
-                    "success": False,
-                    "error": "Payment verified on-chain but address allocation "
-                             "failed. Contact support with your tx hash.",
-                    "txid": chain["txid"],
-                    "explorer": chain["explorer"],
-                }), 500
-
-            public_token = _new_public_token()
-            db.execute("SAVEPOINT mailbox_allocation")
-            try:
-                db.execute(
-                    """INSERT INTO mailboxes
-                       (public_token, address, plan, created_at, expires_at, max_messages, device_id)
-                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                    (
-                        public_token,
-                        address,
-                        tier["id"],
-                        now.isoformat(),
-                        new_expires.isoformat(),
-                        tier["max_messages"],
-                        _client_device_id() if _client_device_id() != "anon" else None,
-                    ),
-                )
-                mailbox_id = db.execute("SELECT last_insert_rowid()").fetchone()[0]
-                db.execute("RELEASE SAVEPOINT mailbox_allocation")
-                break
-            except sqlite3.IntegrityError:
-                # A SAVEPOINT isolates this expected uniqueness collision. A
-                # full rollback here would also erase the TXID claim and intent
-                # transition created earlier in this same payment transaction.
-                db.execute("ROLLBACK TO SAVEPOINT mailbox_allocation")
-                db.execute("RELEASE SAVEPOINT mailbox_allocation")
-                address = None
-                public_token = None
-                continue
-        else:
-            print(
-                f"[PAY] CRITICAL: tx {chain['txid']} verified but "
-                f"address allocation retries exhausted"
-            )
-            return jsonify({
-                "success": False,
-                "error": "Payment verified on-chain but address allocation failed. "
-                         "Contact support with your tx hash.",
-                "txid": chain["txid"],
-                "explorer": chain["explorer"],
-            }), 500
-
+    owner_key = f"mail:{_client_device_id()}"
     try:
+        # The network proof is obtained before locking SQLite. Once verified,
+        # re-read all immutable intent fields under a writer lock and commit
+        # address credit, TXID consumption and mailbox entitlement together.
+        db.execute("BEGIN IMMEDIATE")
+        current_intent = db.execute(
+            "SELECT * FROM payment_intents WHERE intent_id=? AND product='mail'", (intent_id,)
+        ).fetchone()
+        if not _payment_intent_snapshot_unchanged(current_intent, intent):
+            raise RuntimeError("Payment intent changed after chain verification")
+        allowed_now, late_now = _payment_intent_verification_policy(db, current_intent, product="mail")
+        if (not allowed_now or bool(chain.get("late_xpub_recovery")) and not bool(late_now)
+                or current_intent["status"] not in ("pending", "expired")):
+            raise PermissionError("Payment intent is no longer eligible")
+        if _tx_already_used(db, tx_hash, product="mail", intent_id=intent_id):
+            raise FileExistsError("Transaction already used")
+
+        mailbox_id = None
+        address = None
+        public_token = None
+        if client_token:
+            mb = _mailbox_by_token(db, client_token)
+            if not mb:
+                raise LookupError("Upgrade target mailbox was not found")
+            mailbox_id = mb["id"]
+            address = mb["address"]
+            public_token = mb["public_token"]
+            current_tier = TIERS.get(mb["plan"], TIERS["free"])
+            if float(tier.get("price_usdt", "0") or 0) < float(current_tier.get("price_usdt", "0") or 0):
+                raise ValueError("Cannot downgrade an active mailbox")
+
+        if not _claim_tx(
+            db, tx_hash, "mail", amount_nch=hours_received, intent_id=intent_id,
+            block_seq=chain.get("block_seq"), block_hash=chain.get("block_hash"),
+            confirmations=chain.get("confirmations"),
+        ):
+            raise FileExistsError("Transaction already used")
+        record_payment_address_credit(
+            db, intent=current_intent, tx_hash=tx_hash, chain=chain,
+            product="mail", plan=plan_id,
+            fulfillment_reference=str(client_token or "new-mailbox"),
+        )
+        changed = db.execute(
+            "UPDATE payment_intents SET status='paid',tx_hash=?,verified_at=? "
+            "WHERE intent_id=? AND status IN ('pending','expired') AND product='mail'",
+            (tx_hash, now.isoformat(), intent_id),
+        )
+        if changed.rowcount != 1:
+            raise RuntimeError("Payment intent changed during settlement")
+
+        new_expires = now + timedelta(minutes=tier["ttl_minutes"])
+        if client_token:
+            updated = db.execute(
+                """UPDATE mailboxes SET plan=?,expires_at=?,max_messages=?,
+                       device_id=COALESCE(device_id,?) WHERE id=?""",
+                (tier["id"], new_expires.isoformat(), tier["max_messages"],
+                 _client_device_id() if _client_device_id() != "anon" else None, mailbox_id),
+            )
+            if updated.rowcount != 1:
+                raise RuntimeError("Mailbox upgrade target disappeared")
+        else:
+            # Keep address allocation and insert inside the same transaction.
+            # A uniqueness collision retries only this savepoint, not the TXID.
+            last_error = None
+            for _attempt in range(5):
+                candidate_address, err = _build_address(tier, custom_local)
+                if err:
+                    raise RuntimeError(f"Mailbox address allocation failed: {err}")
+                candidate_token = _new_public_token()
+                db.execute("SAVEPOINT mailbox_allocation")
+                try:
+                    db.execute(
+                        """INSERT INTO mailboxes
+                           (public_token,address,plan,created_at,expires_at,max_messages,device_id)
+                           VALUES (?,?,?,?,?,?,?)""",
+                        (candidate_token, candidate_address, tier["id"], now.isoformat(),
+                         new_expires.isoformat(), tier["max_messages"],
+                         _client_device_id() if _client_device_id() != "anon" else None),
+                    )
+                    mailbox_id = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+                    db.execute("RELEASE SAVEPOINT mailbox_allocation")
+                    address, public_token = candidate_address, candidate_token
+                    last_error = None
+                    break
+                except sqlite3.IntegrityError as exc:
+                    db.execute("ROLLBACK TO SAVEPOINT mailbox_allocation")
+                    db.execute("RELEASE SAVEPOINT mailbox_allocation")
+                    last_error = exc
+            if last_error is not None or mailbox_id is None:
+                raise RuntimeError("Mailbox address allocation retries exhausted")
+
         db.execute(
             """INSERT INTO subscriptions
-               (mailbox_id, plan, transaction_hash, amount_nch, activated_at, expires_at)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            (
-                mailbox_id,
-                tier["id"],
-                chain["txid"],
-                hours_received,
-                now.isoformat(),
-                new_expires.isoformat(),
-            ),
+               (mailbox_id,plan,transaction_hash,amount_nch,activated_at,expires_at)
+               VALUES (?,?,?,?,?,?)""",
+            (mailbox_id, tier["id"], chain["txid"], hours_received, now.isoformat(), new_expires.isoformat()),
+        )
+        result = {
+            "success": True,
+            "message": "Payment verified on-chain. Plan activated.",
+            "token": public_token,
+            "address": address,
+            "plan": tier["id"],
+            "plan_label": tier["label"],
+            "badge_class": tier["badge_class"],
+            "max_messages": tier["max_messages"],
+            "expires_at": new_expires.isoformat(),
+            "hours_received": hours_received,
+            "txid": chain["txid"],
+            "explorer": chain["explorer"],
+            "confirmations": chain["confirmations"],
+            "confirmations_height": chain["confirmations"],
+            "block_seq": chain["block_seq"],
+        }
+        record_payment_fulfillment(
+            db, intent_id=intent_id, product="mail", owner_key=owner_key,
+            fulfillment_kind="purchase_or_upgrade", resource_id=str(public_token or client_token),
+            tx_hash=tx_hash, result=result, fulfilled_at=now.isoformat(),
         )
         db.commit()
-    except sqlite3.IntegrityError:
+    except FileExistsError:
         db.rollback()
         return jsonify({"success": False, "error": "Transaction already used"}), 409
+    except PermissionError:
+        db.rollback()
+        return jsonify({"success": False, "error": "payment_intent_no_longer_eligible", "recovery_required": True}), 409
+    except LookupError:
+        db.rollback()
+        return jsonify({
+            "success": False,
+            "error": "Payment destination resource was not found. No payment was consumed; keep the same TXID and contact support.",
+            "recovery_required": True, "txid": tx_hash,
+        }), 404
+    except ValueError as exc:
+        db.rollback()
+        return jsonify({"success": False, "error": str(exc)}), 400
+    except sqlite3.IntegrityError:
+        db.rollback()
+        return jsonify({"success": False, "error": "Transaction already used or entitlement conflict"}), 409
+    except Exception as exc:
+        db.rollback()
+        print(f"[PAY] atomic address-credit settlement failed: {type(exc).__name__}")
+        return jsonify({
+            "success": False,
+            "error": "Payment proof was verified but settlement needs recovery. Keep the same TXID; do not pay again.",
+            "recovery_required": True, "txid": tx_hash,
+        }), 503
 
-    return jsonify({
-        "success": True,
-        "message": "Payment verified on-chain. Plan activated.",
-        "token": public_token,
-        "address": address,
-        "plan": tier["id"],
-        "plan_label": tier["label"],
-        "badge_class": tier["badge_class"],
-        "max_messages": tier["max_messages"],
-        "expires_at": new_expires.isoformat(),
-        "hours_received": hours_received,
-        "txid": chain["txid"],
-        "explorer": chain["explorer"],
-        "confirmations": chain["confirmations"],
-        "confirmations_height": chain["confirmations"],  # deprecated compatibility alias
-        "block_seq": chain["block_seq"],
-    })
+    return jsonify(result)
 
 
 # ==========================================================================
@@ -2981,11 +3559,17 @@ burn_product.register(app, {
     "_rate_ok": _rate_ok,
     "_rate_key": _rate_key,
     "_client_ip": _client_ip,
+    "_client_device_id": _client_device_id,
     "_tx_already_used": _tx_already_used,
     "_claim_tx": _claim_tx,
     "persist_payment_intent": persist_payment_intent,
     "_rate_global": _rate_global,
     "verify_nch_payment_on_chain": verify_nch_payment_on_chain,
+    "_payment_intent_verification_policy": _payment_intent_verification_policy,
+    "_payment_intent_snapshot_unchanged": _payment_intent_snapshot_unchanged,
+    "_late_xpub_recovery_allowed": payment_intent_late_xpub_recovery_allowed,
+    "_record_payment_address_credit": record_payment_address_credit,
+    "_persist_verified_payment_address_credit": _persist_verified_payment_address_credit,
     "ExplorerUnavailable": ExplorerUnavailable,
     "PaymentVerificationError": PaymentVerificationError,
     "_normalize_txid": _normalize_txid,
@@ -3012,6 +3596,11 @@ invoice_product.register(app, {
     "_rate_global": _rate_global,
     "_owner_key": _owner_key,
     "verify_nch_payment_on_chain": verify_nch_payment_on_chain,
+    "_payment_intent_verification_policy": _payment_intent_verification_policy,
+    "_payment_intent_snapshot_unchanged": _payment_intent_snapshot_unchanged,
+    "_late_xpub_recovery_allowed": payment_intent_late_xpub_recovery_allowed,
+    "_record_payment_address_credit": record_payment_address_credit,
+    "_persist_verified_payment_address_credit": _persist_verified_payment_address_credit,
     "ExplorerUnavailable": ExplorerUnavailable,
     "PaymentVerificationError": PaymentVerificationError,
     "_normalize_txid": _normalize_txid,
@@ -3039,6 +3628,11 @@ storage_product.register(app, {
     "_claim_tx": _claim_tx,
     "_tx_already_used": _tx_already_used,
     "verify_nch_payment_on_chain": verify_nch_payment_on_chain,
+    "_payment_intent_verification_policy": _payment_intent_verification_policy,
+    "_payment_intent_snapshot_unchanged": _payment_intent_snapshot_unchanged,
+    "_late_xpub_recovery_allowed": payment_intent_late_xpub_recovery_allowed,
+    "_record_payment_address_credit": record_payment_address_credit,
+    "_persist_verified_payment_address_credit": _persist_verified_payment_address_credit,
     "ExplorerUnavailable": ExplorerUnavailable,
     "PaymentVerificationError": PaymentVerificationError,
     "_normalize_txid": _normalize_txid,
@@ -3063,6 +3657,11 @@ wormhole_product.register(app, {
     "_claim_tx": _claim_tx,
     "_tx_already_used": _tx_already_used,
     "verify_nch_payment_on_chain": verify_nch_payment_on_chain,
+    "_payment_intent_verification_policy": _payment_intent_verification_policy,
+    "_payment_intent_snapshot_unchanged": _payment_intent_snapshot_unchanged,
+    "_late_xpub_recovery_allowed": payment_intent_late_xpub_recovery_allowed,
+    "_record_payment_address_credit": record_payment_address_credit,
+    "_persist_verified_payment_address_credit": _persist_verified_payment_address_credit,
     "ExplorerUnavailable": ExplorerUnavailable,
     "PaymentVerificationError": PaymentVerificationError,
     "_normalize_txid": _normalize_txid,
@@ -3087,6 +3686,11 @@ ssh_product.register(app, {
     "_claim_tx": _claim_tx,
     "_tx_already_used": _tx_already_used,
     "verify_nch_payment_on_chain": verify_nch_payment_on_chain,
+    "_payment_intent_verification_policy": _payment_intent_verification_policy,
+    "_payment_intent_snapshot_unchanged": _payment_intent_snapshot_unchanged,
+    "_late_xpub_recovery_allowed": payment_intent_late_xpub_recovery_allowed,
+    "_record_payment_address_credit": record_payment_address_credit,
+    "_persist_verified_payment_address_credit": _persist_verified_payment_address_credit,
     "ExplorerUnavailable": ExplorerUnavailable,
     "PaymentVerificationError": PaymentVerificationError,
     "_normalize_txid": _normalize_txid,
@@ -3109,6 +3713,11 @@ voip_product.register(app, {
     "_rate_key": _rate_key,
     "_rate_global": _rate_global,
     "verify_nch_payment_on_chain": verify_nch_payment_on_chain,
+    "_payment_intent_verification_policy": _payment_intent_verification_policy,
+    "_payment_intent_snapshot_unchanged": _payment_intent_snapshot_unchanged,
+    "_late_xpub_recovery_allowed": payment_intent_late_xpub_recovery_allowed,
+    "_record_payment_address_credit": record_payment_address_credit,
+    "_persist_verified_payment_address_credit": _persist_verified_payment_address_credit,
     "ExplorerUnavailable": ExplorerUnavailable,
     "PaymentVerificationError": PaymentVerificationError,
     "_normalize_txid": _normalize_txid,
@@ -3189,7 +3798,7 @@ if __name__ == "__main__":
     print("  Plans:")
     for pid, t in TIERS.items():
         print(f"    · {t['label']:10s}  {t['ttl_minutes']:>6d} min  "
-              f"{t['max_messages']:>4d} msg  {t['price_nch']:>6.0f} NCH")
+              f"{t['max_messages']:>4d} msg  {float(t.get('price_usdt', '0')):>7.2f} USDT")
     print("=" * 60)
 
     # Non-blocking explorer probe — fills cache without delaying HTTP bind

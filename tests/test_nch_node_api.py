@@ -39,12 +39,12 @@ def test_direct_node_mode_maps_explorer_contract_to_versioned_node_api(monkeypat
         return response
     monkeypatch.setattr(payment_app.urllib.request, "urlopen", fake_urlopen)
     payment_app._explorer_get("/api/health")
-    payment_app._explorer_get("/api/transaction", {"txid": "b" * 64, "verbose": 1})
-    payment_app._explorer_get("/api/block", {"seq": 0, "verbose": 1})
+    payment_app._explorer_get("/api/transaction", {"txid": "b" * 64})
+    payment_app._explorer_get("/api/block", {"seq": 0})
     assert seen == [
         BASE + "/api/v1/health",
-        BASE + "/api/v1/transaction?txid=" + "b" * 64 + "&verbose=1",
-        BASE + "/api/v1/block?seq=0&verbose=1",
+        BASE + "/api/v1/transaction?txid=" + "b" * 64,
+        BASE + "/api/v1/block?seq=0",
     ]
 
 
@@ -230,3 +230,25 @@ def test_source_bound_identity_is_selected_source_only_and_never_requires_health
     assert result["identity_mode"] == "source-bound"
     assert result["genesis_hash"] == ""
     assert result["chain_source_url"] == BASE
+
+
+def test_transaction_and_block_fetchers_use_compact_documented_payloads(monkeypatch):
+    calls = []
+    monkeypatch.setattr(payment_app, "NCH_NODE_URL", "")
+    monkeypatch.setattr(payment_app, "NESS_EXPLORER_URLS", ["https://explorer.test"])
+
+    def fake_get(path, query=None, *, base_url=None):
+        calls.append((path, dict(query or {}), base_url))
+        if path == "/api/transaction":
+            return ({"status": {"confirmed": True, "unconfirmed": False, "unknown": False,
+                               "height": 6, "block_seq": 100},
+                     "txn": {"txid": "a" * 64, "outputs": []}}, "https://explorer.test")
+        return ({"header": {"seq": 100}, "body": {"txns": []}}, "https://explorer.test")
+
+    monkeypatch.setattr(payment_app, "_explorer_get", fake_get)
+    payment_app.fetch_transaction("a" * 64)
+    payment_app.fetch_block(100, "https://explorer.test")
+    assert calls == [
+        ("/api/transaction", {"txid": "a" * 64}, None),
+        ("/api/block", {"seq": 100}, "https://explorer.test"),
+    ]

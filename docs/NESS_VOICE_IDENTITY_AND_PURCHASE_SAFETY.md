@@ -82,7 +82,7 @@ The intent verification path:
 4. Claims the TXID in the suite-wide permanent replay ledger under a SQLite transaction.
 5. Commits the product entitlement and intent transition with the claim, or rolls the transaction back. Storage has a separate retry state for ambiguous external provisioning outcomes.
 
-An expired address is never recycled. Payments arriving after an intent expires need persistent late-payment detection and an explicit recovery policy; this is not yet certified complete.
+An expired address is never recycled. Payment-intent evidence is now retained in the permanent `payment_intent_ledger`, even after the operational row expires or is pruned. Legacy allocator records whose intent metadata had already been deleted are marked `legacy_incomplete`; their product, plan and amount are never guessed. Late payments remain ineligible for automatic activation and require an explicit recovery review. Persistent chain watching, reorg reconciliation and automated refund/settlement are not certified complete.
 
 ## 6. Why NESS Voice paid sales remain locked
 

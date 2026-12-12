@@ -92,6 +92,8 @@
           "availability_reasons",
           "plan",
           "price_nch",
+          "price_status",
+          "settlement_asset",
           "duration_days",
           "limits"
         ],
@@ -111,10 +113,18 @@
               "enum": [
                 "sales_disabled",
                 "key_pepper_missing",
+                "rate_limit_pepper_missing_or_reused",
                 "price_not_positive",
+                "pricing_oracle_disabled",
+                "pricing_activation_unconfirmed",
+                "subscription_term_invalid",
                 "upload_limit_mismatch",
                 "monthly_quota_below_drop_limit",
-                "invalid_commercial_configuration"
+                "treasury_xpub_missing",
+                "treasury_xpub_wallet_id_missing",
+                "treasury_address_missing",
+                "chain_explorer_https_invalid",
+                "nch_price_unavailable"
               ]
             },
             "description": "Safe reason codes; never contains secret values."
@@ -126,8 +136,21 @@
             "type": "string"
           },
           "price_nch": {
-            "type": "integer",
-            "minimum": 0
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9]+$"
+          },
+          "price_status": {
+            "type": "string",
+            "enum": [
+              "quoted",
+              "unavailable"
+            ]
+          },
+          "settlement_asset": {
+            "const": "NCH"
           },
           "duration_days": {
             "const": 30
@@ -189,9 +212,18 @@
             "minLength": 43,
             "maxLength": 43,
             "writeOnly": true
+          },
+          "checkout_key": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 128,
+            "writeOnly": true
           }
         },
-        "description": "Send an empty object for a new license, or both fields for renewal."
+        "required": [
+          "checkout_key"
+        ],
+        "description": "Send checkout_key plus no license credentials for a new license, or checkout_key plus both credentials for renewal. Repeating the same key for the same device and license resumes the exact intent."
       },
       "PaymentIntent": {
         "type": "object",
@@ -234,6 +266,18 @@
           "expires_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "paid",
+              "expired",
+              "cancelled"
+            ]
+          },
+          "resumed": {
+            "type": "boolean"
           },
           "subscription_days": {
             "const": 30
@@ -655,7 +699,40 @@
             "description": "Intent rate limit"
           },
           "503": {
-            "description": "API or payment configuration unavailable"
+            "description": "API sales are disabled or sale readiness has blockers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "const": false
+                    },
+                    "error": {
+                      "type": "string",
+                      "enum": [
+                        "api_disabled",
+                        "api_sale_not_ready",
+                        "api_not_configured"
+                      ]
+                    },
+                    "availability_reasons": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }

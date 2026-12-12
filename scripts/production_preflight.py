@@ -17,6 +17,7 @@ import stat
 import sys
 from pathlib import Path
 from typing import Mapping
+from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -71,6 +72,86 @@ def _https_origin_ok(value: str) -> bool:
         return False
 
 
+def _crossed_privacy_routes_ready(env: Mapping[str, str]) -> bool:
+    """Validate the two reciprocal private TURN routes needed for paid IP Privacy."""
+    if env.get("NESS_VOIP_TURN_TOPOLOGY", "").strip().lower() != "crossed_split_tls_v2":
+        return False
+    raw = env.get("NESS_VOIP_PRIVACY_RELAY_ROUTES_JSON", "").strip()
+    if not raw or len(raw.encode("utf-8")) > 16_384:
+        return False
+    try:
+        routes = json.loads(raw)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return False
+    required = {"operator_id", "ingress_urls", "egress_operator_id", "egress_relay_ips", "turn_secret"}
+    if not isinstance(routes, list) or len(routes) != 2:
+        return False
+    by_id: dict[str, dict] = {}
+    all_hosts: set[str] = set()
+    all_ips: set[str] = set()
+    for route in routes:
+        if not isinstance(route, dict) or set(route) != required:
+            return False
+        operator = route.get("operator_id")
+        peer = route.get("egress_operator_id")
+        secret = route.get("turn_secret")
+        if (not isinstance(operator, str) or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{2,63}", operator)
+                or operator in by_id
+                or not isinstance(peer, str) or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{2,63}", peer)
+                or not isinstance(secret, str) or not secret.isascii() or len(secret.encode("ascii")) < 32
+                or "REPLACE" in secret.upper()):
+            return False
+        urls = route.get("ingress_urls")
+        if not isinstance(urls, list) or not 1 <= len(urls) <= 4:
+            return False
+        for value in urls:
+            if not isinstance(value, str) or len(value) > 300 or any(ch.isspace() for ch in value):
+                return False
+            match = re.fullmatch(r"turns:([^?]+)\?transport=tcp", value, re.IGNORECASE)
+            if not match:
+                return False
+            parsed = urlsplit("//" + match.group(1))
+            try:
+                host = (parsed.hostname or "").lower().rstrip(".")
+                port = parsed.port
+            except (TypeError, ValueError, AttributeError):
+                return False
+            try:
+                ipaddress.ip_address(host)
+                host_is_ip = True
+            except ValueError:
+                host_is_ip = False
+            if (not host or port != 5349 or parsed.username or parsed.password or parsed.path
+                    or parsed.fragment or host_is_ip or "." not in host or host in all_hosts):
+                return False
+            all_hosts.add(host)
+        ips = route.get("egress_relay_ips")
+        if not isinstance(ips, list) or not 1 <= len(ips) <= 8:
+            return False
+        local_ips: set[str] = set()
+        for value in ips:
+            if not isinstance(value, str) or "%" in value:
+                return False
+            try:
+                address = ipaddress.ip_address(value.strip())
+            except ValueError:
+                return False
+            if not address.is_global or address.compressed in local_ips or address.compressed in all_ips:
+                return False
+            local_ips.add(address.compressed)
+        if not local_ips:
+            return False
+        all_ips.update(local_ips)
+        by_id[operator] = {**route, "egress_relay_ips": local_ips}
+    if len(by_id) != 2:
+        return False
+    for operator, route in by_id.items():
+        peer = route["egress_operator_id"]
+        if peer == operator or peer not in by_id or by_id[peer]["egress_operator_id"] != operator:
+            return False
+    return True
+
+
 def _xpub_status(env: Mapping[str, str], root: Path) -> tuple[bool, str]:
     account = env.get("NCH_ACCOUNT_XPUB", "").strip()
     if not _bool(env.get("NCH_XPUB_ENABLED"), True) or not account:
@@ -90,29 +171,29 @@ def _xpub_status(env: Mapping[str, str], root: Path) -> tuple[bool, str]:
 def evaluate(env: Mapping[str, str] | None = None, *, dependencies: Mapping[str, bool] | None = None,
              xpub_validator=None, backup_storage_validator=None, root: Path = ROOT) -> dict:
     if env is None:
-        loaded: dict[str, str] = {}
+        env = dict(os.environ)  # explicitly exported process values have highest priority
         env_path = root / ".env"
-        if env_path.is_file() and not env_path.is_symlink():
-            try:
-                from dotenv import dotenv_values
-                loaded = {str(k): str(v) for k, v in dotenv_values(env_path).items() if k and v is not None}
-            except Exception:
-                loaded = {}
-        loaded.update(dict(os.environ))  # real process environment always wins
-        env = loaded
-    else:
-        env = dict(env)
-    pointer = str(env.get("NESS_PRIVATE_ENV_FILE", "") or "").strip()
-    if pointer:
+        if str(root) not in sys.path:
+            sys.path.insert(0, str(root))
         try:
-            if str(root) not in sys.path:
-                sys.path.insert(0, str(root))
-            from private_env import read_private_env
-            protected = read_private_env(pointer, environ=env)
-            for key, value in protected.items():
-                env.setdefault(key, value)
+            from private_env import load_application_environment
+            load_application_environment(env_path, environ=env)
         except Exception:
             env["NESS_PRIVATE_ENV_ERROR"] = "private_env_invalid"
+    else:
+        env = dict(env)
+        pointer = str(env.get("NESS_PRIVATE_ENV_FILE", "") or "").strip()
+        if pointer:
+            try:
+                if str(root) not in sys.path:
+                    sys.path.insert(0, str(root))
+                from private_env import read_private_env
+                protected = read_private_env(pointer, environ=env)
+                for key, value in protected.items():
+                    if not env.get(key):
+                        env[key] = value
+            except Exception:
+                env["NESS_PRIVATE_ENV_ERROR"] = "private_env_invalid"
     deps = dict(dependencies or {})
 
     def dep(module: str) -> bool:
@@ -334,7 +415,7 @@ def evaluate(env: Mapping[str, str] | None = None, *, dependencies: Mapping[str,
         add("backup.offsite_tool", dep("rclone"), "BLOCKED", "RCLONE_BINARY_REQUIRED_FOR_VERIFIED_OFFSITE_BACKUP")
 
     # Paid NESS Burn Developer API must never be advertised as purchasable
-    # without a stable, separately managed HMAC pepper and coherent upload caps.
+    # without stable HMAC peppers from the merged project dotenv and coherent caps.
     burn_api_enabled = _bool(env.get("BURN_API_ENABLED"), False)
     burn_api_pepper = env.get("BURN_API_KEY_PEPPER", "").strip()
     rate_limit_pepper = env.get("BURN_API_RATE_LIMIT_PEPPER", "").strip()
@@ -355,21 +436,43 @@ def evaluate(env: Mapping[str, str] | None = None, *, dependencies: Mapping[str,
     add("burn_api.pepper", (not burn_api_enabled) or len(burn_api_pepper.encode("utf-8")) >= 32,
         "BLOCKED", "BURN_API_KEY_PEPPER_MUST_BE_AT_LEAST_32_BYTES_WHEN_API_ENABLED")
     try:
-        burn_api_price = int(env.get("BURN_API_MONTH_PRICE_NCH", "5000"))
+        burn_api_price = Decimal(env.get("BURN_API_MONTH_PRICE_USDT", "0").strip())
         burn_api_days = int(env.get("BURN_API_MONTH_DAYS", "30"))
         burn_api_max_drop_mb = int(env.get("BURN_API_MAX_DROP_MB", "1984"))
         burn_api_monthly_mb = int(env.get("BURN_API_MONTHLY_BYTES_MB", "102400"))
         upload_ceiling_mb = max(64, int(env.get("MAX_CONTENT_LENGTH_MB", "2048")))
         burn_api_numeric_ok = (
-            burn_api_price > 0 and burn_api_days == 30 and
+            burn_api_price.is_finite() and burn_api_price > 0 and burn_api_days == 30 and
             1 <= burn_api_max_drop_mb <= 51200 and
             burn_api_max_drop_mb + 1 <= upload_ceiling_mb and
             burn_api_monthly_mb >= burn_api_max_drop_mb
         )
-    except (TypeError, ValueError, OverflowError):
+    except (TypeError, ValueError, OverflowError, InvalidOperation):
         burn_api_numeric_ok = False
     add("burn_api.commercial_limits", (not burn_api_enabled) or burn_api_numeric_ok,
         "BLOCKED", "POSITIVE_PRICE_VALID_TERM_AND_UPLOAD_QUOTAS_WITHIN_HTTP_LIMIT_REQUIRED")
+
+    # Shared gate used by the live catalogue, checkout route and feature audit.
+    # This catches static wallet/explorer prerequisites before the customer is
+    # allowed to create a payable intent.
+    try:
+        if str(root) not in sys.path:
+            sys.path.insert(0, str(root))
+        from burn_api_readiness import evaluate_burn_api_readiness
+        try:
+            burn_month_max = int(env.get("BURN_MAX_MB_MONTH", "51200"))
+        except (TypeError, ValueError, OverflowError):
+            burn_month_max = 0
+        burn_gate = evaluate_burn_api_readiness(env, month_plan_max_size_mb=burn_month_max)
+        burn_gate_ok = (not burn_api_enabled) or bool(burn_gate.get("ready"))
+        burn_gate_detail = "BURN_API_SALES_INTENTIONALLY_CLOSED" if not burn_api_enabled else (
+            "BURN_API_SALE_READINESS_OK" if burn_gate_ok else
+            "BURN_API_SALE_NOT_READY:" + ",".join(burn_gate.get("blockers", []))
+        )
+    except Exception as exc:
+        burn_gate_ok = not burn_api_enabled
+        burn_gate_detail = "BURN_API_SHARED_READINESS_CHECK_FAILED_" + type(exc).__name__.upper()
+    add("burn_api.sale_readiness", burn_gate_ok, "BLOCKED", burn_gate_detail)
 
     webhook_key = env.get("BURN_API_WEBHOOK_ENCRYPTION_KEY", "").strip()
     allowed_webhook_hosts = [item.strip().lower().rstrip(".") for item in env.get("BURN_API_WEBHOOK_ALLOWED_HOSTS", "").split(",") if item.strip()]
@@ -421,9 +524,79 @@ def evaluate(env: Mapping[str, str] | None = None, *, dependencies: Mapping[str,
     add("payments.chain_source_bound_verification", chain_endpoint_ok,
         "BLOCKED", "SOURCE_BOUND_MODE_REQUIRES_CONFIGURED_FIBER_NODE_OR_PUBLIC_EXPLORER")
 
-    turn_urls = [item.strip() for item in env.get("NESS_VOIP_TURN_URLS", "").split(",") if item.strip()]
-    turn_ok = bool(turn_urls) and all(item.startswith(("turn:", "turns:")) for item in turn_urls) and bool(env.get("NESS_VOIP_TURN_SECRET"))
-    add("voip.turn_relay", turn_ok, "DEGRADED", "TURN_RELAY_AND_STATIC_AUTH_SECRET_REQUIRED_FOR_GLOBAL_VOICE_RELIABILITY")
+    # XBTS dynamic pricing is an application launch dependency, not an
+    # institutional-market-liquidity gate. Bootstrap may permit one identified
+    # buyer on a small catalogue item; a live probe must still prove current
+    # block freshness and a complete direct bid walk before a payment intent.
+    xbts_enabled = _bool(env.get("NESS_XBTS_ORACLE_ENABLED"), False)
+    xbts_activation = _bool(env.get("NESS_XBTS_PRICING_ACTIVATION_CONFIRMED"), False)
+    bootstrap_enabled = _bool(env.get("NESS_XBTS_LAUNCH_BOOTSTRAP_ENABLED"), False)
+    try:
+        bootstrap_cap = float(env.get("NESS_XBTS_LAUNCH_MAX_CATALOG_USDT", "20"))
+        bootstrap_share = float(env.get("NESS_XBTS_LAUNCH_MAX_MAKER_SHARE_PERCENT", "100"))
+        xbts_limits_ok = 0 < bootstrap_cap <= 20 and 0 < bootstrap_share <= 100
+    except (TypeError, ValueError, OverflowError):
+        xbts_limits_ok = False
+    dynamic_pricing_ready = xbts_enabled and xbts_activation and bootstrap_enabled and xbts_limits_ok
+    add("economy.xbts_dynamic_pricing", dynamic_pricing_ready, "DEGRADED",
+        "ENABLE_XBTS_ORACLE_PRICING_ACTIVATION_AND_VALID_LAUNCH_BOOTSTRAP_LIMITS; LIVE_BOOK_PROBE_REQUIRED")
+
+    # Paid IP Privacy must never qualify from the legacy single-Coturn URL
+    # variables. It requires the reciprocal crossed topology and a separate
+    # operator attestation after the static deployment audit and live checks.
+    crossed_routes_ok = _crossed_privacy_routes_ready(env)
+    cross_relay_attested = _bool(env.get("NESS_VOIP_PRIVACY_CROSS_RELAY_CONFIRMED"), False)
+    turn_guardrails_attested = _bool(env.get("NESS_VOIP_TURN_RELAY_GUARDRAILS_CONFIRMED"), False)
+    turn_ok = crossed_routes_ok and cross_relay_attested
+    relay_ip_ok = crossed_routes_ok
+    add("voip.turn_relay", turn_ok and turn_guardrails_attested, "DEGRADED",
+        "RECIPROCAL_CROSSED_TURN_ROUTES_AND_LIVE_OPERATOR_GUARDRAIL_ATTESTATION_REQUIRED")
+
+    ipmask_enabled = _bool(env.get("NESS_VOIP_IP_MASKING_ENABLED"), False)
+    if ipmask_enabled:
+        try:
+            ipmask_price = float(env.get("NESS_VOIP_IP_MASKING_SUBSCRIPTION_PRICE_USDT", "1.50"))
+            ipmask_duration_ok = env.get("NESS_VOIP_IP_MASKING_SUBSCRIPTION_DAYS", "30") == "30"
+            ipmask_commercial_ok = (0 < ipmask_price <= 1000 and ipmask_duration_ok
+                and _bool(env.get("NESS_VOIP_IP_MASKING_SUBSCRIPTION_SALES_ENABLED"), False)
+                and _bool(env.get("NESS_VOIP_IP_MASKING_SUBSCRIPTION_PAYMENT_BINDING_CONFIRMED"), False)
+                and env.get("NESS_VOIP_IP_MASKING_CREDIT_SECONDS_PER_MINUTE", "0") == "0")
+        except (TypeError, ValueError, OverflowError):
+            ipmask_commercial_ok = False
+        try:
+            turn_ttl = int(env.get("NESS_VOIP_TURN_CREDENTIAL_TTL_SEC", "3600"))
+            turn_renew = int(env.get("NESS_VOIP_TURN_CREDENTIAL_RENEW_BEFORE_SEC", "180"))
+            turn_credential_policy_ok = (
+                600 <= turn_ttl <= 86400 and 30 <= turn_renew <= min(900, turn_ttl // 2)
+            )
+        except (TypeError, ValueError, OverflowError):
+            turn_credential_policy_ok = False
+        ipmask_ready = (ipmask_commercial_ok and turn_ok and relay_ip_ok
+                        and turn_guardrails_attested and turn_credential_policy_ok
+                        and dynamic_pricing_ready)
+        add("voip.ip_masking_monthly_subscription", ipmask_ready, "DEGRADED",
+            "NCH_CATALOG_PAYMENT_BINDING_XBTS_AND_TWO_OPERATOR_CROSSED_TURN_QUALIFICATION_REQUIRED")
+    else:
+        checks.append({"code": "voip.ip_masking_monthly_subscription", "status": "SKIPPED", "detail": "IP_MASKING_DISABLED"})
+
+    group_enabled = _bool(env.get("NESS_VOIP_GROUP_CALLS_ENABLED"), False)
+    group_sales = _bool(env.get("NESS_VOIP_GROUP_SUBSCRIPTION_SALES_ENABLED"), False)
+    group_media_ready = False
+    if group_enabled or group_sales:
+        try:
+            if str(root) not in sys.path:
+                sys.path.insert(0, str(root))
+            from ness_voice_sfu import release_ready
+            group_media_ready = bool(release_ready())
+        except Exception:
+            group_media_ready = False
+        group_gates = (group_enabled and group_sales
+                       and _bool(env.get("NESS_VOIP_GROUP_SUBSCRIPTION_PAYMENT_BINDING_CONFIRMED"), False)
+                       and group_media_ready and dynamic_pricing_ready)
+        add("voip.group_calls_production", group_gates, "BLOCKED",
+            "GROUP_MEDIA_REQUIRES_PINNED_SFU_IMAGE_LOCAL_SDK_TOKEN_REVOCATION_AND_PAYMENT_BINDING")
+    else:
+        checks.append({"code": "voip.group_calls_production", "status": "SKIPPED", "detail": "GROUP_CALL_MEDIA_AND_SALES_ARE_EXPLICITLY_DISABLED_PENDING_SFU_RELEASE_QUALIFICATION"})
 
     android_ids = [x.strip() for x in env.get("NESS_NATIVE_ANDROID_APP_IDS", "").split(",") if x.strip()]
     ios_ids = [x.strip() for x in env.get("NESS_NATIVE_IOS_APP_IDS", "").split(",") if x.strip()]

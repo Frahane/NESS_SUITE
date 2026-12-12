@@ -6,18 +6,66 @@ ROOT = Path(__file__).resolve().parents[1]
 HTML = (ROOT / "templates/voip.html").read_text(encoding="utf-8")
 JS = (ROOT / "static/js/voip.js").read_text(encoding="utf-8")
 CSS = (ROOT / "static/css/voip.css").read_text(encoding="utf-8")
+CONFERENCE_JS = (ROOT / "static/js/voip-conferences.js").read_text(encoding="utf-8")
 
 
 class VoipQrTabsPaginationContracts(unittest.TestCase):
-    def test_four_views_are_real_accessible_tabs(self):
-        for view in ("voice", "contacts", "history", "settings"):
+    def test_five_views_are_real_accessible_tabs_and_groups_has_its_own_workspace(self):
+        for view in ("voice", "contacts", "groups", "history", "settings"):
             self.assertIn(f'data-voice-tab="{view}"', HTML)
             self.assertIn(f'data-voice-view="{view}"', HTML)
             self.assertIn(f'aria-controls="voice-view-{view}"', HTML)
         self.assertIn('role="tablist"', HTML)
         self.assertIn('role="tabpanel"', HTML)
+        group_view = HTML.index('id="voice-view-groups"')
+        settings_view = HTML.index('id="voice-view-settings"')
+        conference_panel = HTML.index('id="conference-governance-panel"')
+        self.assertLess(group_view, conference_panel)
+        self.assertLess(conference_panel, settings_view)
+        self.assertIn("Group calls &amp; conferences", HTML)
+        self.assertIn('id="conference-subscription-title">Group plan · 30 days', HTML)
+        self.assertIn("const allowed = [\"voice\", \"contacts\", \"history\", \"groups\", \"settings\"]", JS)
         self.assertIn("function setVoiceView(viewName, options)", JS)
         self.assertIn('event.key === "ArrowRight"', JS)
+
+    def test_groups_workspace_exposes_owner_subscription_and_never_offers_checkout_before_media_ready(self):
+        self.assertIn('id="conference-subscription-panel"', HTML)
+        self.assertIn('id="conference-subscription-title">Group plan · 30 days', HTML)
+        self.assertIn('id="conference-availability-note"', HTML)
+        self.assertIn('id="conference-create-grid" hidden', HTML)
+        self.assertIn('id="conference-join-grid" hidden', HTML)
+        self.assertIn('Only the room owner pays for the plan. Guests and moderators join free.', CONFERENCE_JS)
+        self.assertIn('salesAvailable && hasDynamicNch && mediaReady', CONFERENCE_JS)
+        self.assertIn('join.disabled = !controlPlaneReady', CONFERENCE_JS)
+        self.assertIn('create.disabled = !controlPlaneReady', CONFERENCE_JS)
+        self.assertIn('You can create rooms, invite people, manage admission and moderate participants now.', CONFERENCE_JS)
+        self.assertIn('mediaConnect.disabled = archive || conf.media_available !== true', CONFERENCE_JS)
+        self.assertIn('Your group room space is temporarily unavailable. Your private NESS Voice calls remain available.', CONFERENCE_JS)
+        self.assertIn('waitForIdentityReady', CONFERENCE_JS)
+        self.assertIn('This amount is fixed for this payment request and will not change.', CONFERENCE_JS)
+        self.assertNotIn('media_release_reason', CONFERENCE_JS)
+        self.assertNotIn('head_block_number', CONFERENCE_JS)
+        self.assertNotIn('XBTSX.USDT', CONFERENCE_JS)
+        self.assertIn('grid-template-columns: repeat(5, minmax(0, 1fr))', CSS)
+
+    def test_group_identity_event_is_emitted_only_after_tab_session_is_ready(self):
+        bootstrap = JS[JS.index('async function bootstrap()'):]
+        identity_init = bootstrap.index('await initializeIdentity();')
+        tab_session = bootstrap.index('ensureTabInstanceId();', identity_init)
+        ready_event = bootstrap.index('window.dispatchEvent(new Event("ness-voice-identity-ready"));', identity_init)
+        cross_tab_start = bootstrap.index('startCrossTabSync();', identity_init)
+        self.assertLess(identity_init, tab_session)
+        self.assertLess(tab_session, ready_event)
+        self.assertLess(ready_event, cross_tab_start)
+        self.assertIn('ready: () => Boolean(identity && deviceId && tabInstanceId)', JS)
+
+    def test_group_workspace_hides_internal_infrastructure_details_from_end_users(self):
+        start = HTML.index('id="voice-view-groups"')
+        end = HTML.index('id="voice-view-settings"', start)
+        workspace = HTML[start:end]
+        for internal_term in ("server-side release checks", "self-hosted SFU", "participant-token revocation", "LiveKit SFU", "TURN alone", "server image", "SDK digest"):
+            self.assertNotIn(internal_term, workspace)
+        self.assertIn('Your microphone is off when you join.', workspace)
 
     def test_identity_share_uses_local_qr_and_no_os_share_sheet(self):
         self.assertIn('id="identity-share-dialog"', HTML)

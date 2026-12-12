@@ -1,0 +1,156 @@
+.conference-governance-panel{display:flex;flex-direction:column;gap:14px}
+.conference-status{margin:0;padding:9px 11px;border-radius:9px;background:var(--surface-2,rgba(255,255,255,.04));color:var(--text-muted);font-size:.82rem}
+.conference-status[data-state="success"]{color:var(--accent,#52c99a)}
+.conference-status[data-state="error"]{color:var(--danger,#ff7777)}
+.conference-status[data-state="warning"]{color:var(--warn,#f4bf54)}
+#conference-identity-retry{align-self:flex-start}
+.conference-availability-note{padding:13px 15px;border:1px solid var(--line,rgba(140,160,175,.2));border-radius:12px;background:var(--surface-2,rgba(255,255,255,.035));color:var(--text-muted);font-size:.9rem;line-height:1.5}
+.conference-availability-note[hidden]{display:none}
+.conference-create-grid,.conference-join-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(130px,.7fr) auto;gap:10px;align-items:end}
+.conference-join-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.conference-field{display:flex;flex-direction:column;gap:6px;min-width:0}
+.conference-field label{font-size:.78rem;color:var(--text-muted)}
+.conference-field input,.conference-field select,.conference-invite-options select{min-width:0;width:100%;padding:10px 11px;border:1px solid var(--line,rgba(140,160,175,.24));border-radius:9px;background:var(--surface-2,rgba(255,255,255,.04));color:var(--text);font:inherit;font-size:.88rem}
+.conference-join-grid .button{align-self:end;min-height:40px}
+.conference-reconnect-row,.conference-toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.conference-room-list-block,.conference-active-room,.conference-subpanel{display:flex;flex-direction:column;gap:10px;min-width:0}
+.conference-room-list-block{padding-top:12px;border-top:1px solid var(--line,rgba(140,160,175,.18))}
+.conference-subheading{display:flex;align-items:center;justify-content:space-between;gap:10px;color:var(--text);font-size:.9rem}
+.conference-subheading>span{color:var(--text-muted);font-size:.78rem}
+.conference-room-list,.conference-participant-list,.conference-compact-list,.conference-audit-list{display:flex;flex-direction:column;gap:8px;min-width:0}
+.conference-room-row,.conference-participant-row,.conference-compact-row,.conference-audit-row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0;padding:11px 12px;border:1px solid var(--line,rgba(140,160,175,.18));border-radius:10px;background:var(--surface-2,rgba(255,255,255,.025))}
+.conference-room-row-main,.conference-participant-main,.conference-compact-main{display:flex;flex-direction:column;gap:3px;min-width:0}
+.conference-room-row-main strong,.conference-participant-main strong,.conference-compact-main strong{font-size:.85rem;overflow-wrap:anywhere}
+.conference-room-row-main small,.conference-participant-main small,.conference-compact-main small,.conference-audit-row small{color:var(--text-muted);font-size:.73rem;overflow-wrap:anywhere}
+.conference-active-room{margin-top:8px;padding-top:15px;border-top:1px solid var(--line,rgba(140,160,175,.22))}
+.conference-active-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.conference-active-heading h4{margin:3px 0;font-size:1.02rem}
+.conference-active-heading code{color:var(--text-muted);font-size:.7rem;overflow-wrap:anywhere}
+.conference-state-pill{flex-shrink:0;padding:4px 8px;border-radius:99px;background:var(--surface-2,rgba(255,255,255,.06));color:var(--text-muted);font-size:.68rem;font-weight:800;letter-spacing:.06em}
+.conference-state-pill[data-state="lobby"]{color:var(--accent,#52c99a)}
+.conference-state-pill[data-state="ended"],.conference-state-pill[data-state="cancelled"]{color:var(--danger,#ff7777)}
+.conference-meta-row{display:flex;flex-wrap:wrap;gap:8px 14px;color:var(--text-muted);font-size:.74rem}
+.conference-toolbar{padding:9px 0}
+.conference-toolbar .button,.conference-reconnect-row .button{min-height:34px;padding:8px 11px;font-size:.78rem}
+.conference-waiting-note{padding:11px;border:1px solid rgba(59,130,246,.32);border-radius:9px;background:rgba(59,130,246,.08);color:var(--text-muted);font-size:.82rem}
+.conference-subpanel{padding-top:12px;border-top:1px solid var(--line,rgba(140,160,175,.16))}
+.conference-invite-options{display:flex;flex-wrap:wrap;gap:12px}
+.conference-invite-options label{display:flex;align-items:center;gap:8px;color:var(--text-muted);font-size:.78rem}
+.conference-invite-options select{width:auto;min-width:110px;padding:7px}
+.conference-new-invite{display:flex;flex-direction:column;gap:8px;padding:11px;border:1px solid rgba(16,185,129,.26);border-radius:10px;background:rgba(16,185,129,.055)}
+.conference-new-invite p{margin:0;color:var(--text-muted);font-size:.76rem}
+.conference-new-invite textarea{width:100%;resize:vertical;padding:9px;border:1px solid var(--line,rgba(140,160,175,.2));border-radius:8px;background:var(--surface-2);color:var(--text);font: .75rem ui-monospace,monospace;overflow-wrap:anywhere}
+.conference-participant-row[data-member-state="waiting"]{border-color:rgba(245,158,11,.35)}
+.conference-participant-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;max-width:55%}
+.conference-participant-actions .button,.conference-compact-actions .button{min-height:29px;padding:6px 8px;font-size:.7rem}
+.conference-compact-row{align-items:flex-start}
+.conference-compact-actions{display:flex;flex-wrap:wrap;gap:5px;justify-content:flex-end}
+.conference-audit-row{align-items:flex-start}
+.conference-audit-row code{font-size:.68rem;color:var(--text-muted);overflow-wrap:anywhere}
+.conference-audit-row .conference-audit-action{font-size:.78rem;font-weight:700}
+.conference-governance-panel .button-sm{min-height:28px;padding:5px 8px;font-size:.72rem}
+@media(max-width:560px){
+ .conference-create-grid{grid-template-columns:1fr 1fr}
+ .conference-create-grid>.button{grid-column:1/-1;width:100%}
+ .conference-join-grid{grid-template-columns:1fr}
+ .conference-join-grid>.button{width:100%}
+ .conference-room-row,.conference-participant-row,.conference-compact-row{align-items:flex-start}
+ .conference-participant-row{flex-direction:column}
+ .conference-participant-actions{max-width:none;justify-content:flex-start}
+}
+.conference-ban-duration-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:10px 0 14px;padding:10px 12px;border:1px solid var(--border-subtle,rgba(255,255,255,.1));border-radius:10px}
+.conference-ban-duration-row label{font-size:.82rem;color:var(--text-muted,#94a3b8)}
+.conference-ban-duration-row select{max-width:190px;min-width:140px}
+
+/* LiveKit conference media controls — local SDK, explicit microphone action. */
+.conference-media-panel {
+  border: 1px solid var(--border, rgba(127, 145, 170, .28));
+}
+.conference-media-provider {
+  color: var(--text-muted, #8793a5);
+  font-size: .76rem;
+}
+.conference-media-status {
+  margin: .65rem 0;
+  min-height: 1.45rem;
+  color: var(--text-secondary, #b8c2d1);
+  font-size: .88rem;
+}
+.conference-media-status[data-state="success"] { color: var(--success, #55c98a); }
+.conference-media-status[data-state="warning"] { color: var(--warning, #e9b95f); }
+.conference-media-status[data-state="error"] { color: var(--danger, #ef7777); }
+.conference-media-toolbar { flex-wrap: wrap; gap: .55rem; }
+.conference-remote-audio { display: grid; gap: .35rem; }
+.conference-remote-audio audio { width: 100%; height: 2rem; }
+.conference-media-security-note {
+  margin: .65rem 0 0;
+  color: var(--text-muted, #8793a5);
+  font-size: .76rem;
+  line-height: 1.45;
+}
+
+/* Simplified invitation-first creation flow. */
+.conference-create-grid{display:flex;flex-direction:column;align-items:stretch;gap:10px}
+.conference-create-grid>.button{width:100%;min-height:46px}
+.conference-optional-settings{border:1px solid var(--line,rgba(140,160,175,.24));border-radius:10px;padding:10px 12px}
+.conference-optional-settings summary{cursor:pointer;color:var(--text-muted);font-size:.82rem}
+.conference-optional-settings .conference-field{margin-top:12px}
+.conference-join-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+.conference-join-grid p{margin:0;color:var(--text-muted);font-size:.9rem}
+.conference-join-grid>.button{width:100%;min-height:46px}
+
+/* M5.3.1.63 — invitation-first conference setup and unmistakable capacity. */
+.conference-governance-panel{gap:16px}
+.conference-governance-panel>.panel-heading{align-items:center}
+.conference-governance-panel>.panel-heading h3{margin:.22rem 0 0;letter-spacing:-.025em}
+.conference-governance-panel>.panel-intro{max-width:58ch;line-height:1.55}
+.conference-room-setup{display:flex;flex-direction:column;gap:18px;padding:clamp(16px,3vw,22px);border:1px solid rgba(95,145,170,.28);border-radius:18px;background:radial-gradient(120% 115% at 0% 0%,rgba(42,116,147,.14),transparent 55%),linear-gradient(145deg,rgba(18,30,40,.96),rgba(12,20,28,.96));box-shadow:0 14px 35px rgba(0,0,0,.16)}
+.conference-room-setup-heading h4{margin:5px 0 5px;color:var(--text-hi,#f1f5f8);font-size:clamp(1.2rem,4vw,1.48rem);letter-spacing:-.035em}
+.conference-room-setup-heading p{margin:0;color:var(--text-muted,#9baab5);font-size:.83rem;line-height:1.5;max-width:52ch}
+.conference-capacity-fieldset{margin:0;padding:0;border:0;min-width:0}
+.conference-capacity-fieldset legend{display:flex;align-items:baseline;gap:9px;width:100%;margin:0 0 10px;padding:0;color:var(--text,#e6edf2);font-size:.86rem;font-weight:750}
+.conference-capacity-fieldset legend small{color:var(--text-muted,#91a0ac);font-size:.72rem;font-weight:500}
+.conference-capacity-options{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
+.conference-capacity-option{position:relative;display:flex;min-width:0;min-height:76px;flex-direction:column;align-items:center;justify-content:center;gap:1px;padding:9px 5px;border:1px solid var(--line,rgba(140,160,175,.22));border-radius:12px;background:rgba(255,255,255,.025);color:var(--text-muted,#a2afb8);cursor:pointer;transition:border-color .16s ease,background .16s ease,box-shadow .16s ease,transform .16s ease}
+.conference-capacity-option:hover{border-color:rgba(69,190,137,.46);background:rgba(54,160,115,.07)}
+.conference-capacity-option:has(input:checked){border-color:rgba(57,192,132,.78);background:linear-gradient(155deg,rgba(39,161,112,.2),rgba(39,161,112,.08));color:var(--text-hi,#f4faf7);box-shadow:inset 0 0 0 1px rgba(57,192,132,.12),0 0 0 2px rgba(57,192,132,.08)}
+.conference-capacity-option input{position:absolute;width:1px;height:1px;margin:0;opacity:0;pointer-events:none}
+.conference-capacity-option:focus-within{outline:2px solid var(--success,#35ba82);outline-offset:3px}
+.conference-capacity-number{font-size:1.38rem;line-height:1.15;font-weight:800;letter-spacing:-.04em;font-variant-numeric:tabular-nums}
+.conference-capacity-unit{font-size:.66rem;line-height:1.2;font-weight:650;letter-spacing:.015em}
+.conference-create-actions{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center}
+.conference-create-actions>#conference-create-button{display:flex;align-items:center;justify-content:center;gap:10px;min-height:48px;padding:12px 16px;border-radius:12px;font-size:.88rem;font-weight:800;letter-spacing:-.01em}
+.conference-create-actions>#conference-create-button span{font-size:1.1rem;line-height:1}
+.conference-create-actions>.conference-optional-settings{min-width:126px;margin:0;padding:0;border:0;background:transparent}
+.conference-create-actions>.conference-optional-settings summary{display:flex;align-items:center;justify-content:center;gap:5px;min-height:42px;padding:7px 10px;border:1px solid var(--line,rgba(140,160,175,.22));border-radius:10px;color:var(--text-muted,#a6b2bb);font-size:.75rem;white-space:nowrap;list-style:none}
+.conference-create-actions>.conference-optional-settings summary::-webkit-details-marker{display:none}
+.conference-create-actions>.conference-optional-settings summary:after{content:"＋";font-size:.9rem}
+.conference-create-actions>.conference-optional-settings[open] summary:after{content:"−"}
+.conference-create-actions>.conference-optional-settings summary span{opacity:.72}
+.conference-create-actions>.conference-optional-settings .conference-field{margin-top:9px}
+.conference-create-actions>.conference-optional-settings input{min-height:42px}
+.conference-join-grid{padding:15px;border:1px solid rgba(60,180,130,.28);border-radius:14px;background:rgba(40,150,105,.06)}
+.conference-join-grid p{color:var(--text,#dce7e1);font-size:.85rem;line-height:1.45}
+.conference-join-grid>.button{min-height:48px;border-radius:11px;font-size:.88rem;font-weight:800}
+.conference-reconnect-row{gap:7px}
+.conference-reconnect-row .button{min-height:36px}
+.conference-room-list-block{gap:12px;padding-top:16px}
+.conference-room-list-block>.conference-subheading strong{font-size:.95rem}
+.conference-active-room{gap:13px;margin-top:0;padding-top:18px}
+.conference-active-heading h4{font-size:1.12rem;letter-spacing:-.025em}
+.conference-meta-row{gap:7px}
+.conference-meta-row>span{padding:5px 8px;border:1px solid var(--line,rgba(140,160,175,.18));border-radius:8px;background:var(--surface-2,rgba(255,255,255,.025))}
+.conference-media-panel{padding:14px;border-radius:14px;background:linear-gradient(145deg,rgba(32,52,65,.2),rgba(12,20,28,.35))}
+.conference-media-toolbar .button{min-height:42px}
+.conference-subpanel{gap:12px}
+.conference-participant-row{border-radius:12px}
+.conference-governance-panel .conference-ban-duration-row{margin:0;padding:9px 11px}
+@media(max-width:560px){
+ .conference-capacity-options{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+ .conference-capacity-option{min-height:70px}
+ .conference-create-actions{grid-template-columns:minmax(0,1fr)}
+ .conference-create-actions>.conference-optional-settings{width:100%}
+ .conference-create-actions>.conference-optional-settings summary{justify-content:flex-start}
+ .conference-join-grid{padding:12px}
+}
+@media(prefers-reduced-motion:reduce){.conference-capacity-option,.conference-create-actions>#conference-create-button{transition:none}}

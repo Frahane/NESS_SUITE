@@ -27,10 +27,11 @@
 <script src="/static/js/theme.js?v=3"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/css/app.css?v=3">
+<link rel="stylesheet" href="/static/css/app.css?v=4">
 <link rel="stylesheet" href="/static/css/invoice.css">
  <link rel="stylesheet" href="/static/css/suite-nav.css?v=8">
   <link rel="stylesheet" href="/static/css/ness-suite-runtime.css?v=3">
+  <link rel="stylesheet" href="/static/css/xbts-market-link.css?v=2">
 </head>
 <body>
 <div id="toasts"></div>
@@ -182,7 +183,7 @@
       <span class="badge" id="pay-badge">Unpaid</span>
       <span class="timer" id="pay-timer">—</span>
     </div>
-    <div class="amount-hero" id="pay-amount">—</div>
+    <div class="pay-amount-row invoice-pay-amount-row"><div class="amount-hero" id="pay-amount">—</div><button type="button" class="btn btn-sm pay-copy-amount" data-copy-nch-from="pay-amount" aria-label="Copy exact NCH amount">Copy amount</button></div>
 
     <div id="pay-unpaid">
       <label class="field">
@@ -218,12 +219,14 @@
   <p class="foot">Invoice · tips · fundraisers · settled in NCH</p>
 </div>
 
-<script src="/static/js/ness-crypto.js?v=2"></script>
+<script src="/static/js/ness-crypto.js?v=3"></script>
 <script src="/static/js/confirm-modal.js"></script>
 <script src="/static/js/suite-nav.js?v=9"></script>
 <script src="/static/js/ness-native-host-adapter.js?v=8"></script>
 <script src="/static/js/ness-suite-runtime.js?v=22" defer></script>
 <script src="/static/vendor/qrcode-1.5.3.min.js" integrity="sha384-4cElnUkeTDXM9zfRti3zi0wnPxI7nV7j/Op7mQ84ToEdcSoLXD2VuLhfkE8yO1+P" crossorigin="anonymous"></script>
-<script src="/static/js/invoice.js?v=5"></script>
+<script src="/static/js/payment-checkout.js?v=4"></script>
+<script src="/static/js/invoice.js?v=8"></script>
+{% include 'partials/_xbts-market-link.html' %}
 </body>
 </html>

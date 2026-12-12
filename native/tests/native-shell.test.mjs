@@ -250,7 +250,7 @@ test('Voice loads native adapter before the platform bridge and identity initial
   const js = fs.readFileSync(path.join(repoRoot, 'static/js/voip.js'), 'utf8');
   assert.ok(html.indexOf('ness-native-host-adapter.js?v=8') < html.indexOf('ness-platform-bridge.js?v=8'));
   assert.ok(html.indexOf('ness-platform-bridge.js?v=8') < html.indexOf('ness-media-engine-authority.js?v=1'));
-  assert.ok(html.indexOf('ness-media-engine-authority.js?v=1') < html.indexOf('voip.js?v=50'));
+  assert.ok(html.indexOf('ness-media-engine-authority.js?v=1') < html.indexOf('/static/js/voip.js?v='));
   assert.match(js, /window\.NessNativeShellContext === true/);
   assert.match(js, /window\.NessSuiteNativeHost/);
   assert.match(js, /messageHandlers\.nessSuiteNativeHost/);
@@ -305,7 +305,7 @@ test('M5.1 Android media supervisor is lease-bound, microphone-gated and cannot 
   assert.match(service, /if \(activeCallId != null && !activeCallId\.equals\(callId\)\)[\s\S]{0,300}return START_NOT_STICKY/);
   assert.doesNotMatch(service, /conflicting_session";\s*stopSelfResult/);
   assert.match(activity, /if \(!activityResumed\) return operationFailure\("activity_not_foreground"\)/);
-  assert.match(activity, /!NativeCallMediaSessionService\.hasActiveSession\(\) && !mediaPermissionPromptInFlight\)\s*\{\s*webView\.onPause\(\)/);
+  assert.match(activity, /!NativeCallMediaSessionService\.hasActiveSession\(\)\s*&&\s*!NativeConferenceMediaSessionService\.hasActiveSession\(\)\s*&&\s*!mediaPermissionPromptInFlight\)\s*\{\s*webView\.onPause\(\)/);
 });
 
 test('M5.1 iOS AVAudioSession lifecycle is CallKit-owned where required and expires stale JS leases', () => {

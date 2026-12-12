@@ -70,6 +70,18 @@ def test_valid_payment_requires_canonical_inclusion_and_computed_depth(monkeypat
     assert result["chain_hours_ticker"] == "NCH"
 
 
+def test_one_canonical_confirmation_is_accepted_under_fast_fiber_policy(monkeypatch):
+    payload = _payload(reported_confirmations=1, block_seq=100)
+    _install_chain(monkeypatch, payload, head_seq=100, block_seq=100)
+    monkeypatch.setattr(payment_app, "PAYMENT_MIN_CONFIRMATIONS", 1)
+
+    result = payment_app.verify_nch_payment_on_chain(TXID, DESTINATION, 80)
+
+    assert result["ok"] is True
+    assert result["confirmations"] == 1
+    assert result["hours_received"] == 100
+
+
 def test_wrong_explorer_txid_is_rejected(monkeypatch):
     _install_chain(monkeypatch, _payload(txid="d" * 64))
     with pytest.raises(payment_app.PaymentVerificationError, match="does not match") as exc:
@@ -79,8 +91,10 @@ def test_wrong_explorer_txid_is_rejected(monkeypatch):
 
 def test_tx_must_be_present_in_canonical_block(monkeypatch):
     _install_chain(monkeypatch, block_txids=["d" * 64])
-    with pytest.raises(payment_app.PaymentVerificationError, match="not present"):
+    with pytest.raises(payment_app.PaymentVerificationError, match="not present") as exc:
         payment_app.verify_nch_payment_on_chain(TXID, DESTINATION, 80)
+    assert exc.value.http_status == 402
+    assert exc.value.code == "transaction_inclusion_pending"
 
 
 def test_reported_confirmation_depth_cannot_exceed_computed_canonical_depth(monkeypatch):
@@ -121,15 +135,20 @@ def test_insufficient_computed_depth_is_rejected_even_when_status_says_confirmed
     with pytest.raises(payment_app.PaymentVerificationError, match="Need at least 6") as exc:
         payment_app.verify_nch_payment_on_chain(TXID, DESTINATION, 80)
     assert exc.value.http_status == 402
+    assert exc.value.code == "confirmations_pending"
+    assert exc.value.details == {"current_confirmations": 5, "required_confirmations": 6}
 
 
 def test_unconfirmed_and_unknown_transactions_are_rejected(monkeypatch):
     _install_chain(monkeypatch, _payload(confirmed=False, unconfirmed=True))
-    with pytest.raises(payment_app.PaymentVerificationError, match="not confirmed"):
+    with pytest.raises(payment_app.PaymentVerificationError, match="not confirmed") as exc:
         payment_app.verify_nch_payment_on_chain(TXID, DESTINATION, 80)
-    _install_chain(monkeypatch, _payload(unknown=True))
-    with pytest.raises(payment_app.PaymentVerificationError, match="cannot determine"):
+    assert exc.value.code == "transaction_unconfirmed"
+    _install_chain(monkeypatch, _payload(confirmed=False, unconfirmed=False, unknown=True))
+    with pytest.raises(payment_app.PaymentVerificationError, match="cannot determine") as unknown_exc:
         payment_app.verify_nch_payment_on_chain(TXID, DESTINATION, 80)
+    assert unknown_exc.value.http_status == 402
+    assert unknown_exc.value.code == "transaction_status_unavailable"
 
 
 def test_invalid_destination_and_insufficient_hours_are_rejected(monkeypatch):
@@ -331,3 +350,80 @@ def test_fiber_coin_hours_and_base_coin_are_separate_asset_rails():
     assert base.output_field == "coins" and base.decimals == 6
     assert hours.parse_output("120") == 120
     assert base.parse_output("120.000000") == 120_000_000
+
+
+def test_documented_verbose_transaction_status_without_unknown_is_supported(monkeypatch):
+    # The published Fiber verbose response omits status.unknown. Confirmed and
+    # unconfirmed remain explicit, so canonical inclusion is still provable.
+    payload = _payload()
+    payload["status"].pop("unknown")
+    _install_chain(monkeypatch, payload)
+    result = payment_app.verify_nch_payment_on_chain(TXID, DESTINATION, 80)
+    assert result["ok"] is True
+    assert result["confirmations"] == 6
+
+
+def test_missing_unknown_with_ambiguous_false_flags_fails_closed(monkeypatch):
+    payload = _payload(confirmed=False, unconfirmed=False)
+    payload["status"].pop("unknown")
+    _install_chain(monkeypatch, payload)
+    with pytest.raises(payment_app.PaymentVerificationError, match="cannot determine") as exc:
+        payment_app.verify_nch_payment_on_chain(TXID, DESTINATION, 80)
+    assert exc.value.http_status == 402
+
+
+def test_inconsistent_verbose_confirmation_flags_are_rejected(monkeypatch):
+    payload = _payload()
+    payload["status"].pop("unknown")
+    payload["status"]["confirmed"] = True
+    payload["status"]["unconfirmed"] = True
+    _install_chain(monkeypatch, payload)
+    with pytest.raises(payment_app.PaymentVerificationError, match="contradictory") as exc:
+        payment_app.verify_nch_payment_on_chain(TXID, DESTINATION, 80)
+    assert exc.value.http_status == 503
+
+
+def test_old_transaction_requires_explicit_late_xpub_authorization(monkeypatch):
+    old_timestamp = int(time.time()) - 7200
+    payload = _payload(reported_confirmations=1, block_seq=100)
+    payload["time"] = old_timestamp
+    payload["txn"]["timestamp"] = old_timestamp
+    _install_chain(monkeypatch, payload, head_seq=100, block_seq=100, block_timestamp=old_timestamp)
+    monkeypatch.setattr(payment_app, "PAYMENT_TX_MAX_AGE_SEC", 1800)
+    monkeypatch.setattr(payment_app, "PAYMENT_MIN_CONFIRMATIONS", 1)
+    created = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(old_timestamp - 60))
+
+    with pytest.raises(payment_app.PaymentVerificationError) as exc:
+        payment_app.verify_nch_payment_on_chain(TXID, DESTINATION, 80, not_before=created)
+    assert exc.value.code == "transaction_too_old"
+
+    result = payment_app.verify_nch_payment_on_chain(
+        TXID, DESTINATION, 80, not_before=created,
+        allow_late_xpub_recovery=True,
+    )
+    assert result["late_xpub_recovery"] is True
+    assert result["hours_received"] == 100
+
+
+def test_late_authorization_still_requires_intent_creation_time_and_exact_address(monkeypatch):
+    old_timestamp = int(time.time()) - 7200
+    payload = _payload(reported_confirmations=1, block_seq=100)
+    payload["time"] = old_timestamp
+    payload["txn"]["timestamp"] = old_timestamp
+    _install_chain(monkeypatch, payload, head_seq=100, block_seq=100, block_timestamp=old_timestamp)
+    monkeypatch.setattr(payment_app, "PAYMENT_TX_MAX_AGE_SEC", 1800)
+    monkeypatch.setattr(payment_app, "PAYMENT_MIN_CONFIRMATIONS", 1)
+
+    with pytest.raises(payment_app.PaymentVerificationError) as exc:
+        payment_app.verify_nch_payment_on_chain(
+            TXID, DESTINATION, 80, allow_late_xpub_recovery=True,
+        )
+    assert exc.value.code == "late_recovery_binding_missing"
+
+    with pytest.raises(payment_app.PaymentVerificationError) as address_exc:
+        payment_app.verify_nch_payment_on_chain(
+            TXID, "different-address", 80,
+            not_before=time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(old_timestamp - 60)),
+            allow_late_xpub_recovery=True,
+        )
+    assert address_exc.value.code == "payment_address_mismatch"

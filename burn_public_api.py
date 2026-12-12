@@ -30,8 +30,8 @@ from urllib.parse import urlsplit
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 import config
-from payment_intents import payment_intent_failure_response
-from payment_security import payment_intent_is_live
+from payment_intents import payment_intent_failure_response, load_payment_intent_for_verification, find_payment_checkout
+from payment_security import payment_intent_can_be_verified
 
 API_PLAN = "month"
 API_PRODUCT = "burn_api"
@@ -74,6 +74,36 @@ def _pepper() -> bytes:
 
 def _digest(kind: str, value: str) -> str:
     return hmac.new(_pepper(), (kind + "\0" + value).encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _pending_secret_encryption_key() -> bytes:
+    """Derive an independent AEAD key for pending one-time license secrets."""
+    return hmac.new(_pepper(), b"NESS-BURN-API-PENDING-LICENSE-SECRET-v1", hashlib.sha256).digest()
+
+
+def _seal_pending_license_secret(secret: str) -> str:
+    nonce = os.urandom(12)
+    ciphertext = AESGCM(_pending_secret_encryption_key()).encrypt(
+        nonce, str(secret).encode("utf-8"), b"NESS-BURN-API-PENDING-SECRET-v1"
+    )
+    return "v1." + base64.urlsafe_b64encode(nonce + ciphertext).decode("ascii").rstrip("=")
+
+
+def _open_pending_license_secret(envelope: str | None) -> str | None:
+    if not envelope or not str(envelope).startswith("v1."):
+        return None
+    try:
+        encoded = str(envelope)[3:]
+        raw = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
+        if len(raw) < 12 + 16:
+            return None
+        plaintext = AESGCM(_pending_secret_encryption_key()).decrypt(
+            raw[:12], raw[12:], b"NESS-BURN-API-PENDING-SECRET-v1"
+        )
+        secret = plaintext.decode("utf-8")
+        return secret if LICENSE_SECRET_RE.fullmatch(secret) else None
+    except Exception:
+        return None
 
 
 def _valid_license_secret(value: str) -> bool:
@@ -168,7 +198,8 @@ def _init_schema(db_path: str | Path | None = None) -> None:
                 billing_anchor_at TEXT,
                 expires_at TEXT,
                 last_payment_at TEXT,
-                revoked_at TEXT
+                revoked_at TEXT,
+                pending_secret_ciphertext TEXT
             );
             CREATE TABLE IF NOT EXISTS burn_api_payments (
                 intent_id TEXT PRIMARY KEY,
@@ -332,6 +363,9 @@ def _init_schema(db_path: str | Path | None = None) -> None:
             );
             """
         )
+        license_columns = {row[1] for row in conn.execute("PRAGMA table_info(burn_api_licenses)").fetchall()}
+        if "pending_secret_ciphertext" not in license_columns:
+            conn.execute("ALTER TABLE burn_api_licenses ADD COLUMN pending_secret_ciphertext TEXT")
         conn.commit()
     finally:
         conn.close()
@@ -676,33 +710,37 @@ def _request_upload_limit_mb() -> int:
     return max(64, configured)
 
 
+def _api_readiness_settings() -> dict[str, str]:
+    """Build the normalized runtime view consumed by the shared readiness gate."""
+    values = dict(os.environ)
+    values.update({
+        "BURN_API_ENABLED": "1" if bool(config.BURN_API_ENABLED) else "0",
+        "BURN_API_MONTH_PRICE_USDT": str(config.BURN_API_MONTH_PRICE_USDT),
+        "BURN_API_MONTH_DAYS": str(config.BURN_API_MONTH_DAYS),
+        "BURN_API_KEY_PEPPER": str(config.BURN_API_KEY_PEPPER or ""),
+        "BURN_API_RATE_LIMIT_PEPPER": str(config.BURN_API_RATE_LIMIT_PEPPER or ""),
+        "BURN_API_SANDBOX_PEPPER": str(getattr(config, "BURN_API_SANDBOX_PEPPER", "") or ""),
+        "BURN_API_WEBHOOK_ENCRYPTION_KEY": str(config.BURN_API_WEBHOOK_ENCRYPTION_KEY or ""),
+        "BURN_API_MAX_DROP_MB": str(config.BURN_API_MAX_DROP_MB),
+        "BURN_API_MONTHLY_BYTES_MB": str(config.BURN_API_MONTHLY_BYTES_MB),
+        "NCH_XPUB_ENABLED": "1" if bool(config.NCH_XPUB_ENABLED) else "0",
+        "NCH_ACCOUNT_XPUB": str(config.NCH_ACCOUNT_XPUB or ""),
+        "NCH_XPUB_WALLET_ID": str(config.NCH_XPUB_WALLET_ID or ""),
+        "NCH_PAYMENT_ADDRESS": str(config.NCH_PAYMENT_ADDRESS or ""),
+        "NESS_EXPLORER_URLS": ",".join(config.NESS_EXPLORER_URLS),
+    })
+    return values
+
+
 def _api_sale_blockers() -> list[str]:
-    """Return safe, actionable sale-readiness reason codes (never secret values)."""
-    if not bool(config.BURN_API_ENABLED):
-        return ["sales_disabled"]
-    blockers: list[str] = []
-    try:
-        pepper_ready = len(str(getattr(config, "BURN_API_KEY_PEPPER", "") or "").encode("utf-8")) >= 32
-        if not pepper_ready:
-            blockers.append("key_pepper_missing")
-        try:
-            _rate_limit_pepper()
-        except RuntimeError:
-            blockers.append("rate_limit_pepper_missing_or_reused")
-        price = int(config.BURN_API_MONTH_PRICE_NCH)
-        if price <= 0:
-            blockers.append("price_not_positive")
-        cap_mb = int(config.BURN_API_MAX_DROP_MB)
-        month_cap_mb = int(config.BURN_TIERS["month"]["max_size_mb"])
-        monthly_mb = int(config.BURN_API_MONTHLY_BYTES_MB)
-        upload_ready = 1 <= cap_mb <= month_cap_mb and cap_mb + 1 <= _request_upload_limit_mb()
-        if not upload_ready:
-            blockers.append("upload_limit_mismatch")
-        if monthly_mb < cap_mb:
-            blockers.append("monthly_quota_below_drop_limit")
-    except (TypeError, ValueError, KeyError, OverflowError):
-        blockers.append("invalid_commercial_configuration")
-    return blockers
+    """Use the shared fail-closed contract for UI, API and local audits."""
+    from burn_api_readiness import evaluate_burn_api_readiness
+
+    result = evaluate_burn_api_readiness(
+        _api_readiness_settings(),
+        month_plan_max_size_mb=int(config.BURN_TIERS["month"]["max_size_mb"]),
+    )
+    return list(result["blockers"])
 
 
 def _api_ready_for_sale() -> bool:
@@ -789,6 +827,71 @@ def _license_active(row, now: datetime | None = None) -> bool:
     return bool(row["status"] == "active" and expiry and expiry > now)
 
 
+def _burn_api_paid_settlement_consistent(db, payment, intent, tx_hash: str) -> bool:
+    """Verify BURN API paid replay against its exact address receipt and TXID claim."""
+    try:
+        txid = str(tx_hash or "").strip().lower()
+        expected = _strict_positive_nch_amount(intent["amount_nch"])
+        payment_amount = _strict_positive_nch_amount(payment["amount_nch"])
+        address = str(intent["pay_address"] or "")
+        intent_id = str(intent["intent_id"] or "")
+        if (not re.fullmatch(r"[0-9a-f]{64}", txid) or not intent_id or not address
+                or expected is None or payment_amount != expected
+                or str(payment["status"] or "") != "paid"
+                or str(payment["tx_hash"] or "").lower() != txid
+                or str(intent["status"] or "") != "paid"
+                or str(intent["tx_hash"] or "").lower() != txid
+                or str(intent["product"] or "").lower() != API_PRODUCT
+                or str(intent["plan"] or "") != API_PLAN):
+            return False
+        receipts = db.execute(
+            "SELECT * FROM payment_address_credits WHERE tx_hash=? OR intent_id=?",
+            (txid, intent_id),
+        ).fetchall()
+        if len(receipts) != 1:
+            return False
+        receipt = receipts[0]
+        if not (
+            str(receipt["tx_hash"] or "").lower() == txid
+            and str(receipt["intent_id"] or "") == intent_id
+            and str(receipt["product"] or "").lower() == API_PRODUCT
+            and str(receipt["plan"] or "") == API_PLAN
+            and str(receipt["pay_address"] or "") == address
+            and str(receipt["address_source"] or "").lower() == str(intent["address_source"] or "").lower()
+            and str(receipt["wallet_id"] or "") == str(intent["wallet_id"] or "")
+            and receipt["derivation_branch"] == intent["derivation_branch"]
+            and receipt["derivation_index"] == intent["derivation_index"]
+            and int(receipt["expected_amount_nch"]) == expected
+            and int(receipt["received_amount_nch"]) >= expected
+            and str(receipt["asset_code"] or "") == "FIBER_COIN_HOURS"
+            and str(receipt["chain_genesis_hash"] or "") == str(intent["chain_genesis_hash"] or "")
+            and int(receipt["block_seq"]) > 0
+            and bool(re.fullmatch(r"[0-9a-f]{64}", str(receipt["block_hash"] or "").lower()))
+            and int(receipt["confirmations"]) >= 1
+            and int(receipt["block_timestamp"]) > 0
+        ):
+            return False
+        outputs = json.loads(receipt["outputs_json"] or "[]")
+        received = int(receipt["received_amount_nch"])
+        if (not isinstance(outputs, list) or not outputs
+                or any(not isinstance(item, dict) or item.get("dst") != address
+                       or isinstance(item.get("amount_atomic"), bool)
+                       or not isinstance(item.get("amount_atomic"), int)
+                       or item["amount_atomic"] <= 0 for item in outputs)
+                or sum(item["amount_atomic"] for item in outputs) != received):
+            return False
+        used = db.execute(
+            "SELECT product,intent_id,state FROM used_transactions WHERE tx_hash=?", (txid,)
+        ).fetchone()
+        if (not used or str(used["product"] or "").lower() != API_PRODUCT
+                or str(used["intent_id"] or "") != intent_id
+                or str(used["state"] or "consumed") != "consumed"):
+            return False
+        return True
+    except (sqlite3.Error, KeyError, IndexError, TypeError, ValueError, json.JSONDecodeError):
+        return False
+
+
 def _strict_positive_nch_amount(value: Any) -> int | None:
     """Accept only exact positive integer NCH amounts; never truncate fractions."""
     if isinstance(value, bool) or value is None:
@@ -806,6 +909,7 @@ def _strict_positive_nch_amount(value: Any) -> int | None:
 def _commit_api_payment_activation(
     db, *, license_id: str, license_secret: str, intent_id: str, tx_hash: str,
     verified_intent, chain: dict, subscription_days: int, claim_transaction,
+    record_address_credit=None, payment_intent_policy=None, snapshot_unchanged=None,
 ) -> tuple[dict | None, tuple[str, int] | None]:
     """Commit a verified NCH payment and its entitlement as one SQLite transaction.
 
@@ -825,21 +929,25 @@ def _commit_api_payment_activation(
             "SELECT * FROM burn_api_payments WHERE intent_id=? AND license_id=?",
             (intent_id, license_id),
         ).fetchone()
-        current_intent = db.execute(
-            "SELECT * FROM payment_intents WHERE intent_id=? AND product=?",
-            (intent_id, API_PRODUCT),
-        ).fetchone()
+        current_intent = load_payment_intent_for_verification(db, intent_id=intent_id, product=API_PRODUCT)
         current_account = db.execute(
             "SELECT * FROM burn_api_licenses WHERE license_id=?", (license_id,),
         ).fetchone()
 
         if (not current_payment or current_payment["status"] != "pending" or
-                not current_intent or current_intent["status"] != "pending" or
+                not current_intent or current_intent["status"] not in ("pending", "expired") or
                 not current_account or current_account["status"] == "revoked" or
                 (current_intent["plan"] or "") != API_PLAN or
-                not payment_intent_is_live(current_intent) or
                 not _secret_matches("license", license_secret, current_account["secret_hash"])):
             return reject("payment_state_changed")
+        if snapshot_unchanged and not snapshot_unchanged(current_intent, verified_intent):
+            return reject("payment_intent_changed")
+        if payment_intent_policy:
+            allowed, _late_xpub = payment_intent_policy(db, current_intent, product=API_PRODUCT)
+            if not allowed:
+                return reject("payment_intent_not_recoverable", 410)
+        elif not payment_intent_can_be_verified(current_intent):
+            return reject("payment_intent_not_recoverable", 410)
 
         # The explorer result is valid only for the exact immutable payment
         # parameters fetched before network I/O. Never activate against a
@@ -855,12 +963,20 @@ def _commit_api_payment_activation(
             return reject("payment_amount_mismatch")
 
         now = _now()
+        actual_nch = int(chain.get("hours_received") or 0)
+        if actual_nch < intent_amount:
+            return reject("payment_amount_mismatch", 402)
         if not claim_transaction(
-            db, tx_hash, API_PRODUCT, amount_nch=intent_amount, intent_id=intent_id,
+            db, tx_hash, API_PRODUCT, amount_nch=actual_nch, intent_id=intent_id,
             block_seq=chain.get("block_seq"), block_hash=chain.get("block_hash"),
             confirmations=chain.get("confirmations"),
         ):
             return reject("transaction_already_used")
+        if record_address_credit:
+            record_address_credit(
+                db, intent=current_intent, tx_hash=tx_hash, chain=chain,
+                product=API_PRODUCT, plan=API_PLAN, fulfillment_reference=license_id,
+            )
 
         base = _parse_dt(current_account["expires_at"])
         if base is None or base <= now:
@@ -872,7 +988,7 @@ def _commit_api_payment_activation(
         new_expiry = base + timedelta(days=int(subscription_days))
         license_update = db.execute(
             """UPDATE burn_api_licenses SET status='active',activated_at=COALESCE(activated_at,?),
-               billing_anchor_at=?,expires_at=?,last_payment_at=?
+               billing_anchor_at=?,expires_at=?,last_payment_at=?,pending_secret_ciphertext=NULL
                WHERE license_id=? AND status<>'revoked'""",
             (_iso(now), _iso(anchor), _iso(new_expiry), _iso(now), license_id),
         )
@@ -884,7 +1000,7 @@ def _commit_api_payment_activation(
             (tx_hash, _iso(now), intent_id, license_id),
         )
         intent_update = db.execute(
-            "UPDATE payment_intents SET status='paid',tx_hash=?,verified_at=? WHERE intent_id=? AND status='pending' AND product=?",
+            "UPDATE payment_intents SET status='paid',tx_hash=?,verified_at=? WHERE intent_id=? AND status IN ('pending','expired') AND product=?",
             (tx_hash, _iso(now), intent_id, API_PRODUCT),
         )
         if payment_update.rowcount != 1 or intent_update.rowcount != 1:
@@ -897,14 +1013,14 @@ def _commit_api_payment_activation(
         key = (_insert_key(db, license_id, "default", sorted(API_KEY_SCOPES), now)
                if active_key_count == 0 else None)
         _queue_webhook_event(db, license_id, "license.renewed", {
-            "expires_at": _iso(new_expiry), "paid_at": _iso(now), "amount_nch": intent_amount,
+            "expires_at": _iso(new_expiry), "paid_at": _iso(now), "amount_nch": actual_nch,
         })
         if key:
             _queue_webhook_event(db, license_id, "key.created", {
                 "key_id": key["key_id"], "label": "default", "scopes": sorted(API_KEY_SCOPES),
             })
         db.commit()
-        return {"expires_at": _iso(new_expiry), "amount_nch": intent_amount,
+        return {"expires_at": _iso(new_expiry), "amount_nch": actual_nch,
                 "keys_preserved": key is None, **(key or {})}, None
     except Exception:
         db.rollback()
@@ -1084,14 +1200,33 @@ _ACTIVE_DEPS: dict = {}
 
 
 def public_catalog() -> dict:
-    """Public commercial/limit metadata. Never reveals secret configuration."""
+    """Public developer catalogue with NCH-only pricing and exact safe blockers.
+
+    A valid price quote remains visible even while sales are closed by missing
+    operator secrets or payment configuration. Price discovery and purchase
+    authorization are deliberately separate contracts.
+    """
+    blockers = _api_sale_blockers()
+    quote = {"status": "unavailable"}
+    try:
+        from catalog_pricing import quote_catalog_prices
+        quote = quote_catalog_prices("burn_api").get("quotes", {}).get("month", {})
+    except Exception:
+        quote = {"status": "unavailable"}
+    amount_nch = quote.get("amount_nch") if quote.get("status") == "quoted" else None
+    if config.BURN_API_ENABLED and not amount_nch and "nch_price_unavailable" not in blockers:
+        # Price discovery is independent of sale-readiness. Report both the
+        # static operator blockers and the absence of a valid live NCH quote.
+        blockers.append("nch_price_unavailable")
     return {
         "enabled": bool(config.BURN_API_ENABLED),
-        "available": _api_ready_for_sale(),
-        "availability_reasons": _api_sale_blockers(),
+        "available": bool(not blockers and amount_nch),
+        "availability_reasons": blockers,
         "plan": API_PLAN,
         "label": "Developer API Month",
-        "price_nch": max(0, int(config.BURN_API_MONTH_PRICE_NCH)),
+        "price_nch": amount_nch,
+        "price_status": quote.get("status", "unavailable"),
+        "settlement_asset": "NCH",
         "duration_days": int(config.BURN_API_MONTH_DAYS),
         "limits": _limits(),
         "drop_plan": "month",
@@ -1125,6 +1260,7 @@ def register(app, deps: dict) -> None:
     deps["_rate_ok"] = rate_ok
     deps["_rate_global"] = global_limiter
     persist_intent = deps["persist_payment_intent"]
+    client_device_id = deps.get("_client_device_id")
     verify_nch = deps["verify_nch_payment_on_chain"]
     ExplorerUnavailable = deps["ExplorerUnavailable"]
     PaymentVerificationError = deps["PaymentVerificationError"]
@@ -1133,6 +1269,10 @@ def register(app, deps: dict) -> None:
     explorer_payload = deps["_explorer_unavailable_payload"]
     tx_already_used = deps["_tx_already_used"]
     claim_tx = deps["_claim_tx"]
+    intent_policy = deps.get("_payment_intent_verification_policy")
+    record_address_credit = deps.get("_record_payment_address_credit")
+    persist_address_credit = deps.get("_persist_verified_payment_address_credit")
+    snapshot_unchanged = deps.get("_payment_intent_snapshot_unchanged")
 
     def get_secret(body, key):
         try:
@@ -1184,74 +1324,145 @@ def register(app, deps: dict) -> None:
     @app.route("/api/burn/api/intent", methods=["POST"])
     def api_burn_api_intent():
         if not config.BURN_API_ENABLED:
-            return _json_response(jsonify, {"success": False, "error": "api_disabled"}, 503)
+            return _json_response(jsonify, {"success": False, "error": "api_disabled"}, 503, no_store=True)
+        readiness_blockers = _api_sale_blockers()
+        if readiness_blockers:
+            return _json_response(jsonify, {
+                "success": False,
+                "error": "api_sale_not_ready",
+                "availability_reasons": readiness_blockers,
+                "message": "Developer API purchasing is paused because one or more operator prerequisites are incomplete. Review the readiness requirements shown in the Burn Developer Platform.",
+            }, 503, no_store=True)
         try:
             _pepper()
+            _rate_limit_pepper()
         except RuntimeError:
-            return _json_response(jsonify, {"success": False, "error": "api_not_configured"}, 503)
-        if int(config.BURN_API_MONTH_PRICE_NCH) <= 0:
-            return _json_response(jsonify, {"success": False, "error": "api_pricing_not_configured"}, 503)
-        if not _api_ready_for_sale():
-            return _json_response(jsonify, {"success": False, "error": "api_upload_limits_invalid"}, 503)
+            # Defensive invariant: runtime operations must still fail closed if
+            # a process-level configuration changes after catalog evaluation.
+            return _json_response(jsonify, {"success": False, "error": "api_not_configured"}, 503, no_store=True)
         body = _body(request)
         license_id = get_secret(body, "license_id")
         license_secret = get_secret(body, "license_secret")
+        checkout_key = get_secret(body, "checkout_key")
+        if not checkout_key or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", checkout_key):
+            return _json_response(jsonify, {"success": False, "error": "invalid_checkout_key"}, 400)
+        device_id = str(client_device_id() if callable(client_device_id) else "anon").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", device_id):
+            return _json_response(jsonify, {"success": False, "error": "device_identity_required_for_checkout_recovery"}, 403)
         if global_limiter and not global_limiter("burn_api_intent", limit=60, window=300):
             return _json_response(jsonify, {"success": False, "error": "service_busy"}, 503)
         if not rate_ok(rate_key("burn_api_intent"), limit=5, window=300):
             return _json_response(jsonify, {"success": False, "error": "rate_limited"}, 429)
         db = get_db()
         is_new = not license_id and not license_secret
+        if bool(license_id) != bool(license_secret):
+            return _json_response(jsonify, {"success": False, "error": "invalid_license_credentials"}, 400)
         if is_new:
-            license_id = secrets.token_urlsafe(18)
-            license_secret = secrets.token_urlsafe(32)
-            secret_hash = _digest("license", license_secret)
+            checkout_owner = f"burn_api:{device_id}"
+            proposed_license_id = secrets.token_urlsafe(18)
+            proposed_license_secret = secrets.token_urlsafe(32)
+            proposed_secret_hash = _digest("license", proposed_license_secret)
+            proposed_secret_ciphertext = _seal_pending_license_secret(proposed_license_secret)
         else:
             account = _license_secret_ok(db, license_id, license_secret)
             if not account:
                 return _json_response(jsonify, {"success": False, "error": "invalid_license_credentials"}, 403)
             if account["status"] == "revoked":
                 return _json_response(jsonify, {"success": False, "error": "license_revoked"}, 403)
-            secret_hash = None
+            checkout_owner = f"burn_api:{device_id}:{license_id}"
+            proposed_license_id = license_id
+            proposed_license_secret = None
+            proposed_secret_hash = None
+            proposed_secret_ciphertext = None
 
-        amount = int(config.BURN_API_MONTH_PRICE_NCH)
-        if amount <= 0:
-            return _json_response(jsonify, {"success": False, "error": "api_pricing_not_configured"}, 503)
         now = _now()
-        expires = now + timedelta(minutes=15)
-        intent_id = secrets.token_urlsafe(24)
         try:
-            created = persist_intent(
-                db, intent_id=intent_id, product=API_PRODUCT, plan=API_PLAN,
-                amount_nch=amount, created_at=_iso(now), expires_at=_iso(expires), commit=False,
+            # Recover an existing immutable checkout before reading the live market.
+            # This guarantees that a market outage cannot strand an already-issued address.
+            created = find_payment_checkout(
+                db, product=API_PRODUCT, plan=API_PLAN,
+                checkout_key=checkout_key, checkout_owner=checkout_owner,
             )
-            if is_new:
-                db.execute(
-                    "INSERT INTO burn_api_licenses(license_id,secret_hash,status,created_at) VALUES(?,?,'pending',?)",
-                    (license_id, secret_hash, _iso(now)),
+            if created is not None:
+                payment = db.execute(
+                    "SELECT * FROM burn_api_payments WHERE intent_id=?", (created["intent_id"],)
+                ).fetchone()
+                if not payment:
+                    raise RuntimeError("Mapped Burn API payment intent has no payment binding")
+                if int(payment["amount_nch"]) != int(created["amount_nch"]):
+                    raise RuntimeError("Mapped Burn API payment amount conflicts with its intent")
+                if not is_new and str(payment["license_id"]) != license_id:
+                    raise RuntimeError("Burn API checkout key is bound to another license")
+                actual_license_id = str(payment["license_id"])
+                stored_account = db.execute(
+                    "SELECT * FROM burn_api_licenses WHERE license_id=?", (actual_license_id,)
+                ).fetchone()
+                if not stored_account or stored_account["status"] == "revoked":
+                    raise RuntimeError("Mapped Burn API license is missing or revoked")
+                if is_new:
+                    recovered_secret = _open_pending_license_secret(stored_account["pending_secret_ciphertext"])
+                    if stored_account["status"] == "pending" and not recovered_secret:
+                        raise RuntimeError("Pending Burn API recovery secret is unavailable")
+                else:
+                    recovered_secret = None
+            else:
+                from catalog_pricing import quote_catalog_item
+                pricing_snapshot = quote_catalog_item("burn_api", API_PLAN)
+                amount = int(pricing_snapshot["settlement_amount"])
+                expires = now + timedelta(minutes=15)
+                proposed_intent_id = secrets.token_urlsafe(24)
+                # The permanent checkout-key mapping, immutable USDT quote, and
+                # license/payment binding share one atomic SQLite transaction.
+                created = persist_intent(
+                    db, intent_id=proposed_intent_id, product=API_PRODUCT, plan=API_PLAN,
+                    amount_nch=amount, created_at=_iso(now), expires_at=_iso(expires), commit=False,
+                    checkout_key=checkout_key, checkout_owner=checkout_owner,
+                    pricing_snapshot=pricing_snapshot,
                 )
-            db.execute(
-                "INSERT INTO burn_api_payments(intent_id,license_id,amount_nch,created_at) VALUES(?,?,?,?)",
-                (intent_id, license_id, amount, _iso(now)),
-            )
-            db.commit()
+                actual_license_id = proposed_license_id
+                recovered_secret = proposed_license_secret
+                if is_new:
+                    db.execute(
+                        "INSERT INTO burn_api_licenses(license_id,secret_hash,status,created_at,pending_secret_ciphertext) "
+                        "VALUES(?,?,'pending',?,?)",
+                        (actual_license_id, proposed_secret_hash, _iso(now), proposed_secret_ciphertext),
+                    )
+                db.execute(
+                    "INSERT INTO burn_api_payments(intent_id,license_id,amount_nch,created_at) VALUES(?,?,?,?)",
+                    (created["intent_id"], actual_license_id, amount, _iso(now)),
+                )
+                db.commit()
         except Exception as exc:
             db.rollback()
+            print(f"[BURN-API] checkout creation failed: {type(exc).__name__}")
+            if isinstance(exc, (ValueError, RuntimeError)) and "checkout" in str(exc).lower():
+                return _json_response(jsonify, {"success": False, "error": "checkout_recovery_conflict", "message": "This saved payment session cannot be safely resumed. Do not pay again; contact support."}, 409)
+            from catalog_pricing import CatalogPricingError
+            if isinstance(exc, CatalogPricingError):
+                return _json_response(jsonify, {"success": False, "error": exc.code, "message": str(exc)}, 503)
             payload, status = payment_intent_failure_response("burn_api_checkout", exc)
             return _json_response(jsonify, payload, status)
+
         result = {
             "success": True, "product": API_PRODUCT, "plan": API_PLAN,
-            "intent_id": intent_id, "license_id": license_id,
-            "amount_nch": amount, "pay_address": created["pay_address"],
-            "expires_at": _iso(expires), "subscription_days": int(config.BURN_API_MONTH_DAYS),
+            "intent_id": created["intent_id"], "license_id": actual_license_id,
+            "amount_nch": created["amount_nch"], "amount_asset": "NCH",
+            "pay_address": created["pay_address"],
+            "expires_at": created["expires_at"], "status": created.get("status", "pending"),
+            "address_source": created.get("address_source", "unknown"),
+            "recoverable_after_expiry": created.get("address_source") == "xpub",
+            "resumed": bool(created.get("resumed")),
+            "subscription_days": int(config.BURN_API_MONTH_DAYS),
         }
-        if is_new:
-            result["license_secret"] = license_secret
+        if is_new and recovered_secret:
+            result["license_secret"] = recovered_secret
         response = _json_response(jsonify, result, no_store=True)
         return response
 
     @app.route("/api/burn/api/verify", methods=["POST"])
     def api_burn_api_verify():
+        if not callable(record_address_credit):
+            return _json_response(jsonify, {"success": False, "error": "payment_address_credit_ledger_unavailable"}, 503)
         body = _body(request)
         license_id = get_secret(body, "license_id")
         license_secret = get_secret(body, "license_secret")
@@ -1274,16 +1485,21 @@ def register(app, deps: dict) -> None:
             "SELECT * FROM burn_api_payments WHERE intent_id=? AND license_id=?",
             (intent_id, license_id),
         ).fetchone()
-        intent = db.execute(
-            "SELECT * FROM payment_intents WHERE intent_id=? AND product=?",
-            (intent_id, API_PRODUCT),
-        ).fetchone()
+        intent = load_payment_intent_for_verification(db, intent_id=intent_id, product=API_PRODUCT)
         if not payment or not intent or (intent["plan"] or "") != API_PLAN:
             return _json_response(jsonify, {"success": False, "error": "payment_intent_not_found"}, 404)
         now = _now()
         if payment["status"] == "paid":
             if payment["tx_hash"] != tx_hash:
                 return _json_response(jsonify, {"success": False, "error": "payment_already_settled"}, 409)
+            if not _burn_api_paid_settlement_consistent(db, payment, intent, tx_hash):
+                return _json_response(jsonify, {
+                    "success": False,
+                    "error": "burn_api_payment_settlement_integrity_mismatch",
+                    "message": "The subscription is marked paid, but its permanent address receipt and TXID replay claim do not agree. Do not pay again; contact support with the same transaction hash.",
+                    "recovery_required": True,
+                    "txid": tx_hash,
+                }, 503, no_store=True)
             # Replaying a successful verification must be side-effect free.
             # In particular, a browser/network retry must never revoke working
             # integrations. If the one-time key response was lost, the owner
@@ -1292,11 +1508,13 @@ def register(app, deps: dict) -> None:
                 return _json_response(jsonify, {"success": False, "error": "subscription_inactive"}, 402)
             return _json_response(jsonify, {
                 "success": True, "already_verified": True, "keys_preserved": True,
+                "receipt_verified": True, "replay_ledger_verified": True,
                 "license_id": license_id, "expires_at": account["expires_at"],
                 "message": "Payment was already verified. Existing API keys were not changed.",
             }, no_store=True)
-        if payment["status"] != "pending" or intent["status"] != "pending" or not payment_intent_is_live(intent):
-            return _json_response(jsonify, {"success": False, "error": "payment_intent_expired_or_used"}, 410)
+        allowed, late_xpub = intent_policy(db, intent, product=API_PRODUCT) if intent_policy else (payment_intent_can_be_verified(intent), False)
+        if payment["status"] != "pending" or intent["status"] not in ("pending", "expired") or not allowed:
+            return _json_response(jsonify, {"success": False, "error": "payment_intent_expired_or_not_recoverable"}, 410)
         payment_amount = _strict_positive_nch_amount(payment["amount_nch"])
         intent_amount = _strict_positive_nch_amount(intent["amount_nch"])
         if payment_amount is None or intent_amount is None or payment_amount != intent_amount:
@@ -1309,16 +1527,30 @@ def register(app, deps: dict) -> None:
                 min_hours=intent_amount, exact_amount=False,
                 not_before=intent["created_at"],
                 expected_chain_genesis_hash=intent["chain_genesis_hash"],
+                allow_late_xpub_recovery=late_xpub,
             )
         except ExplorerUnavailable as exc:
             return _json_response(jsonify, deps["_explorer_unavailable_payload"](exc), 503)
         except PaymentVerificationError as exc:
             return _json_response(jsonify, {"success": False, "error": str(exc), "explorer_ok": True}, getattr(exc, "http_status", 400))
         try:
+            if not callable(persist_address_credit):
+                raise RuntimeError("Durable payment receipt service unavailable")
+            persist_address_credit(db, intent=intent, tx_hash=tx_hash, chain=chain,
+                                   product=API_PRODUCT, plan=API_PLAN,
+                                   fulfillment_reference=license_id)
+        except Exception as exc:
+            db.rollback()
+            print(f"[BURN-API] address receipt could not be committed: {type(exc).__name__}")
+            return _json_response(jsonify, {"success": False, "error": "payment_verified_receipt_pending_recovery", "recovery_required": True, "txid": tx_hash}, 503)
+        try:
             activated, activation_error = _commit_api_payment_activation(
                 db, license_id=license_id, license_secret=license_secret, intent_id=intent_id,
                 tx_hash=tx_hash, verified_intent=intent, chain=chain,
                 subscription_days=int(config.BURN_API_MONTH_DAYS), claim_transaction=claim_tx,
+                record_address_credit=record_address_credit,
+                payment_intent_policy=intent_policy,
+                snapshot_unchanged=snapshot_unchanged,
             )
         except Exception as exc:
             print(f"[BURN-API] activation transaction failed: {type(exc).__name__}")
@@ -2320,20 +2552,26 @@ def _openapi_document() -> dict:
                 "LicenseCredentials": license_credentials,
                 "BurnApiCatalog": {
                     "type": "object",
-                    "required": ["enabled", "available", "availability_reasons", "plan", "price_nch", "duration_days", "limits"],
+                    "required": ["enabled", "available", "availability_reasons", "plan", "price_nch", "price_status", "settlement_asset", "duration_days", "limits"], 
                     "properties": {
                         "enabled": {"type": "boolean", "description": "Operator sales/API switch."},
                         "available": {"type": "boolean", "description": "True only when every sale-readiness prerequisite is satisfied."},
                         "availability_reasons": {
                             "type": "array", "items": {"type": "string", "enum": [
-                                "sales_disabled", "key_pepper_missing", "price_not_positive",
-                                "upload_limit_mismatch", "monthly_quota_below_drop_limit",
-                                "invalid_commercial_configuration",
+                                "sales_disabled", "key_pepper_missing",
+                                "rate_limit_pepper_missing_or_reused", "price_not_positive",
+                                "pricing_oracle_disabled", "pricing_activation_unconfirmed",
+                                "subscription_term_invalid", "upload_limit_mismatch",
+                                "monthly_quota_below_drop_limit", "treasury_xpub_missing",
+                                "treasury_xpub_wallet_id_missing", "treasury_address_missing",
+                                "chain_explorer_https_invalid", "nch_price_unavailable",
                             ]},
                             "description": "Safe reason codes; never contains secret values.",
                         },
                         "plan": {"const": "month"}, "label": {"type": "string"},
-                        "price_nch": {"type": "integer", "minimum": 0},
+                        "price_nch": {"type": ["string", "null"], "pattern": "^[0-9]+$"},
+                        "price_status": {"type": "string", "enum": ["quoted", "unavailable"]},
+                        "settlement_asset": {"const": "NCH"},
                         "duration_days": {"const": 30},
                         "limits": {
                             "type": "object", "properties": {
@@ -2358,8 +2596,10 @@ def _openapi_document() -> dict:
                     "properties": {
                         "license_id": {"type": "string", "minLength": 20, "maxLength": 64},
                         "license_secret": {"type": "string", "minLength": 43, "maxLength": 43, "writeOnly": True},
+                        "checkout_key": {"type": "string", "minLength": 32, "maxLength": 128, "writeOnly": True},
                     },
-                    "description": "Send an empty object for a new license, or both fields for renewal.",
+                    "required": ["checkout_key"],
+                    "description": "Send checkout_key plus no license credentials for a new license, or checkout_key plus both credentials for renewal. Repeating the same key for the same device and license resumes the exact intent.",
                 },
                 "PaymentIntent": {
                     "type": "object", "required": ["success", "intent_id", "license_id", "amount_nch", "pay_address", "expires_at"],
@@ -2368,7 +2608,9 @@ def _openapi_document() -> dict:
                         "intent_id": {"type": "string"}, "license_id": {"type": "string"},
                         "license_secret": {"type": "string", "writeOnly": True, "description": "Only returned for a new license."},
                         "amount_nch": {"type": "integer", "minimum": 1}, "pay_address": {"type": "string"},
-                        "expires_at": {"type": "string", "format": "date-time"}, "subscription_days": {"const": 30},
+                        "expires_at": {"type": "string", "format": "date-time"},
+                        "status": {"type": "string", "enum": ["pending", "paid", "expired", "cancelled"]},
+                        "resumed": {"type": "boolean"}, "subscription_days": {"const": 30},
                     },
                 },
                 "PaymentVerificationRequest": {
@@ -2467,7 +2709,19 @@ def _openapi_document() -> dict:
                     "responses": {
                         "200": {"description": "Unique NCH payment intent", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PaymentIntent"}}}},
                         "403": {"description": "Invalid license credentials"}, "429": {"description": "Intent rate limit"},
-                        "503": {"description": "API or payment configuration unavailable"},
+                        "503": {
+                            "description": "API sales are disabled or sale readiness has blockers",
+                            "content": {"application/json": {"schema": {
+                                "type": "object",
+                                "required": ["success", "error"],
+                                "properties": {
+                                    "success": {"const": False},
+                                    "error": {"type": "string", "enum": ["api_disabled", "api_sale_not_ready", "api_not_configured"]},
+                                    "availability_reasons": {"type": "array", "items": {"type": "string"}},
+                                    "message": {"type": "string"},
+                                },
+                            }}}
+                        },
                     },
                 }
             },

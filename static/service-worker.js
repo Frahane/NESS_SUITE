@@ -81,7 +81,111 @@ async function showVoipBackgroundTest(data) {
   }
 }
 
-async function showVoiceCallNotification(data, source) {
+// Serialize display and close operations: a close request that races an
+// in-flight showNotification() must run after the post, not before it.
+let voiceCallNotificationQueue = Promise.resolve();
+const foregroundOwnedCallEvents = new Map();
+const FOREGROUND_VOICE_LEASE_MS = 9000;
+function withVoiceCallNotificationLock(operation) {
+  const pending = voiceCallNotificationQueue.catch(() => undefined).then(operation);
+  voiceCallNotificationQueue = pending.catch(() => undefined);
+  return pending;
+}
+function pruneForegroundOwnedCallEvents(now = Date.now()) {
+  for (const [id, expiresAt] of foregroundOwnedCallEvents) {
+    if (!Number.isFinite(expiresAt) || expiresAt <= now) foregroundOwnedCallEvents.delete(id);
+  }
+  while (foregroundOwnedCallEvents.size > 128) {
+    const oldest = foregroundOwnedCallEvents.keys().next().value;
+    foregroundOwnedCallEvents.delete(oldest);
+  }
+}
+function markForegroundOwnedCallEvent(eventId, expiresAt) {
+  const id = String(eventId || '');
+  if (!/^[A-Za-z0-9_-]{20,100}$/.test(id)) return false;
+  const now = Date.now();
+  const callExpiry = Number(expiresAt);
+  // Mirror the server's nine-second foreground lease, not the full call TTL.
+  // Page heartbeats renew this marker every three seconds; a frozen/terminated
+  // page therefore cannot suppress fallback Push after the server lease expires.
+  const safeExpiry = Math.min(
+    Number.isFinite(callExpiry) && callExpiry * 1000 > now ? callExpiry * 1000 : now + FOREGROUND_VOICE_LEASE_MS,
+    now + FOREGROUND_VOICE_LEASE_MS
+  );
+  pruneForegroundOwnedCallEvents();
+  foregroundOwnedCallEvents.set(id, safeExpiry);
+  return true;
+}
+function isForegroundOwnedCallEvent(eventId) {
+  pruneForegroundOwnedCallEvents();
+  const id = String(eventId || '');
+  const expiry = foregroundOwnedCallEvents.get(id);
+  return Number.isFinite(expiry) && expiry > Date.now();
+}
+async function closeVoiceCallNotificationsNow(eventId) {
+  const id = String(eventId || '');
+  if (!/^[A-Za-z0-9_-]{20,100}$/.test(id) || typeof self.registration.getNotifications !== 'function') return 0;
+  try {
+    const notifications = await self.registration.getNotifications();
+    let closed = 0;
+    for (const notification of notifications) {
+      const data = notification.data || {};
+      if (data.kind === 'voice_call' && data.event_id === id) {
+        notification.close();
+        closed += 1;
+      }
+    }
+    return closed;
+  } catch (_) { return 0; }
+}
+function closeVoiceCallNotifications(eventId, options = {}) {
+  return withVoiceCallNotificationLock(async () => {
+    const id = String(eventId || '');
+    if (options.foregroundOwned === true) markForegroundOwnedCallEvent(id, options.expiresAt);
+    return closeVoiceCallNotificationsNow(id);
+  });
+}
+
+async function askVisibleVoicePageToHandlePush(data) {
+  if (typeof MessageChannel !== 'function') return false;
+  let windows = [];
+  try { windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true }); }
+  catch (_) { return false; }
+  for (const client of windows) {
+    let url;
+    try { url = new URL(client.url); } catch (_) { continue; }
+    if (url.origin !== self.location.origin || url.pathname !== APP_URL || client.visibilityState !== 'visible') continue;
+    const handled = await new Promise(resolve => {
+      let settled = false;
+      const finish = value => {
+        if (settled) return;
+        settled = true;
+        try { channel.port1.close(); } catch (_) {}
+        resolve(value === true);
+      };
+      const channel = new MessageChannel();
+      const timer = setTimeout(() => finish(false), 2400);
+      channel.port1.onmessage = messageEvent => {
+        clearTimeout(timer);
+        finish(Boolean(messageEvent.data && messageEvent.data.handled));
+      };
+      try {
+        client.postMessage({
+          type: 'NESS_VOICE_PUSH_WAKE_QUERY',
+          event_id: String(data.event_id || ''),
+          expires_at: Number(data.expires_at)
+        }, [channel.port2]);
+      } catch (_) {
+        clearTimeout(timer);
+        finish(false);
+      }
+    });
+    if (handled) return true;
+  }
+  return false;
+}
+
+async function showVoiceCallNotificationNow(data, source) {
   const eventId = String(data.event_id || '');
   const expiry = Number(data.expires_at);
   const alertSeq = Number.isSafeInteger(data.alert_seq) ? data.alert_seq : 0;
@@ -165,6 +269,16 @@ async function showVoiceCallNotification(data, source) {
     }
   }
 }
+function showVoiceCallNotification(data, source) {
+  return withVoiceCallNotificationLock(async () => {
+    const eventId = String(data && data.event_id || '');
+    if (source === 'push' && isForegroundOwnedCallEvent(eventId)) {
+      await reportVoicePushReceipt(eventId, Number(data.alert_seq) || 0, 'push', 'foreground_suppressed');
+      return false;
+    }
+    return showVoiceCallNotificationNow(data, source);
+  });
+}
 
 self.addEventListener('push', event => {
   event.waitUntil((async () => {
@@ -175,6 +289,17 @@ self.addEventListener('push', event => {
     if (!Number.isFinite(expiry) || expiry * 1000 <= Date.now()) return;
 
     if (data.type === 'incoming_call') {
+      // A visible NESS Voice page gets first right of presentation. It must
+      // confirm that it is the active inbox leader and has fetched this exact
+      // invitation; otherwise the OS alert remains the safe fallback.
+      const handledInForeground = await askVisibleVoicePageToHandlePush(data);
+      if (handledInForeground) {
+        await closeVoiceCallNotifications(data.event_id, {
+          foregroundOwned: true, expiresAt: data.expires_at
+        });
+        await reportVoicePushReceipt(String(data.event_id), Number(data.alert_seq) || 0, 'push', 'foreground_suppressed');
+        return;
+      }
       await showVoiceCallNotification(data, 'push');
       return;
     }
@@ -216,13 +341,23 @@ self.addEventListener('push', event => {
 // path above and is deduplicated by event_id + alert_seq.
 self.addEventListener('message', event => {
   const data = event.data || {};
+  if (data.type === 'NESS_VOICE_FOREGROUND_ACTIVE') {
+    event.waitUntil(closeVoiceCallNotifications(data.event_id, {
+      foregroundOwned: true, expiresAt: data.expires_at
+    }));
+    return;
+  }
   if (data.type !== 'NESS_VOICE_HANDOFF_ALERT') return;
-  event.waitUntil((async () => {
-    await showVoiceCallNotification({
-      type: 'incoming_call', event_id: data.event_id,
+  event.waitUntil(withVoiceCallNotificationLock(async () => {
+    const eventId = String(data.event_id || '');
+    // The page is deliberately handing ownership back to the OS notification
+    // surface before it freezes. Release the foreground suppression marker first.
+    foregroundOwnedCallEvents.delete(eventId);
+    await showVoiceCallNotificationNow({
+      type: 'incoming_call', event_id: eventId,
       expires_at: data.expires_at, alert_seq: 0, reminder: false
     }, 'page_handoff');
-  })());
+  }));
 });
 
 self.addEventListener('notificationclick', event => {

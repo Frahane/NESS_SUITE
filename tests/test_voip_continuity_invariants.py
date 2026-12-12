@@ -178,3 +178,36 @@ def test_concurrent_database_inserts_cannot_create_two_calls_for_one_identity(tm
     check.close()
     assert sorted(results) == ["blocked", "created"]
     assert active == 1
+
+
+def test_foreground_voice_page_owns_alert_and_prevents_background_notification_competition():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    client = (root / "static/js/voip.js").read_text()
+    worker = (root / "static/service-worker.js").read_text()
+    server = (root / "voip.py").read_text()
+
+    assert 'postSigned(`/api/voip/calls/${encodeURIComponent(id)}/foreground-presence`' in client
+    assert 'queueIncomingForegroundPresence(id, "start")' in client
+    assert 'queueIncomingForegroundPresence(id, "heartbeat")' in client
+    assert 'queueIncomingForegroundPresence(id, "stop")' in client
+    assert 'message.type === "NESS_VOICE_PUSH_WAKE_QUERY"' in client
+    assert 'reply(leaseActive && isThisInvitationPresented())' in client
+    assert 'recipient_foreground_active' in client
+    assert 'recipient_push_alerted' in client
+    assert 'call.recipient_foreground_active' in client
+    assert 'call.recipient_push_alerted' in client
+
+    assert "NESS_VOICE_PUSH_WAKE_QUERY" in worker
+    assert "foreground_suppressed" in worker
+    assert "NESS_VOICE_FOREGROUND_ACTIVE" in worker
+    assert "closeVoiceCallNotifications(data.event_id, {" in worker
+    assert "withVoiceCallNotificationLock" in worker
+    assert "foregroundOwnedCallEvents" in worker
+    assert "FOREGROUND_VOICE_LEASE_MS = 9000" in worker
+    assert "foregroundOwnedCallEvents.delete(eventId)" in worker
+
+    assert '"foreground_suppressed"' in server
+    assert "voip_call_foreground_sessions" in server
+    assert "_has_live_call_foreground_session" in server

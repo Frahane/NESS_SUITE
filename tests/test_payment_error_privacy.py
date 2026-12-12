@@ -1,6 +1,10 @@
+from pathlib import Path
+
 import logging
 
 from payment_intents import PaymentIntentError, payment_intent_failure_response
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_customer_response_is_generic_while_operator_log_has_reference_and_code(caplog):
@@ -29,3 +33,11 @@ def test_unexpected_storage_error_is_redacted_and_classified_in_operator_log(cap
     assert payload["error"] == "payment_unavailable"
     assert "/private/path" not in str(payload)
     assert "/private/path" not in "\n".join(r.getMessage() for r in caplog.records)
+
+
+def test_payment_verification_failure_ui_keeps_reference_and_safe_retry_guidance():
+    source = (ROOT / "static/js/app.js").read_text(encoding="utf-8")
+    assert 'body.error === "payment_verification_unavailable"' in source
+    assert 'typeof body.message === "string"' in source
+    assert 'const reference = body.reference ? " Reference: "' in source
+    assert 'paymentVerificationFailureMessage(xhr)' in source

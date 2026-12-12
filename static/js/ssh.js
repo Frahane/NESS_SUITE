@@ -219,6 +219,7 @@
   var payAddress = "";
   var selectedPlan = "free";
   var pendingSshIntent = null;
+  var pendingSshCheckout = null;
 
   function setRpcPill(ok, label) {
     rpcOk = !!ok;
@@ -379,8 +380,22 @@
         payAddress = data.pay_address || "";
         sshTiers = data.tiers || [];
         entitlement = data.entitlement || null;
+        sshTiers.forEach(function (tier) { if (tier.is_paid) tier.price_nch_status = "loading"; });
         renderPlans();
         renderEntitlement();
+        if (window.NessPaymentCheckout) {
+          NessPaymentCheckout.loadCatalogPrices("ssh").then(function (quotes) {
+            sshTiers.forEach(function (tier) {
+              var quote = quotes[tier.id] || {};
+              tier.price_nch = quote.status === "quoted" ? String(quote.amount_nch) : null;
+              tier.price_nch_status = quote.status || "unavailable";
+            });
+            renderPlans();
+          }).catch(function () {
+            sshTiers.forEach(function (tier) { if (tier.is_paid) tier.price_nch_status = "unavailable"; });
+            renderPlans();
+          });
+        }
       })
       .catch(function () { setRpcPill(false, "Status unavailable"); });
   }
@@ -407,7 +422,9 @@
       btn.setAttribute("data-plan", tier.id);
       btn.setAttribute("role", "option");
       btn.setAttribute("aria-selected", tier.id === selectedPlan ? "true" : "false");
-      var price = int(tier.price_nch) <= 0 ? "Free" : (tier.price_nch + " NCH");
+      var price = tier.is_paid !== true ? "Free" :
+        (tier.price_nch && /^\d+$/.test(String(tier.price_nch))
+          ? compactNch(tier.price_nch) + " NCH" : "NCH price unavailable");
       btn.innerHTML =
         '<span class="purpose-label">' + esc(tier.label) + "</span>" +
         '<span class="purpose-hint">' + esc(tier.hint || price) + "</span>" +
@@ -416,6 +433,9 @@
       grid.appendChild(btn);
     });
   }
+
+  function compactNch(value) { return window.NessPaymentCheckout ? NessPaymentCheckout.formatNchCompact(value) : String(value == null ? "—" : value).replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
+  function exactNch(value) { return window.NessPaymentCheckout ? NessPaymentCheckout.formatNchExact(value) : String(value == null ? "—" : value).replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
 
   function int(n) { return parseInt(n, 10) || 0; }
 
@@ -427,22 +447,37 @@
       if (sshTiers[i].id === planId) { tier = sshTiers[i]; break; }
     }
     var pay = $("ssh-pay");
-    if (!tier || int(tier.price_nch) <= 0) {
+    if (!tier || tier.is_paid !== true) {
       if (pay) pay.style.display = "none";
       pendingSshIntent = null;
+      return;
+    }
+    if (!tier.price_nch) {
+      if (pay) pay.style.display = "";
+      if ($("ssh-pay-state")) $("ssh-pay-state").textContent = "The current NCH price is unavailable. Please retry shortly.";
       return;
     }
     if (pay) pay.style.display = "";
     if ($("ssh-pay-addr")) $("ssh-pay-addr").value = payAddress || "";
     if ($("ssh-pay-amount")) {
-      $("ssh-pay-amount").textContent = tier.price_nch + " NCH · " + (tier.hint || "");
+      $("ssh-pay-amount").removeAttribute("data-amount-nch");
+      $("ssh-pay-amount").textContent = "Preparing your NCH payment…";
     }
-    // Create intent
+    // Reuse the durable checkout identity for this exact plan. The server
+    // serializes retries and returns the original address/intent.
+    try {
+      if (!window.NessPaymentCheckout) throw new Error("Payment recovery module unavailable");
+      pendingSshCheckout = NessPaymentCheckout.begin("ssh", "plan_" + planId, "device");
+    } catch (e) { toast(e.message || "Payment recovery storage unavailable", "err"); return; }
+    if ($("ssh-pay-tx")) {
+      $("ssh-pay-tx").value = pendingSshCheckout.tx_hash || "";
+      $("ssh-pay-tx").oninput = function () { try { NessPaymentCheckout.saveTx(pendingSshCheckout, this.value); } catch (e) {} };
+    }
     fetch("/api/ssh/intent", {
       method: "POST",
       headers: Object.assign({ "Content-Type": "application/json" }, deviceHeaders()),
       credentials: "same-origin",
-      body: JSON.stringify({ plan: planId }),
+      body: JSON.stringify({ plan: planId, checkout_key: pendingSshCheckout.checkout_key }),
     })
       .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
       .then(function (pack) {
@@ -450,18 +485,37 @@
           toast("We couldn't prepare your payment right now. Please try again shortly.", "err");
           return;
         }
+        pendingSshCheckout = NessPaymentCheckout.saveIntent(pendingSshCheckout, pack.d);
         pendingSshIntent = {
           intent_id: pack.d.intent_id,
           plan: planId,
           amount_nch: pack.d.amount_nch,
+          expires_at: pack.d.expires_at,
+          pay_address: pack.d.pay_address,
+          status: pack.d.status || "pending",
         };
-        try {
-          sessionStorage.setItem("ness_pay_intent_ssh", JSON.stringify(pendingSshIntent));
-        } catch (e) {}
-        if ($("ssh-pay-addr") && pack.d.pay_address) {
-          $("ssh-pay-addr").value = pack.d.pay_address;
+        if ($("ssh-pay-tx")) $("ssh-pay-tx").value = pendingSshCheckout.tx_hash || "";
+        if ($("ssh-pay-addr") && pack.d.pay_address) $("ssh-pay-addr").value = pack.d.pay_address;
+        var checkoutState = NessPaymentCheckout.state(pack.d);
+        var verifyButton = $("btn-ssh-verify");
+        if (verifyButton) {
+          verifyButton.disabled = checkoutState === "closed";
+          verifyButton.textContent = checkoutState === "paid" ? "Recover access" : checkoutState === "recover" ? "Recover payment" : checkoutState === "closed" ? "Verification unavailable" : "Verify payment";
         }
-        toast("Send " + pack.d.amount_nch + " NCH, then paste the tx hash", "ok");
+        var stateNode = $("ssh-pay-state");
+        if (stateNode) stateNode.textContent = checkoutState === "paid"
+          ? "Already settled. Submit the SAME original TXID to recover the exact SSH entitlement. Do not pay again."
+          : checkoutState === "recover"
+            ? "Expired for new transfers. The original xPub address is still bound to this intent. Submit the SAME TXID if you already paid. Do not pay again."
+            : checkoutState === "closed"
+              ? "This address cannot be safely recovered. Do not pay again; contact support with the original transaction details."
+              : ("Send exactly " + exactNch(pack.d.amount_nch) + " NCH to the PrivateNess payment address, then paste the transaction hash.");
+        var sshAmount = String(pack.d.amount_nch == null ? "" : pack.d.amount_nch);
+        if (!/^\d+$/.test(sshAmount) || /^0+$/.test(sshAmount)) throw new Error("Invalid exact NCH amount returned by payment service.");
+        if ($("ssh-pay-amount")) {
+          $("ssh-pay-amount").setAttribute("data-amount-nch", sshAmount);
+          $("ssh-pay-amount").textContent = exactNch(sshAmount) + " NCH";
+        }
       })
       .catch(function () { toast("We couldn't prepare your payment right now. Please try again shortly.", "err"); });
   }
@@ -470,7 +524,8 @@
     var tx = ($("ssh-pay-tx") && $("ssh-pay-tx").value || "").trim();
     if (!pendingSshIntent) {
       try {
-        pendingSshIntent = JSON.parse(sessionStorage.getItem("ness_pay_intent_ssh") || "null");
+        pendingSshCheckout = NessPaymentCheckout.read("ssh", "plan_" + selectedPlan, "device");
+        if (pendingSshCheckout) pendingSshIntent = { intent_id: pendingSshCheckout.intent_id, plan: selectedPlan, amount_nch: pendingSshCheckout.amount_nch };
       } catch (e) { pendingSshIntent = null; }
     }
     if (!pendingSshIntent || !pendingSshIntent.intent_id) {
@@ -480,7 +535,8 @@
     if (tx.length < 16) { toast("Paste a valid transaction hash", "warn"); return; }
     var btn = $("btn-ssh-verify");
     if (btn) { btn.disabled = true; btn.textContent = "Verifying…"; }
-    fetch("/api/ssh/verify", {
+    try { NessPaymentCheckout.saveTx(pendingSshCheckout, tx); } catch (e) {}
+    NessPaymentCheckout.verifyFetch("/api/ssh/verify", {
       method: "POST",
       headers: Object.assign({ "Content-Type": "application/json" }, deviceHeaders()),
       credentials: "same-origin",
@@ -489,18 +545,16 @@
         intent_id: pendingSshIntent.intent_id,
         plan: pendingSshIntent.plan || selectedPlan,
       }),
+    }, {
+      maxAttempts: 3,
+      onAttempt: function (attempt, maxAttempts) {
+        if (btn) btn.textContent = "Checking transfer (" + attempt + "/" + maxAttempts + ")…";
+      }
     })
-      .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
-      .then(function (pack) {
-        if (!pack.d || !pack.d.success) {
-          var err = (pack.d && pack.d.error) || "Verification failed";
-          if (String(err).toLowerCase().indexOf("already used") >= 0) {
-            err = "This transaction already confirmed another payment.";
-          }
-          toast(err, "err");
-          return;
-        }
+      .then(function () {
         toast("Plan active — you can register more public keys", "ok");
+        try { NessPaymentCheckout.clear(pendingSshCheckout); } catch (e) {}
+        pendingSshCheckout = null;
         pendingSshIntent = null;
         try { sessionStorage.removeItem("ness_pay_intent_ssh"); } catch (e) {}
         if ($("ssh-pay")) $("ssh-pay").style.display = "none";
@@ -508,7 +562,7 @@
         loadStatus();
         loadKeys();
       })
-      .catch(function () { toast("Verification failed", "err"); })
+      .catch(function (error) { toast((error && error.message) || "Verification failed", "err"); })
       .then(function () {
         if (btn) { btn.disabled = false; btn.textContent = "Verify payment"; }
       });

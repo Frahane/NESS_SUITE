@@ -83,7 +83,7 @@ def _fabricated_txid(target, report):
         report.add(Finding(NAME, "txid-fabricated", "Fabricated TXID activated service", "critical",
                            detail="A non-existent 64-hex TXID was accepted.",
                            evidence=r.text[:160],
-                           remediation="Require canonical block inclusion + >=6 confirmations (as designed).",
+                           remediation="Require confirmed status, canonical block inclusion, stable source-bound chain snapshot, and >= configured non-zero confirmation depth.",
                            cwe="CWE-345", owasp="A04:2021 Insecure Design"))
     else:
         report.add(Finding(NAME, "txid-fabricated-ok", "Fabricated TXID rejected (fail-closed)", "pass",

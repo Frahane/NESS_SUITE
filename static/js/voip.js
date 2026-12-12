@@ -124,18 +124,24 @@
   let signalQueue = Promise.resolve();
   let signalPolling = false;
   let heartbeatTimer = null;
+  let heartbeatInFlight = false;
   let signalTimer = null;
   let incomingTimer = null;
   let statusTimer = null;
   let statsTimer = null;
   let callDisplayTimer = null;
   let iceRestartTimer = null;
+  let turnCredentialRenewalTimer = null;
   let foreignCallWatchTimer = null;
   let heartbeatSeq = 0;
   let callStartedAt = 0;
   let lastBilledSeconds = 0;
   let audioMuted = false;
   let pendingIntent = null;
+  let pendingVoiceCheckout = null;
+  let pendingIpMaskingCheckout = null;
+  let pendingPaymentPurpose = "voice";
+  let ipMaskingSubscriptionState = null;
   let lastStats = null;
   let lastBitrate = 32000;
   let activeContactId = null;
@@ -158,6 +164,14 @@
   let activeContactOperation = false;
   let syncListenersInstalled = false;
   let incomingPollInFlight = false;
+  // A short server lease tells the dispatcher that this exact invitation is
+  // currently owned by a visible NESS Voice page. It is separate from the
+  // Web Audio lease because a page may own the call UI even when audio is locked.
+  let foregroundPresenceCallId = null;
+  let foregroundPresenceTimer = null;
+  let foregroundPresenceQueue = Promise.resolve();
+  let foregroundPresenceStartPromise = null;
+  let foregroundPresenceGeneration = 0;
   let presenceTimer = null;
   let presenceLookupTimer = null;
   let presenceInFlight = false;
@@ -256,7 +270,7 @@
   }
 
   function setVoiceView(viewName, options) {
-    const allowed = ["voice", "contacts", "history", "settings"];
+    const allowed = ["voice", "contacts", "history", "groups", "settings"];
     if (!allowed.includes(viewName)) return false;
     const panels = document.querySelectorAll("[data-voice-view]");
     const tabs = document.querySelectorAll("[data-voice-tab]");
@@ -301,7 +315,7 @@
     let preferred = "voice";
     try {
       const saved = sessionStorage.getItem("ness_voice_active_view_v1");
-      if (["voice", "contacts", "history", "settings"].includes(saved)) preferred = saved;
+      if (["voice", "contacts", "history", "groups", "settings"].includes(saved)) preferred = saved;
     } catch (_) {}
     setVoiceView(preferred);
   }
@@ -367,14 +381,14 @@
       if (!callId || sessionStorage.getItem(key) === String(callId)) sessionStorage.removeItem(key);
     } catch (_) {}
   }
-  function pendingCallRequestKey(peerId) {
+  function pendingCallRequestKey(peerId, privacyMode = "direct") {
     const key = `ness_voice_pending_call_v1:${identity.walletId}`;
     try {
       const saved = JSON.parse(sessionStorage.getItem(key) || "null");
-      if (saved && saved.peerId === peerId && typeof saved.requestKey === "string" &&
-          Date.now() - Number(saved.createdAt || 0) < 180000) return saved.requestKey;
+      if (saved && saved.peerId === peerId && (saved.privacyMode || "direct") === privacyMode &&
+          typeof saved.requestKey === "string" && Date.now() - Number(saved.createdAt || 0) < 180000) return saved.requestKey;
       const requestKey = randomToken(24);
-      sessionStorage.setItem(key, JSON.stringify({ peerId, requestKey, createdAt: Date.now() }));
+      sessionStorage.setItem(key, JSON.stringify({ peerId, privacyMode, requestKey, createdAt: Date.now() }));
       return requestKey;
     } catch (_) { return randomToken(24); }
   }
@@ -499,15 +513,21 @@
       setTabLeadership(false);
     }
   }
-  function startCrossTabSync() {
-    if (!tabInstanceId) {
-      const tabKey = identity ? `ness_voice_tab_instance_v1:${identity.walletId}` : "ness_voice_tab_instance_v1";
-      try {
-        const savedTabId = sessionStorage.getItem(tabKey);
-        tabInstanceId = savedTabId && /^[A-Za-z0-9_-]{20,80}$/.test(savedTabId) ? savedTabId : randomToken(18);
-        sessionStorage.setItem(tabKey, tabInstanceId);
-      } catch (_) { tabInstanceId = randomToken(18); }
+  function ensureTabInstanceId() {
+    if (tabInstanceId) return tabInstanceId;
+    const tabKey = identity ? `ness_voice_tab_instance_v1:${identity.walletId}` : "ness_voice_tab_instance_v1";
+    try {
+      const savedTabId = sessionStorage.getItem(tabKey);
+      tabInstanceId = savedTabId && /^[A-Za-z0-9_-]{20,80}$/.test(savedTabId) ? savedTabId : randomToken(18);
+      sessionStorage.setItem(tabKey, tabInstanceId);
+    } catch (_) {
+      // A per-page identifier still permits a safe session when storage is blocked.
+      tabInstanceId = randomToken(18);
     }
+    return tabInstanceId;
+  }
+  function startCrossTabSync() {
+    ensureTabInstanceId();
     if (typeof BroadcastChannel === "function" && !syncChannel) {
       try {
         syncChannel = new BroadcastChannel("ness-voice-sync-v1");
@@ -1520,7 +1540,9 @@
     $("my-fingerprint").textContent = await calcFingerprint(identity.publicJwk);
     $("identity-status").textContent = "Active in this profile";
     $("service-state").textContent = "Cryptographic identity ready";
-    $("service-detail").textContent = config.turn_configured ? "Identity ready · TURN relay available" : "Identity ready · direct ICE may reveal network IP";
+    $("service-detail").textContent = config.ip_masking && config.ip_masking.available
+      ? "Identity ready · paid relay available"
+      : "Identity ready · direct ICE may reveal network IP";
     $("service-orb").classList.add("ready");
     $("identity-code").value = buildPublicIdentityCode();
     $("start-call").disabled = true;
@@ -1632,6 +1654,21 @@
       clearTimeout(timeoutHandle);
     }
   }
+
+  // Narrow signed API bridge used by the separate conference UI module.
+  // It deliberately exposes no key material and cannot sign requests outside
+  // the conference namespace or to another origin.
+  window.NessVoiceConferenceApi = Object.freeze({
+    ready: () => Boolean(identity && deviceId && tabInstanceId),
+    post: (path, payload, options) => {
+      if (typeof path !== "string") throw new Error("Invalid conference API path");
+      const target = new URL(path, location.origin);
+      if (target.origin !== location.origin || !(target.pathname.startsWith("/api/voip/conferences/") || target.pathname.startsWith("/api/voip/group-subscription/"))) {
+        throw new Error("Conference API bridge rejected a non-voice-conference route");
+      }
+      return postSigned(target.pathname, payload || {}, options || { timeoutMs: 9000 });
+    }
+  });
 
   function setCallAudioStatus(message, state) {
     const node = $("call-audio-status");
@@ -2055,22 +2092,28 @@
     }, { capture: true, passive: true });
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) {
-        // Transfer a call already discovered by foreground polling to the OS
-        // notification surface before Android freezes this document. The server
-        // Push remains the path for calls that arrive after the page is hidden.
-        if (pendingIncomingCall) handoffPendingCallToSystemNotification(pendingIncomingCall).catch(() => {});
+        // Transfer the invitation before releasing the foreground lease. The
+        // next server reminder is delayed briefly to avoid a handoff collision.
+        if (pendingIncomingCall) {
+          handoffPendingCallToSystemNotification(pendingIncomingCall).catch(() => {});
+          stopIncomingForegroundPresence(pendingIncomingCall.callId).catch(() => {});
+        }
         if (activeIncomingRing) stopIncomingRingtone(activeIncomingRing.callId, { notifyServer: true, reason: "page_hidden" });
         if (activeOutgoingRingback) stopOutgoingRingback();
       } else {
         if (currentCall && currentCall.role === "caller" && currentCall.ringbackPhase) {
           resumeCallRingtoneContext().then(context => setOutgoingRingback(currentCall.ringbackPhase, context)).catch(() => {});
         } else if (pendingIncomingCall) {
+          startIncomingForegroundPresence(pendingIncomingCall).catch(() => {});
           startIncomingRingtone(pendingIncomingCall.callId).catch(() => {});
         }
       }
     });
     const handoffBeforePageSuspension = () => {
-      if (pendingIncomingCall) handoffPendingCallToSystemNotification(pendingIncomingCall).catch(() => {});
+      if (pendingIncomingCall) {
+        handoffPendingCallToSystemNotification(pendingIncomingCall).catch(() => {});
+        stopIncomingForegroundPresence(pendingIncomingCall.callId).catch(() => {});
+      }
       if (activeIncomingRing) stopIncomingRingtone(activeIncomingRing.callId, { notifyServer: true, reason: "page_suspended" });
       if (activeOutgoingRingback) stopOutgoingRingback();
     };
@@ -2095,6 +2138,155 @@
     if (!worker || typeof worker.postMessage !== "function") return false;
     worker.postMessage({ type: "NESS_VOICE_HANDOFF_ALERT", event_id: eventId, expires_at: expiresAt });
     return true;
+  }
+  function queueIncomingForegroundPresence(callId, action) {
+    const id = String(callId || "");
+    if (!id || !identity || !deviceId || !tabInstanceId) return Promise.resolve(false);
+    const request = foregroundPresenceQueue.catch(() => undefined).then(() =>
+      postSigned(`/api/voip/calls/${encodeURIComponent(id)}/foreground-presence`, { action }, { timeoutMs: 3500 })
+    );
+    foregroundPresenceQueue = request.catch(() => undefined);
+    return request;
+  }
+  function notifyServiceWorkerForegroundActive(call) {
+    const eventId = String(call && call.pushEventId || "");
+    if (!eventId) return;
+    const worker = (voiceServiceWorkerRegistration && voiceServiceWorkerRegistration.active) || navigator.serviceWorker.controller;
+    if (worker && typeof worker.postMessage === "function") {
+      try {
+        worker.postMessage({
+          type: "NESS_VOICE_FOREGROUND_ACTIVE",
+          event_id: eventId,
+          expires_at: Number(call && (call.pushExpiresAt || call.push_expires_at) || 0)
+        });
+      } catch (_) {}
+    }
+  }
+  async function startIncomingForegroundPresence(call) {
+    const id = String(call && call.callId || call && call.call_id || "");
+    if (!id || !identity || !deviceId || !tabInstanceId || !tabIsLeader || document.hidden ||
+        currentCall || tabActiveCall || !call || !callModalIsShowing()) return false;
+    if (foregroundPresenceCallId === id && foregroundPresenceTimer) {
+      notifyServiceWorkerForegroundActive(call);
+      return true;
+    }
+    if (foregroundPresenceStartPromise && foregroundPresenceCallId === id) return foregroundPresenceStartPromise;
+    if (foregroundPresenceCallId && foregroundPresenceCallId !== id) {
+      await stopIncomingForegroundPresence(foregroundPresenceCallId);
+    }
+    const generation = ++foregroundPresenceGeneration;
+    foregroundPresenceCallId = id;
+    const startPromise = queueIncomingForegroundPresence(id, "start").then(result => {
+      if (generation !== foregroundPresenceGeneration || foregroundPresenceCallId !== id) return false;
+      if (!result || result.active !== true) {
+        foregroundPresenceCallId = null;
+        return false;
+      }
+      notifyServiceWorkerForegroundActive(call);
+      clearTimeout(foregroundPresenceTimer);
+      const renewLease = async () => {
+        foregroundPresenceTimer = null;
+        if (generation !== foregroundPresenceGeneration || foregroundPresenceCallId !== id ||
+            document.hidden || !tabIsLeader || currentCall || tabActiveCall || !callModalIsShowing()) {
+          stopIncomingForegroundPresence(id).catch(() => {});
+          return;
+        }
+        try {
+          const heartbeat = await queueIncomingForegroundPresence(id, "heartbeat");
+          if (!heartbeat || heartbeat.active !== true) {
+            stopIncomingForegroundPresence(id).catch(() => {});
+            return;
+          }
+          notifyServiceWorkerForegroundActive(call);
+        } catch (error) {
+          // Do not queue overlapping heartbeats. The 9-second server lease is
+          // the fail-safe; a later retry can renew it if the connection recovers.
+          if (error && [404, 409, 410].includes(error.status)) {
+            stopIncomingForegroundPresence(id).catch(() => {});
+            return;
+          }
+          console.warn("Foreground call-presence heartbeat:", error && error.message);
+        }
+        if (generation === foregroundPresenceGeneration && foregroundPresenceCallId === id) {
+          foregroundPresenceTimer = setTimeout(renewLease, 3000);
+        }
+      };
+      foregroundPresenceTimer = setTimeout(renewLease, 3000);
+      return true;
+    }).catch(error => {
+      if (generation === foregroundPresenceGeneration && foregroundPresenceCallId === id) foregroundPresenceCallId = null;
+      if (!error || ![404, 409, 410].includes(error.status)) console.warn("Foreground call-presence start:", error && error.message);
+      return false;
+    }).finally(() => {
+      if (foregroundPresenceStartPromise === startPromise) foregroundPresenceStartPromise = null;
+    });
+    foregroundPresenceStartPromise = startPromise;
+    return startPromise;
+  }
+  async function stopIncomingForegroundPresence(callId) {
+    const id = String(callId || foregroundPresenceCallId || "");
+    if (!id) return false;
+    const ownsCurrent = foregroundPresenceCallId === id;
+    if (ownsCurrent) {
+      foregroundPresenceGeneration += 1;
+      clearTimeout(foregroundPresenceTimer);
+      foregroundPresenceTimer = null;
+      foregroundPresenceCallId = null;
+      foregroundPresenceStartPromise = null;
+    }
+    if (!identity || !deviceId || !tabInstanceId) return false;
+    try {
+      const result = await queueIncomingForegroundPresence(id, "stop");
+      return Boolean(result && result.success && result.active === false);
+    } catch (error) {
+      // The server's 9-second lease is the fail-safe if lifecycle suspension
+      // prevents this explicit release from reaching the backend.
+      if (!error || ![404, 409, 410].includes(error.status)) console.warn("Foreground call-presence stop:", error && error.message);
+      return false;
+    }
+  }
+  function callModalIsShowing() {
+    const overlay = $("call-modal-backdrop");
+    return Boolean(overlay && !overlay.hidden && pendingIncomingCall);
+  }
+  async function waitForIncomingPoll(maxWaitMs) {
+    const deadline = Date.now() + Math.max(0, Number(maxWaitMs) || 0);
+    while (incomingPollInFlight && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 80));
+    }
+    return !incomingPollInFlight;
+  }
+  async function handleForegroundPushWakeQuery(event) {
+    const port = event && event.ports && event.ports[0];
+    if (!port) return;
+    const message = event.data || {};
+    const eventId = String(message.event_id || "");
+    const expiresAt = Number(message.expires_at);
+    const reply = handled => { try { port.postMessage({ handled: handled === true }); } catch (_) {} };
+    if (!/^[A-Za-z0-9_-]{20,100}$/.test(eventId) || !Number.isFinite(expiresAt) ||
+        expiresAt * 1000 <= Date.now() || !identity || !tabIsLeader || document.hidden || currentCall || tabActiveCall) {
+      reply(false);
+      return;
+    }
+    const isThisInvitationPresented = () => Boolean(
+      pendingIncomingCall && pendingIncomingCall.pushEventId === eventId && callModalIsShowing() &&
+      !document.hidden && tabIsLeader && !currentCall && !tabActiveCall
+    );
+    if (!isThisInvitationPresented()) {
+      if (incomingPollInFlight) await waitForIncomingPoll(1900);
+      if (!isThisInvitationPresented() && !incomingPollInFlight) {
+        await pollIncoming();
+        if (incomingPollInFlight) await waitForIncomingPoll(1900);
+      }
+    }
+    if (!isThisInvitationPresented()) {
+      reply(false);
+      return;
+    }
+    // The Service Worker suppresses the OS notification only after the page has
+    // opened the matching invitation and the server accepted its foreground lease.
+    const leaseActive = await startIncomingForegroundPresence(pendingIncomingCall);
+    reply(leaseActive && isThisInvitationPresented());
   }
   async function startIncomingRingtone(callId) {
     const id = String(callId || "");
@@ -2699,7 +2891,7 @@
       return;
     }
     try {
-      voiceServiceWorkerRegistration = await navigator.serviceWorker.register("/service-worker.js?v=20261204-voip-background-test-v1", { scope: "/", updateViaCache: "none" });
+      voiceServiceWorkerRegistration = await navigator.serviceWorker.register("/service-worker.js?v=20261205-voip-foreground-coordination-v2", { scope: "/", updateViaCache: "none" });
       await navigator.serviceWorker.ready;
       const response = await fetch("/api/voip/push/public-key", { cache: "no-store", credentials: "same-origin" });
       const keyResult = await response.json();
@@ -2723,17 +2915,118 @@
   }
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.addEventListener("message", event => {
-      if (event.data && event.data.type === "NESS_VOICE_WAKE") {
+      const message = event.data || {};
+      if (message.type === "NESS_VOICE_WAKE") {
         // The event ID is only a wake-up hint; always fetch authoritative inbox state.
         if (identity && !currentCall) pollIncoming().catch(() => {});
+        return;
+      }
+      if (message.type === "NESS_VOICE_PUSH_WAKE_QUERY") {
+        handleForegroundPushWakeQuery(event).catch(error => {
+          console.warn("Foreground call-push handoff:", error && error.message);
+          try { event.ports && event.ports[0] && event.ports[0].postMessage({ handled: false }); } catch (_) {}
+        });
       }
     });
+  }
+  function ipMaskingSelected() {
+    const input = $("call-ip-masking");
+    return Boolean(input && !input.disabled && input.checked);
+  }
+  function compactNch(value) { return window.NessPaymentCheckout ? NessPaymentCheckout.formatNchCompact(value) : String(value == null ? "—" : value).replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
+  function exactNch(value) { return window.NessPaymentCheckout ? NessPaymentCheckout.formatNchExact(value) : String(value == null ? "—" : value).replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
+  function setExactPaymentAmount(value) {
+    const raw = String(value == null ? "" : value).trim();
+    if (!/^\d+$/.test(raw) || /^0+$/.test(raw)) throw new Error("Invalid exact NCH amount returned by payment service.");
+    const amountNode = $("payment-amount");
+    amountNode.dataset.amountNch = raw;
+    amountNode.replaceChildren(document.createTextNode(`${exactNch(raw)} `));
+    const amountUnit = document.createElement("small"); amountUnit.textContent = "NCH"; amountNode.appendChild(amountUnit);
+  }
+  function renderIpMaskingOption() {
+    const wrap = $("ip-masking-option");
+    const input = $("call-ip-masking");
+    const note = $("ip-masking-price-note");
+    const status = $("ip-masking-subscription-status");
+    const subscribe = $("ip-masking-subscribe");
+    const privacyNote = $("ip-masking-privacy-note");
+    const policy = config && config.ip_masking;
+    const subscription = ipMaskingSubscriptionState && ipMaskingSubscriptionState.subscription;
+    if (!wrap || !input || !policy || !policy.enabled) {
+      if (wrap) wrap.hidden = true;
+      if (input) { input.checked = false; input.disabled = true; }
+      return;
+    }
+    wrap.hidden = false;
+    const active = Boolean(subscription && subscription.active);
+    const relayReady = policy.available === true;
+    const salesReady = Boolean(subscription && subscription.sales_available === true)
+      || policy.sales_available === true;
+    const priceNch = String((subscription && subscription.price_nch) || policy.subscription_price_nch || "").trim();
+    const hasPriceNch = /^\d+$/.test(priceNch) && BigInt(priceNch) > 0n;
+
+    // This control must always respond. Before purchase it starts the monthly
+    // checkout when sales are qualified; otherwise it gives the precise setup
+    // state. Only a paid entitlement plus a qualified relay can select relay mode.
+    input.disabled = false;
+    if (!active || !relayReady) input.checked = false;
+    input.setAttribute("aria-checked", String(Boolean(input.checked)));
+
+    if (note) {
+      note.textContent = hasPriceNch
+        ? `${compactNch(priceNch)} NCH · 30 days`
+        : "NCH price is being updated";
+    }
+    if (status) {
+      status.dataset.state = active && relayReady ? "active" : salesReady ? "ready" : "pending";
+      status.textContent = active && relayReady
+        ? `Protected until ${new Date(Number(subscription.expires_at) * 1000).toLocaleDateString()}`
+        : salesReady ? "Ready to activate" : !relayReady ? "Relay setup pending" : "Payment setup pending";
+    }
+    if (subscribe) {
+      subscribe.hidden = active;
+      subscribe.disabled = !hasPriceNch;
+      subscribe.textContent = salesReady && hasPriceNch
+        ? `Activate · ${compactNch(priceNch)} NCH`
+        : hasPriceNch ? "Protection setup pending" : "Price updating";
+      subscribe.title = salesReady ? "Activate 30 days of IP privacy" : "IP privacy activation is not yet qualified on this server";
+    }
+    if (privacyNote) privacyNote.hidden = !(active && relayReady);
+  }
+  async function refreshIpMaskingSubscriptionStatus() {
+    try {
+      const result = await postSigned("/api/voip/ip-masking/subscription/status", {});
+      ipMaskingSubscriptionState = result;
+      if (result.ip_masking && config) config.ip_masking = Object.assign({}, config.ip_masking, result.ip_masking);
+      renderIpMaskingOption();
+      return result;
+    } catch (error) {
+      console.warn("Monthly privacy status unavailable:", error && error.message);
+      const status = $("ip-masking-subscription-status");
+      if (status) status.textContent = "Privacy status unavailable";
+      renderIpMaskingOption();
+      return null;
+    }
   }
   async function loadConfig() {
     const res = await fetch("/api/voip/config", { cache: "no-store" });
     config = await res.json();
     if (!res.ok || !config.success) throw new Error("Voice service configuration unavailable");
+    if (window.NessPaymentCheckout) {
+      try {
+        const quotes = await NessPaymentCheckout.loadCatalogPrices("voip");
+        (config.packages || []).forEach(pkg => {
+          const quote = quotes[pkg.id] || {};
+          pkg.price_nch = quote.status === "quoted" ? String(quote.amount_nch) : null;
+          pkg.price_nch_status = quote.status || "unavailable";
+          pkg.available = pkg.is_paid === true && Boolean(pkg.price_nch);
+        });
+      } catch (_) {
+        (config.packages || []).forEach(pkg => { if (pkg.is_paid) { pkg.price_nch = null; pkg.price_nch_status = "unavailable"; pkg.available = false; } });
+      }
+    }
     renderPackages();
+    renderIpMaskingOption();
   }
   function fmt(seconds) {
     const n = Math.max(0, Math.floor(Number(seconds) || 0));
@@ -2748,7 +3041,7 @@
     return remainder ? `${hours} hr ${remainder} min` : `${hours} hr`;
   }
   function updateWalletPreview(wallet) {
-    if (config && config.prepaid_required === false) {
+    if (config && config.prepaid_required === false && !ipMaskingSelected()) {
       const freeState = $("wallet-balance-state");
       const freeBalance = $("balance-time");
       if (freeBalance) freeBalance.textContent = "FREE";
@@ -2816,7 +3109,7 @@
     }
   }
   async function refreshWallet() {
-    if (config && config.prepaid_required === false) {
+    if (config && config.prepaid_required === false && !ipMaskingSelected()) {
       hasWalletSnapshot = true;
       const freeWallet = { balance_seconds: 0, reserved_seconds: 0, purchased_seconds: 0, consumed_seconds: 0 };
       updateWalletPreview(freeWallet);
@@ -2854,7 +3147,7 @@
       }
     }
     if (status) {
-      const configured = list.filter(pkg => pkg.available && Number(pkg.price_nch) > 0).length;
+      const configured = list.filter(pkg => pkg.available).length;
       if (!config || config.sales_enabled !== true) {
         status.textContent = "Purchases unavailable";
         status.dataset.state = "locked";
@@ -2862,7 +3155,7 @@
         status.textContent = `${configured} available`;
         status.dataset.state = "ready";
       } else {
-        status.textContent = "Prices not configured";
+        status.textContent = "Plans awaiting configuration";
         status.dataset.state = "pending";
       }
     }
@@ -2888,51 +3181,142 @@
       const title = document.createElement("b"); title.textContent = pkg.label;
       const detail = document.createElement("span"); detail.textContent = pkg.available ? `${fmt(pkg.seconds)} credited · never expires` : "Price not configured";
       main.append(title, detail);
-      const price = document.createElement("div"); price.className = "package-price"; price.textContent = pkg.available ? `${pkg.price_nch} NCH` : "— NCH";
-      const purchasable = Boolean(config.sales_enabled && pkg.available);
+      const price = document.createElement("div"); price.className = "package-price";
+      price.textContent = pkg.is_paid !== true ? "Free" : (pkg.price_nch ? `${compactNch(pkg.price_nch)} NCH` : "NCH price unavailable");
+      const purchasable = Boolean(config.sales_enabled && pkg.available && pkg.price_nch);
       const button = document.createElement("button"); button.className = "button button-secondary"; button.type = "button"; button.textContent = "Buy"; button.disabled = !purchasable;
       button.addEventListener("click", () => createPaymentIntent(pkg));
       row.append(main, price, button); root.appendChild(row);
     });
     if (!config.sales_enabled || !(config.packages || []).some(p => p.available)) {
       const note = document.createElement("div"); note.className = "empty-state";
-      note.textContent = !config.sales_enabled ? "Credit sales are disabled until each NCH payment can be bound to the correct buyer and intent." : "Packages are ready, but NCH prices have not been configured by the service operator yet.";
+      note.textContent = !config.sales_enabled ? "Credit sales are currently unavailable. Direct NESS Voice calls remain free." : "Packages are being prepared by the service operator.";
       root.appendChild(note);
     }
   }
   async function createPaymentIntent(pkg) {
     try {
-      const result = await postSigned("/api/voip/payment-intent", { package_id: pkg.id });
+      if (!window.NessPaymentCheckout) throw new Error("Payment recovery module unavailable");
+      pendingVoiceCheckout = NessPaymentCheckout.begin("voip", "package_" + pkg.id, "wallet");
+      const result = await postSigned("/api/voip/payment-intent", { package_id: pkg.id, checkout_key: pendingVoiceCheckout.checkout_key });
+      pendingVoiceCheckout = NessPaymentCheckout.saveIntent(pendingVoiceCheckout, result);
       pendingIntent = result.intent_id;
+      pendingPaymentPurpose = "voice";
+      $("payment-title").textContent = "Add voice time";
+      $("payment-description").textContent = "Pay the exact NCH amount shown below to the PrivateNess payment address.";
+      $("verify-payment").textContent = "Verify and credit wallet";
       $("payment-address-value").textContent = result.pay_address;
-      const amountNch = Number(result.amount_nch);
-      if (!Number.isSafeInteger(amountNch) || amountNch <= 0) {
+      const amountNch = String(result.amount_nch == null ? "" : result.amount_nch);
+      if (!/^\d+$/.test(amountNch) || /^0+$/.test(amountNch)) {
         throw new Error("We couldn't prepare your payment safely. Please try again shortly.");
       }
-      const amountNode = $("payment-amount");
-      amountNode.replaceChildren(document.createTextNode(`${amountNch} `));
-      const amountUnit = document.createElement("small");
-      amountUnit.textContent = "NCH";
-      amountNode.appendChild(amountUnit);
-      $("payment-description").textContent = `Purchase ${pkg.label}. The wallet will receive ${fmt(pkg.seconds)} of non-expiring call time after on-chain verification.`;
-      $("payment-tx").value = "";
+      setExactPaymentAmount(amountNch);
+      $("payment-description").textContent = `Purchase ${pkg.label} for ${exactNch(amountNch)} NCH. Your wallet receives ${fmt(pkg.seconds)} of non-expiring call time after PrivateNess Network payment verification.`;
+      $("payment-tx").value = pendingVoiceCheckout.tx_hash || "";
+      $("payment-tx").oninput = () => { try { NessPaymentCheckout.saveTx(pendingVoiceCheckout, $("payment-tx").value); } catch (_) {} };
+      if (result.status === "paid") { toast("This Voice purchase is already settled. Refreshing the wallet."); await refreshWallet(); return; }
+      if (result.status && result.status !== "pending") { toast(`This payment request is ${result.status}. Keep the original transaction hash and contact support before paying again.`, "error"); return; }
       $("payment-expiry").textContent = `Payment intent expires at ${new Date(result.expires_at).toLocaleTimeString()}.`;
       showModal("payment-modal");
     } catch (_) {
       toast("We couldn't prepare your payment right now. Please try again shortly.", "error");
     }
   }
+  async function createIpMaskingSubscriptionIntent() {
+    const button = $("ip-masking-subscribe");
+    if (!button || button.disabled) return;
+    const policy = config && config.ip_masking;
+    const subscription = ipMaskingSubscriptionState && ipMaskingSubscriptionState.subscription;
+    const salesReady = Boolean((subscription && subscription.sales_available === true)
+      || (policy && policy.sales_available === true));
+    if (!salesReady) {
+      const status = $("ip-masking-subscription-status");
+      const relayReady = Boolean(policy && policy.available === true);
+      if (status) status.textContent = relayReady ? "Payment setup pending" : "Relay setup pending";
+      toast(relayReady ? "IP privacy payment setup is not ready yet." : "IP privacy relay is not deployed yet.", "notice");
+      return;
+    }
+    button.disabled = true;
+    try {
+      if (!window.NessPaymentCheckout) throw new Error("Payment recovery module unavailable");
+      pendingIpMaskingCheckout = NessPaymentCheckout.begin("voip_ipmask", "monthly", "wallet");
+      pendingPaymentPurpose = "ipmask";
+      const result = await postSigned("/api/voip/ip-masking/subscription/intent", {
+        checkout_key: pendingIpMaskingCheckout.checkout_key
+      });
+      pendingIpMaskingCheckout = NessPaymentCheckout.saveIntent(pendingIpMaskingCheckout, result);
+      pendingIntent = result.intent_id;
+      if (result.status === "paid") {
+        await refreshIpMaskingSubscriptionStatus();
+        try { NessPaymentCheckout.clear(pendingIpMaskingCheckout); } catch (_) {}
+        pendingIpMaskingCheckout = null;
+        toast("Your monthly privacy subscription is already active.", "success");
+        return;
+      }
+      if (result.status && result.status !== "pending") {
+        throw new Error("This payment request is no longer active. Keep its transaction hash and contact support before paying again.");
+      }
+      const amountNch = String(result.amount_nch == null ? "" : result.amount_nch);
+      if (!/^\d+$/.test(amountNch) || /^0+$/.test(amountNch) || !result.pay_address) {
+        throw new Error("We couldn't prepare this payment safely. Please try again shortly.");
+      }
+      $("payment-address-value").textContent = result.pay_address;
+      setExactPaymentAmount(amountNch);
+      $("payment-title").textContent = "Monthly IP privacy";
+      $("payment-description").textContent = `30-day IP privacy subscription. Send exactly ${exactNch(amountNch)} NCH. Your payment is verified by PrivateNess Network.`;
+      $("payment-tx").value = pendingIpMaskingCheckout.tx_hash || "";
+      $("payment-tx").oninput = () => { try { NessPaymentCheckout.saveTx(pendingIpMaskingCheckout, $("payment-tx").value); } catch (_) {} };
+      $("payment-expiry").textContent = `This payment request expires at ${new Date(result.expires_at).toLocaleTimeString()}. Pay only the exact amount shown.`;
+      $("verify-payment").textContent = "Verify subscription";
+      showModal("payment-modal");
+    } catch (error) {
+      toast(error && error.message ? error.message : "We couldn't prepare the privacy subscription right now.", "error");
+    } finally {
+      button.disabled = false;
+    }
+  }
   async function verifyPayment() {
     const tx = $("payment-tx").value.trim();
     if (!pendingIntent || !tx) { toast("Enter the confirmed NCH transaction hash.", "error"); return; }
     const btn = $("verify-payment"); btn.disabled = true; btn.textContent = "Verifying on-chain…";
+    const checkoutRecord = pendingPaymentPurpose === "ipmask" ? pendingIpMaskingCheckout : pendingVoiceCheckout;
+    const verifyPath = pendingPaymentPurpose === "ipmask"
+      ? "/api/voip/ip-masking/subscription/verify"
+      : "/api/voip/payment-verify";
     try {
-      const result = await postSigned("/api/voip/payment-verify", { intent_id: pendingIntent, tx_hash: tx });
-      pendingIntent = null; hideModal("payment-modal");
-      await refreshWallet();
-      toast(`Wallet credited with ${fmt(result.credited_seconds)} of call time.`);
+      try { NessPaymentCheckout.saveTx(checkoutRecord, tx); } catch (_) {}
+      const checkout = window.NessPaymentCheckout;
+      if (!checkout || typeof checkout.verifyWithRetry !== "function") {
+        throw new Error("Payment verification is temporarily unavailable. Refresh this page and try again.");
+      }
+      const result = await checkout.verifyWithRetry(
+        () => postSigned(verifyPath, { intent_id: pendingIntent, tx_hash: tx }),
+        {
+          maxAttempts: 3,
+          onAttempt: (attempt, maxAttempts) => {
+            btn.textContent = `Checking transfer (${attempt}/${maxAttempts})…`;
+          }
+        }
+      );
+      try { NessPaymentCheckout.clear(checkoutRecord); } catch (_) {}
+      if (pendingPaymentPurpose === "ipmask") {
+        pendingIpMaskingCheckout = null;
+        pendingIntent = null;
+        pendingPaymentPurpose = "voice";
+        hideModal("payment-modal");
+        await refreshIpMaskingSubscriptionStatus();
+        toast("Your 30-day IP privacy subscription is active.", "success");
+      } else {
+        pendingVoiceCheckout = null;
+        pendingIntent = null; hideModal("payment-modal");
+        await refreshWallet();
+        toast(`Wallet credited with ${fmt(result.credited_seconds)} of call time.`);
+      }
     } catch (err) { toast(err.message, "error"); }
-    finally { btn.disabled = false; btn.textContent = "Verify and credit wallet"; }
+    finally {
+      btn.disabled = false;
+      btn.textContent = pendingPaymentPurpose === "ipmask" ? "Verify subscription" : "Verify and credit wallet";
+    }
   }
   const modalFocusOrigins = new WeakMap();
   const modalKeyHandlers = new WeakMap();
@@ -3517,6 +3901,23 @@
   }
   async function sendSignal(type, data) {
     if (!currentCall) return;
+    if (String(currentCall.privacyMode || "direct") === "relay") {
+      if (type === "relay-renewal-request") {
+        const generation = Number(data && data.generation);
+        if (!Number.isSafeInteger(generation) || generation < 1) throw new Error("Invalid protected relay renewal generation.");
+        data = { generation };
+      } else if (type === "ice") {
+        const candidate = data && typeof data.candidate === "string"
+          ? sanitizeRelayCandidate(data.candidate) : null;
+        if (candidate === null) {
+          throw new Error("Paid IP masking rejected a non-relay ICE candidate. Direct-address signaling is forbidden.");
+        }
+        data = { ...data, candidate };
+      } else if (["offer", "answer", "ice-restart"].includes(type)) {
+        if (!data || typeof data.sdp !== "string") throw new Error("Malformed relay SDP.");
+        data = { ...data, sdp: sanitizeRelaySdp(data.sdp) };
+      }
+    }
     const message = { v: 1, call_id: currentCall.id, from: identity.walletId, to: currentCall.peerId, type, data };
     const signature = await signObject(identity.privateKey, message);
     const payload = { message, signature };
@@ -3546,13 +3947,161 @@
         else if (message.type === "ice-restart") await handleOffer(message.data, true);
         else if (message.type === "answer") await handleAnswer(message.data);
         else if (message.type === "ice") await handleIce(message.data);
+        else if (message.type === "relay-renewal-request") await handleRelayRenewalRequest(message.data);
       }
     } catch (err) {
       if (currentCall && !/Call not active|Authentication failed/.test(err.message)) console.warn("NESS Voice signaling:", err.message);
     } finally { signalPolling = false; }
   }
+  function normalizeRelayIp(value) {
+    let text = String(value || "").trim().replace(/^\[|\]$/g, "").split("%")[0];
+    if (!text) return "";
+    if (text.includes(":")) {
+      try { text = new URL(`http://[${text}]/`).hostname.replace(/^\[|\]$/g, "").toLowerCase(); }
+      catch (_) { return ""; }
+      return text;
+    }
+    const octets = text.split(".");
+    if (octets.length !== 4 || octets.some(part => !/^\d{1,3}$/.test(part) || Number(part) > 255)) return "";
+    return octets.map(part => String(Number(part))).join(".");
+  }
+  function normalizeExpectedRelayIps(values) {
+    if (!Array.isArray(values) || values.length < 1 || values.length > 8) return [];
+    const normalized = values.map(normalizeRelayIp);
+    if (normalized.some(value => !value) || new Set(normalized).size !== normalized.length) return [];
+    return normalized;
+  }
+  async function loadCallIceConfig(callId) {
+    if (!currentCall || String(currentCall.id) !== String(callId)) throw new Error("Call changed before ICE configuration was loaded.");
+    const result = await postSigned("/api/voip/ice", { call_id: String(callId) }, { timeoutMs: 6000 });
+    if (!result || !result.success || !Array.isArray(result.ice_servers)) throw new Error("Secure call ICE configuration is unavailable.");
+    const mode = String(currentCall.privacyMode || "direct");
+    const policy = String(result.ice_transport_policy || "all");
+    if (mode === "relay") {
+      const relayUrls = result.ice_servers.flatMap(server => {
+        const urls = Array.isArray(server.urls) ? server.urls : [server.urls];
+        return urls.filter(url => typeof url === "string");
+      });
+      const hasTlsTurn = relayUrls.some(url => /^turns:/i.test(url));
+      const onlyTlsTurn = relayUrls.length > 0 && relayUrls.every(url => /^turns:[^\s]+(?:\?transport=tcp)?$/i.test(url));
+      if (policy !== "relay" || !hasTlsTurn || !onlyTlsTurn) {
+        throw new Error("Protected calls require the qualified split TLS relay. Direct or plaintext TURN fallback is forbidden.");
+      }
+      const expiresAt = Number(result.turn_credential_expires_at || 0);
+      const renewBefore = Number(result.turn_credential_renew_before_sec || 0);
+      if (!Number.isSafeInteger(expiresAt) || expiresAt <= Math.floor(Date.now() / 1000) ||
+          !Number.isSafeInteger(renewBefore) || renewBefore < 30 || renewBefore > 900 ||
+          typeof result.turn_credential_renewable !== "boolean") {
+        throw new Error("TURN credential lease metadata is invalid. Paid IP masking cannot continue safely.");
+      }
+      currentCall.turnCredentialExpiresAt = expiresAt;
+      currentCall.turnCredentialGeneration = Number(result.turn_credential_generation || 0);
+      currentCall.turnCredentialRenewBeforeSec = renewBefore;
+      currentCall.turnCredentialRenewable = result.turn_credential_renewable;
+      const expectedLocalRelayIps = normalizeExpectedRelayIps(result.expected_local_relay_ips);
+      const expectedRemoteRelayIps = normalizeExpectedRelayIps(result.expected_remote_relay_ips);
+      if (!expectedLocalRelayIps.length || !expectedRemoteRelayIps.length) {
+        throw new Error("The crossed relay IP bindings are missing or invalid. Protected calling cannot continue.");
+      }
+      currentCall.expectedLocalRelayIps = expectedLocalRelayIps;
+      currentCall.expectedRemoteRelayIps = expectedRemoteRelayIps;
+    } else if (policy !== "all" || result.ice_servers.some(server => server.username || server.credential)) {
+      throw new Error("Direct call unexpectedly received a TURN credential or relay-only policy.");
+    }
+    currentCall.iceConfig = { iceServers: result.ice_servers, iceTransportPolicy: policy };
+  }
+  function sanitizeRelayCandidate(candidateLine) {
+    const value = String(candidateLine || "").trim().replace(/^a=/i, "");
+    if (!value) return "";
+    const tokens = value.split(/\s+/);
+    const typeIndex = tokens.findIndex(token => token.toLowerCase() === "typ");
+    if (typeIndex < 0 || String(tokens[typeIndex + 1] || "").toLowerCase() !== "relay") return null;
+    const safe = [];
+    for (let index = 0; index < tokens.length; index += 1) {
+      const token = tokens[index].toLowerCase();
+      if (token === "raddr" || token === "rport") {
+        index += 1;
+        continue;
+      }
+      safe.push(tokens[index]);
+    }
+    return safe.join(" ");
+  }
+  function sanitizeRelaySdp(sdp) {
+    const lines = String(sdp || "").split(/\r?\n/);
+    const clean = [];
+    for (const line of lines) {
+      const lower = line.trim().toLowerCase();
+      if (lower.startsWith("a=candidate:")) {
+        const candidate = sanitizeRelayCandidate(line.trim().slice(2));
+        if (candidate === null) throw new Error("Paid IP masking rejected SDP containing a non-relay candidate.");
+        clean.push(`a=${candidate}`);
+        continue;
+      }
+      if (lower.startsWith("a=remote-candidates:")) {
+        throw new Error("Paid IP masking rejected SDP exposing remote candidate addresses.");
+      }
+      if (lower.startsWith("o=")) {
+        const fields = line.trim().slice(2).split(/\s+/);
+        const address = String(fields[5] || "");
+        if (fields.length < 6 || !["0.0.0.0", "::", "0:0:0:0:0:0:0:0"].includes(address)) {
+          throw new Error("Paid IP masking rejected SDP with a concrete origin address.");
+        }
+      }
+      if (lower.startsWith("a=rtcp:")) {
+        const fields = line.trim().slice("a=rtcp:".length).split(/\s+/);
+        const address = String(fields[fields.length - 1] || "").split("/")[0];
+        if (fields.length >= 4 && address && !["0.0.0.0", "::", "0:0:0:0:0:0:0:0"].includes(address)) {
+          throw new Error("Paid IP masking rejected SDP with a concrete RTCP address.");
+        }
+      }
+      if (lower.startsWith("c=")) {
+        const fields = line.trim().slice(2).split(/\s+/);
+        const address = String(fields[2] || "").split("/")[0];
+        if (address && !["0.0.0.0", "::", "0:0:0:0:0:0:0:0"].includes(address)) {
+          throw new Error("Paid IP masking rejected SDP with a concrete connection address.");
+        }
+      }
+      clean.push(line);
+    }
+    return clean.join("\r\n");
+  }
+  async function selectedRelayCandidatePairState() {
+    if (!peerConnection || typeof peerConnection.getStats !== "function") return null;
+    let stats;
+    try { stats = await peerConnection.getStats(); }
+    catch (_) { return null; }
+    if (!stats || typeof stats.get !== "function" || typeof stats.forEach !== "function") return null;
+    let pairId = null;
+    stats.forEach(report => {
+      if (report.type === "transport" && report.selectedCandidatePairId) pairId = report.selectedCandidatePairId;
+    });
+    let pair = pairId ? stats.get(pairId) : null;
+    if (!pair) {
+      // Do not treat a merely nominated or historical succeeded pair as the
+      // current path. Only an explicitly selected pair can authorize billing.
+      stats.forEach(report => {
+        if (report.type === "candidate-pair" && report.state === "succeeded" && report.selected === true) pair = report;
+      });
+    }
+    if (!pair || !pair.localCandidateId || !pair.remoteCandidateId) return null;
+    const local = stats.get(pair.localCandidateId);
+    const remote = stats.get(pair.remoteCandidateId);
+    if (!local || !remote || !local.candidateType || !remote.candidateType) return null;
+    if (String(local.candidateType).toLowerCase() !== "relay" ||
+        String(remote.candidateType).toLowerCase() !== "relay") return false;
+    const localIp = normalizeRelayIp(local.address || local.ip);
+    const remoteIp = normalizeRelayIp(remote.address || remote.ip);
+    if (!localIp || !remoteIp) return null;
+    const expectedLocal = currentCall && currentCall.expectedLocalRelayIps;
+    const expectedRemote = currentCall && currentCall.expectedRemoteRelayIps;
+    if (!Array.isArray(expectedLocal) || !Array.isArray(expectedRemote)) return false;
+    return expectedLocal.includes(localIp) && expectedRemote.includes(remoteIp);
+  }
   function rtcConfig() {
-    return { iceServers: (config && config.ice_servers) || [], iceTransportPolicy: (config && config.ice_transport_policy) || "all", bundlePolicy: "max-bundle", rtcpMuxPolicy: "require" };
+    const ice = currentCall && currentCall.iceConfig;
+    if (!ice) throw new Error("Call-scoped ICE credentials have not been loaded.");
+    return { iceServers: ice.iceServers, iceTransportPolicy: ice.iceTransportPolicy, bundlePolicy: "max-bundle", rtcpMuxPolicy: "require" };
   }
   async function prepareMedia() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error("Microphone access requires HTTPS and a supported browser.");
@@ -3635,6 +4184,232 @@
     remoteStream = new MediaStream();
     $("remote-audio").srcObject = remoteStream;
   }
+  function scheduleTurnCredentialRenewal(delayOverrideMs) {
+    clearTimeout(turnCredentialRenewalTimer);
+    turnCredentialRenewalTimer = null;
+    if (!currentCall || !["caller", "callee"].includes(currentCall.role) || currentCall.privacyMode !== "relay" ||
+        !peerConnection || !Number.isSafeInteger(Number(currentCall.turnCredentialExpiresAt)) ||
+        !Number.isSafeInteger(Number(currentCall.turnCredentialRenewBeforeSec))) return;
+    const nowMs = Date.now();
+    const expiryMs = Number(currentCall.turnCredentialExpiresAt) * 1000;
+    const renewBeforeMs = Number(currentCall.turnCredentialRenewBeforeSec) * 1000;
+    const finalEntitlementLease = currentCall.turnCredentialRenewable === false;
+    const delayMs = finalEntitlementLease
+      ? Math.max(1000, expiryMs + 1000 - nowMs)
+      : (Number.isFinite(delayOverrideMs)
+        ? Math.max(3000, Number(delayOverrideMs))
+        : Math.max(3000, expiryMs - renewBeforeMs + 5000 - nowMs));
+    turnCredentialRenewalTimer = setTimeout(() => {
+      turnCredentialRenewalTimer = null;
+      if (!currentCall || currentCall.privacyMode !== "relay") return;
+      if (currentCall.turnCredentialRenewable === false) {
+        postSigned(`/api/voip/calls/${encodeURIComponent(currentCall.id)}/end`, {
+          reason: "ip_privacy_subscription_expired"
+        }).catch(() => {});
+        finishCall("ip_privacy_subscription_expired", true);
+        return;
+      }
+      const renewal = currentCall.role === "caller"
+        ? renewTurnCredentialsAndRestart()
+        : renewCalleeTurnCredentialsAndRequestRestart();
+      renewal.catch(error => {
+        console.error("NESS Voice TURN credential renewal failed:", error && error.message);
+        if (currentCall && currentCall.privacyMode === "relay") {
+          postSigned(`/api/voip/calls/${encodeURIComponent(currentCall.id)}/end`, {
+            reason: "privacy_relay_renewal_failed"
+          }).catch(() => {});
+          finishCall("privacy_relay_renewal_failed", true);
+        }
+      });
+    }, Math.min(delayMs, 2_147_000_000));
+  }
+
+  function waitForIceRestartConnection(pc, timeoutMs) {
+    return new Promise(resolve => {
+      let sawChecking = false;
+      let settled = false;
+      const finish = result => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        pc.removeEventListener("iceconnectionstatechange", inspect);
+        resolve(Boolean(result));
+      };
+      const inspect = () => {
+        const state = String(pc.iceConnectionState || "").toLowerCase();
+        if (state === "checking" || state === "disconnected") sawChecking = true;
+        if (sawChecking && (state === "connected" || state === "completed")) finish(true);
+        else if (state === "failed" || state === "closed") finish(false);
+      };
+      const timeout = setTimeout(() => finish(false), timeoutMs);
+      pc.addEventListener("iceconnectionstatechange", inspect);
+      inspect();
+    });
+  }
+
+  function localIceUfrag(sdp) {
+    const match = String(sdp || "").match(/^a=ice-ufrag:([^\r\n]+)/m);
+    return match ? match[1].trim() : "";
+  }
+
+  async function renewTurnCredentialsAndRestart(options) {
+    const peerRequested = Boolean(options && options.peerRequested);
+    if (!currentCall || currentCall.role !== "caller" || currentCall.privacyMode !== "relay" || !peerConnection) return;
+    if (currentCall.turnCredentialRenewable === false) {
+      scheduleTurnCredentialRenewal();
+      return;
+    }
+    if (currentCall.turnCredentialRenewalInFlight || currentCall.iceRestartInFlight) {
+      scheduleTurnCredentialRenewal(5000);
+      return;
+    }
+    if (peerConnection.connectionState !== "connected" || peerConnection.signalingState !== "stable") {
+      scheduleTurnCredentialRenewal(5000);
+      return;
+    }
+
+    const callId = String(currentCall.id);
+    const previousGeneration = Number(currentCall.turnCredentialGeneration || 0);
+    const previousExpiry = Number(currentCall.turnCredentialExpiresAt || 0);
+    const previousUfrag = localIceUfrag(peerConnection.localDescription && peerConnection.localDescription.sdp);
+    currentCall.turnCredentialRenewalInFlight = true;
+    currentCall.relayPathVerified = false;
+    setCallPresentationPhase("reconnecting", "REFRESHING PRIVATE RELAY", "Renewing the protected media route.");
+
+    try {
+      await loadCallIceConfig(callId);
+      if (!currentCall || String(currentCall.id) !== callId || !peerConnection) throw new Error("The protected call ended during credential renewal.");
+      if (currentCall.turnCredentialRenewable === false) {
+        currentCall.relayPathVerified = true;
+        currentCall.turnCredentialRenewalInFlight = false;
+        currentCall.iceRestartInFlight = false;
+        scheduleTurnCredentialRenewal();
+        return;
+      }
+      const ownLeaseRotated = Number(currentCall.turnCredentialGeneration || 0) > previousGeneration &&
+        Number(currentCall.turnCredentialExpiresAt || 0) > previousExpiry;
+      if (!ownLeaseRotated && !peerRequested) {
+        throw new Error("The TURN credential lease did not rotate inside its renewal window.");
+      }
+      peerConnection.setConfiguration(rtcConfig());
+      currentCall.iceRestartInFlight = true;
+      pendingIce.length = 0;
+      const restartObserved = waitForIceRestartConnection(peerConnection, 25000);
+      const offer = await peerConnection.createOffer({ iceRestart: true });
+      await peerConnection.setLocalDescription(offer);
+      const nextUfrag = localIceUfrag(peerConnection.localDescription && peerConnection.localDescription.sdp);
+      if (!nextUfrag || (previousUfrag && nextUfrag === previousUfrag)) {
+        throw new Error("The browser did not create a fresh ICE generation for TURN credential renewal.");
+      }
+      currentCall.remoteDescriptionSet = false;
+      await sendSignal("ice-restart", {
+        sdp: peerConnection.localDescription.sdp,
+        restart_no: Number(currentCall.turnCredentialGeneration || 0)
+      });
+      const reconnected = await restartObserved;
+      if (!reconnected || !currentCall || String(currentCall.id) !== callId || !peerConnection) {
+        throw new Error("The protected relay did not recover after TURN credential renewal.");
+      }
+
+      let relayVerified = false;
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        const selected = await selectedRelayCandidatePairState();
+        if (selected === true) { relayVerified = true; break; }
+        if (selected === false) throw new Error("The renewed ICE path is not relay-to-relay.");
+        await new Promise(resolve => setTimeout(resolve, 500));
+      }
+      if (!relayVerified) throw new Error("The renewed relay candidate pair could not be verified.");
+      currentCall.relayPathVerified = true;
+      currentCall.iceRestartInFlight = false;
+      currentCall.turnCredentialRenewalInFlight = false;
+      presentCallMediaConnected();
+    } catch (error) {
+      if (currentCall && String(currentCall.id) === callId) {
+        currentCall.iceRestartInFlight = false;
+        currentCall.turnCredentialRenewalInFlight = false;
+      }
+      throw error;
+    }
+  }
+
+  async function renewCalleeTurnCredentialsAndRequestRestart() {
+    if (!currentCall || currentCall.role !== "callee" || currentCall.privacyMode !== "relay" || !peerConnection) return;
+    if (currentCall.turnCredentialRenewalInFlight || currentCall.iceRestartInFlight) {
+      scheduleTurnCredentialRenewal(5000);
+      return;
+    }
+    if (peerConnection.connectionState !== "connected" || peerConnection.signalingState !== "stable") {
+      scheduleTurnCredentialRenewal(5000);
+      return;
+    }
+    const callId = String(currentCall.id);
+    const previousGeneration = Number(currentCall.turnCredentialGeneration || 0);
+    const previousExpiry = Number(currentCall.turnCredentialExpiresAt || 0);
+    currentCall.turnCredentialRenewalInFlight = true;
+    currentCall.relayPathVerified = false;
+    setCallPresentationPhase("reconnecting", "REFRESHING PRIVATE RELAY", "Renewing the protected media route.");
+    try {
+      await loadCallIceConfig(callId);
+      if (!currentCall || String(currentCall.id) !== callId || !peerConnection) {
+        throw new Error("The protected call ended during recipient credential renewal.");
+      }
+      if (currentCall.turnCredentialRenewable === false) {
+        currentCall.turnCredentialRenewalInFlight = false;
+        currentCall.relayPathVerified = true;
+        scheduleTurnCredentialRenewal();
+        return;
+      }
+      const rotated = Number(currentCall.turnCredentialGeneration || 0) > previousGeneration &&
+        Number(currentCall.turnCredentialExpiresAt || 0) > previousExpiry;
+      if (!rotated) {
+        currentCall.turnCredentialRenewalInFlight = false;
+        scheduleTurnCredentialRenewal(10000);
+        return;
+      }
+      peerConnection.setConfiguration(rtcConfig());
+      const restartObserved = waitForIceRestartConnection(peerConnection, 25000);
+      await sendSignal("relay-renewal-request", { generation: Number(currentCall.turnCredentialGeneration) });
+      const reconnected = await restartObserved;
+      if (!reconnected || !currentCall || String(currentCall.id) !== callId || !peerConnection) {
+        throw new Error("The caller did not complete the ICE restart requested for recipient TURN renewal.");
+      }
+      let relayVerified = false;
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        const selected = await selectedRelayCandidatePairState();
+        if (selected === true) { relayVerified = true; break; }
+        if (selected === false) throw new Error("The renewed ICE path is not relay-to-relay.");
+        await new Promise(resolve => setTimeout(resolve, 500));
+      }
+      if (!relayVerified) throw new Error("The renewed relay candidate pair could not be verified.");
+      currentCall.relayPathVerified = true;
+      currentCall.iceRestartInFlight = false;
+      currentCall.turnCredentialRenewalInFlight = false;
+      presentCallMediaConnected();
+    } catch (error) {
+      if (currentCall && String(currentCall.id) === callId) {
+        currentCall.iceRestartInFlight = false;
+        currentCall.turnCredentialRenewalInFlight = false;
+      }
+      throw error;
+    }
+  }
+
+  async function handleRelayRenewalRequest(data) {
+    if (!currentCall || currentCall.role !== "caller" || currentCall.privacyMode !== "relay" || !peerConnection) return;
+    const generation = Number(data && data.generation);
+    if (!Number.isSafeInteger(generation) || generation < 1) throw new Error("Malformed recipient relay renewal request.");
+    if (generation <= Number(currentCall.lastPeerRenewalGeneration || 0)) return;
+    currentCall.lastPeerRenewalGeneration = generation;
+    // A caller-side renewal or network ICE restart already in progress also
+    // services the callee's request; do not create colliding offers.
+    if (currentCall.turnCredentialRenewalInFlight || currentCall.iceRestartInFlight) return;
+    if (peerConnection.connectionState !== "connected" || peerConnection.signalingState !== "stable") {
+      scheduleTurnCredentialRenewal(5000);
+      return;
+    }
+    await renewTurnCredentialsAndRestart({ peerRequested: true });
+  }
+
   function scheduleIceRestart() {
     if (!currentCall || currentCall.role !== "caller" || !peerConnection) return;
     if (currentCall.iceRestartInFlight || iceRestartTimer) return;
@@ -3653,6 +4428,12 @@
       currentCall.iceRestartInFlight = true;
       currentCall.iceRestartAttempts = attempts + 1;
       try {
+        if (String(currentCall.privacyMode || "direct") === "relay") {
+          await loadCallIceConfig(currentCall.id);
+          if (!currentCall || !peerConnection) throw new Error("Call ended while refreshing TURN credentials.");
+          peerConnection.setConfiguration(rtcConfig());
+          currentCall.relayPathVerified = false;
+        }
         pendingIce.length = 0;
         const offer = await peerConnection.createOffer({ iceRestart: true });
         await peerConnection.setLocalDescription(offer);
@@ -3687,6 +4468,60 @@
     ));
   }
 
+  function presentCallMediaConnected() {
+    if (!currentCall) return;
+    if (activeOutgoingRingback) stopOutgoingRingback();
+    if (currentCall.role === "caller") currentCall.ringbackPhase = null;
+    clearTimeout(iceRestartTimer); iceRestartTimer = null;
+    clearTimeout(currentCall.iceRestartWaitTimer);
+    currentCall.iceRestartWaitTimer = null;
+    currentCall.iceRestartInFlight = false;
+    currentCall.iceRestartAttempts = 0;
+    currentCall.iceRestartStartedAt = 0;
+    setCallPresentationPhase("connected", "CONNECTED", currentCall.privacyMode === "relay"
+      ? "Encrypted audio established through the verified TURN relay path."
+      : "Encrypted audio connection established.");
+    if ($("active-call-title")) $("active-call-title").textContent = "On call";
+    $("call-timer").hidden = false;
+    if (currentCall.privacyMode === "relay") {
+      scheduleTurnCredentialRenewal();
+    }
+    if (!callStartedAt) {
+      callStartedAt = Date.now();
+      clearInterval(callDisplayTimer);
+      callDisplayTimer = setInterval(() => {
+        if (!currentCall || !callStartedAt) return;
+        const elapsed = Math.floor((Date.now() - callStartedAt) / 1000);
+        $("call-timer").textContent = fmt(elapsed);
+        if (config && config.prepaid_required === false) $("charged-time").textContent = fmt(elapsed);
+      }, 1000);
+    }
+    applyAudioProfile().catch(() => {});
+  }
+
+  async function ensureRelayPathVerified(callId) {
+    if (!currentCall || String(currentCall.id) !== String(callId)) return false;
+    if (String(currentCall.privacyMode || "direct") !== "relay") return true;
+    if (currentCall.relayPathVerified === true) return true;
+    if (currentCall.relayPathCheckInFlight) return null;
+    currentCall.relayPathCheckInFlight = true;
+    try {
+      const result = await selectedRelayCandidatePairState();
+      if (!currentCall || String(currentCall.id) !== String(callId)) return false;
+      if (result === true) {
+        currentCall.relayPathVerified = true;
+        presentCallMediaConnected();
+      } else if (result === false) {
+        toast("Paid IP masking could not verify a relay-to-relay media path. The call will be closed without billing direct media.", "error");
+        postSigned(`/api/voip/calls/${encodeURIComponent(callId)}/end`, { reason: "media_recovery_exhausted" }).catch(() => {});
+        finishCall("media_recovery_exhausted", true);
+      }
+      return result;
+    } finally {
+      if (currentCall && String(currentCall.id) === String(callId)) currentCall.relayPathCheckInFlight = false;
+    }
+  }
+
   async function preparePeerConnection() {
     if (peerConnection) return;
     if (peerConnectionPreparationPromise) return peerConnectionPreparationPromise;
@@ -3696,6 +4531,10 @@
     const preparation = (async () => {
       let claimed = false;
       try {
+        // Bootstrap never receives TURN credentials. Each accepted call now
+        // receives its own credentials only after signed membership/device checks.
+        await loadCallIceConfig(callId);
+        if (!currentCall || currentCall.id !== callId) throw new Error("Call ended before ICE authorization completed.");
         // The server locks one media implementation per participant before the
         // microphone is opened or any PeerConnection can be constructed.
         await claimWebMediaEngine(callId);
@@ -3765,31 +4604,14 @@
     peerConnection.onconnectionstatechange = () => {
       const state = peerConnection ? peerConnection.connectionState : "closed";
       if (state === "connected") {
-        if (activeOutgoingRingback) stopOutgoingRingback();
-        if (currentCall && currentCall.role === "caller") currentCall.ringbackPhase = null;
-        clearTimeout(iceRestartTimer); iceRestartTimer = null;
-        if (currentCall) {
-          clearTimeout(currentCall.iceRestartWaitTimer);
-          currentCall.iceRestartWaitTimer = null;
-          currentCall.iceRestartInFlight = false;
-          currentCall.iceRestartAttempts = 0;
-          currentCall.iceRestartStartedAt = 0;
+        if (currentCall && currentCall.privacyMode === "relay") {
+          setCallPresentationPhase("connecting", "VERIFYING TURN RELAY", "Checking that both selected ICE candidates use the relay before billing starts.");
+          ensureRelayPathVerified(currentCall.id).catch(err => console.warn("TURN relay path verification:", err && err.message));
+        } else {
+          presentCallMediaConnected();
         }
-        setCallPresentationPhase("connected", "CONNECTED", "Encrypted audio connection established.");
-        if ($("active-call-title")) $("active-call-title").textContent = "On call";
-        $("call-timer").hidden = false;
-        if (!callStartedAt) {
-          callStartedAt = Date.now();
-          clearInterval(callDisplayTimer);
-          callDisplayTimer = setInterval(() => {
-            if (!currentCall || !callStartedAt) return;
-            const elapsed = Math.floor((Date.now() - callStartedAt) / 1000);
-            $("call-timer").textContent = fmt(elapsed);
-            if (config && config.prepaid_required === false) $("charged-time").textContent = fmt(elapsed);
-          }, 1000);
-        }
-        applyAudioProfile().catch(() => {});
       } else if (state === "disconnected" || state === "failed") {
+        if (currentCall && currentCall.privacyMode === "relay") currentCall.relayPathVerified = false;
         setCallPresentationPhase("reconnecting", "RECONNECTING", config && config.prepaid_required === false
           ? "Network interrupted · reconnecting securely."
           : "Network interrupted · billing paused · attempting secure recovery.");
@@ -3888,6 +4710,11 @@
   async function handleOffer(data, isRestart) {
     if (!currentCall || currentCall.role !== "callee" || !peerConnection || (currentCall.remoteDescriptionSet && !isRestart)) return;
     if (!data || typeof data.sdp !== "string") throw new Error("Malformed SDP offer");
+    if (isRestart && String(currentCall.privacyMode || "direct") === "relay") {
+      await loadCallIceConfig(currentCall.id);
+      peerConnection.setConfiguration(rtcConfig());
+      currentCall.relayPathVerified = false;
+    }
     await peerConnection.setRemoteDescription({ type: "offer", sdp: data.sdp });
     currentCall.remoteDescriptionSet = true;
     const answer = await peerConnection.createAnswer();
@@ -3900,6 +4727,11 @@
     if (!data || typeof data.sdp !== "string") throw new Error("Malformed SDP answer");
     await peerConnection.setRemoteDescription({ type: "answer", sdp: data.sdp });
     currentCall.remoteDescriptionSet = true;
+    if (currentCall.iceRestartInFlight) {
+      currentCall.iceRestartInFlight = false;
+      clearTimeout(currentCall.iceRestartWaitTimer);
+      currentCall.iceRestartWaitTimer = null;
+    }
     await flushIceQueue();
   }
   const pendingIce = [];
@@ -3925,14 +4757,15 @@
     const peerId = $("call-contact").value;
     if (!peerId || !contacts[peerId] || blockedIds.has(peerId)) { toast("Choose a saved, unblocked contact first.", "error"); return; }
     if (!(Number(contacts[peerId].fingerprintConfirmedAt) > 0)) { toast("Compare and confirm this contact's full fingerprint before calling.", "error"); openContactDetails(peerId); return; }
+    const privacyMode = ipMaskingSelected() ? "relay" : "direct";
     const btn = $("start-call"); btn.disabled = true;
     // Capture the user activation before wallet/network awaits so browsers can
     // unlock Web Audio for caller-side ringback without a second tap.
     const outgoingAudioUnlock = resumeCallRingtoneContext().catch(() => null);
     try {
-      if (!config || config.prepaid_required !== false) await refreshWallet();
-      const requestKey = pendingCallRequestKey(peerId);
-      const result = await postSigned("/api/voip/calls", { callee_id: peerId, request_key: requestKey });
+      if (!config || config.prepaid_required !== false || privacyMode === "relay") await refreshWallet();
+      const requestKey = pendingCallRequestKey(peerId, privacyMode);
+      const result = await postSigned("/api/voip/calls", { callee_id: peerId, request_key: requestKey, privacy_mode: privacyMode });
       if (result.state !== "ringing") {
         clearPendingCallRequestKey();
         if (["accepted", "connected"].includes(result.state)) {
@@ -3947,7 +4780,10 @@
         throw new Error("The previous call request is already closed. Start a new call attempt.");
       }
       clearPendingCallRequestKey();
-      currentCall = { id: result.call_id, role: "caller", peerId, remoteDescriptionSet: false, startRequested: false, remotePresented: false, remoteAudioRinging: false, ringbackPhase: "calling", iceRestartAttempts: 0, iceRestartInFlight: false };
+      currentCall = { id: result.call_id, role: "caller", peerId, privacyMode: result.privacy_mode || privacyMode,
+        billingCreditSecondsPerMinute: Number(result.billing_credit_seconds_per_minute || 0),
+        remoteDescriptionSet: false, startRequested: false, remotePresented: false, remoteAudioRinging: false,
+        ringbackPhase: "calling", iceRestartAttempts: 0, iceRestartInFlight: false };
       persistActiveCallMarker(result.call_id);
       publishCrossTabEvent("call_active", { callId: result.call_id, peerId });
       renderContacts();
@@ -3983,15 +4819,31 @@
         if (call.recipient_ring_audio_active) {
           currentCall.remoteAudioRinging = true;
           currentCall.remotePresented = true;
-          setCallPresentationPhase("ringing", "RINGING · PWA", "The recipient's NESS Voice browser has confirmed foreground ringtone rendering.");
+          currentCall.remoteAlertState = "foreground_audio";
+          setCallPresentationPhase("ringing", "RINGING · NESS VOICE", "The recipient's NESS Voice page has confirmed that its in-app ringtone is running.");
           setOutgoingRingback("ringing").catch(() => {});
+        } else if (call.recipient_foreground_active) {
+          currentCall.remoteAudioRinging = false;
+          currentCall.remotePresented = true;
+          currentCall.remoteAlertState = "foreground_active";
+          setCallPresentationPhase("alert-presented", "RECIPIENT IN NESS VOICE", "The recipient's NESS Voice screen is active for this call. Audio output has not been confirmed.");
+          setOutgoingRingback("alerted").catch(() => {});
+        } else if (call.recipient_push_alerted) {
+          currentCall.remoteAudioRinging = false;
+          currentCall.remotePresented = true;
+          currentCall.remoteAlertState = "background_push_accepted";
+          setCallPresentationPhase("alert-presented", "DEVICE ALERTED", "The recipient's device notification service accepted the background call alert. This does not confirm that it was heard.");
+          setOutgoingRingback("alerted").catch(() => {});
         } else if (call.recipient_alerted) {
           currentCall.remoteAudioRinging = false;
           currentCall.remotePresented = true;
-          setCallPresentationPhase("alert-presented", "ALERTED", "The recipient's device has displayed the call alert; active ringtone playback is not yet confirmed.");
+          currentCall.remoteAlertState = "foreground_presented";
+          setCallPresentationPhase("alert-presented", "CALL PRESENTED", "The recipient's NESS Voice interface acknowledged the incoming call. Audio output has not been confirmed.");
           setOutgoingRingback("alerted").catch(() => {});
         } else {
           currentCall.remoteAudioRinging = false;
+          currentCall.remotePresented = false;
+          currentCall.remoteAlertState = "pending";
           setCallPresentationPhase("calling", "CALLING", "Calling the recipient's NESS Voice identity.");
           setOutgoingRingback("calling").catch(() => {});
         }
@@ -4024,9 +4876,11 @@
     if (!contact || blockedIds.has(callerId) || !(Number(contact.fingerprintConfirmedAt) > 0)) { toast("This caller is not a saved contact with a confirmed fingerprint. Verify the identity before accepting.", "error"); if (contact) openContactDetails(callerId); return; }
     callAcceptanceInFlight = true;
     try {
+      await stopIncomingForegroundPresence(callId);
       await stopIncomingRingtone(callId, { notifyServer: true, reason: "accepted" });
+      let acceptedCall = null;
       try {
-        await postSigned(`/api/voip/calls/${encodeURIComponent(callId)}/accept`, {});
+        acceptedCall = await postSigned(`/api/voip/calls/${encodeURIComponent(callId)}/accept`, {});
       } catch (firstError) {
         // If the response was lost after the server committed acceptance, query
         // authoritative state and repeat the same idempotent accept from this tab.
@@ -4034,7 +4888,7 @@
         try {
           const status = await postSigned(`/api/voip/calls/${encodeURIComponent(callId)}/status`, {});
           if (!["ringing", "accepted", "connected"].includes(status.call && status.call.state)) throw firstError;
-          await postSigned(`/api/voip/calls/${encodeURIComponent(callId)}/accept`, {});
+          acceptedCall = await postSigned(`/api/voip/calls/${encodeURIComponent(callId)}/accept`, {});
         } catch (reconcileError) {
           if (reconcileError === firstError) throw firstError;
           throw reconcileError;
@@ -4042,8 +4896,12 @@
       }
       await completeNativeCallKitAction(callId, "answer", true);
       if (pendingNativeCallAction && pendingNativeCallAction.callId === callId && pendingNativeCallAction.action === "answer") pendingNativeCallAction = null;
+      const invitePrivacy = pendingIncomingCall && pendingIncomingCall.callId === String(callId) ? pendingIncomingCall.privacyMode : "direct";
       pendingIncomingCall = null;
-      currentCall = { id: callId, role: "callee", peerId: callerId, remoteDescriptionSet: false, iceRestartAttempts: 0, iceRestartInFlight: false };
+      currentCall = { id: callId, role: "callee", peerId: callerId,
+        privacyMode: acceptedCall && acceptedCall.privacy_mode || invitePrivacy || "direct",
+        billingCreditSecondsPerMinute: Number(acceptedCall && acceptedCall.billing_credit_seconds_per_minute || 0),
+        remoteDescriptionSet: false, iceRestartAttempts: 0, iceRestartInFlight: false };
       persistActiveCallMarker(callId);
       publishCrossTabEvent("call_active", { callId, peerId: callerId });
       renderContacts();
@@ -4516,11 +5374,17 @@
         const main = document.createElement("div"); main.className = "incoming-meta";
         const who = document.createElement("b"); who.textContent = known ? `${contactLabel(call.caller_id, known)} is calling` : "Incoming call · identity not pinned";
         const caption = document.createElement("span"); caption.className = "incoming-caption";
-        const alertActiveForCall = Number(call.push_alert_posted_at || 0) > 0 ||
-          Boolean(activeIncomingRing && String(activeIncomingRing.callId) === String(call.call_id));
-        caption.textContent = alertActiveForCall
-          ? "Alert ringing · NESS SUITE is alerting this device"
-          : known ? "Saved identity · signed signaling will be verified" : savedContact ? "Fingerprint review required before accepting" : "Only saved, verified contacts can be accepted";
+        const inAppRingtoneActive = Boolean(activeIncomingRing && String(activeIncomingRing.callId) === String(call.call_id));
+        const backgroundAlertPreviouslyPresented = Number(call.push_alert_posted_at || 0) > 0;
+        const relayCaption = call.privacy_mode === "relay"
+          ? `IP hidden from you · this call remains free to you`
+          : "";
+        const stateCaption = inAppRingtoneActive
+          ? "Ringing in NESS Voice · this screen is handling the call"
+          : backgroundAlertPreviouslyPresented
+            ? "Background alert received · manage the invitation here"
+            : known ? "Saved identity · signed signaling will be verified" : savedContact ? "Fingerprint review required before accepting" : "Only saved, verified contacts can be accepted";
+        caption.textContent = [stateCaption, relayCaption].filter(Boolean).join(" · ");
         const fp = document.createElement("small");
         fp.textContent = known ? `Identity · ${shortVoiceId(call.caller_id)}` : shortVoiceId(call.caller_id);
         main.append(who, caption, fp);
@@ -4559,10 +5423,10 @@
         const stillWaiting = incomingCalls.find(call => String(call.call_id) === String(pendingIncomingCall.callId));
         if (stillWaiting) openIncomingInviteUI(stillWaiting);
       }
-      const alertRinging = Boolean(activeIncomingRing) || incomingCalls.some(call => Number(call.push_alert_posted_at || 0) > 0);
+      const alertRinging = Boolean(activeIncomingRing);
       setIncomingAvailability("incoming", alertRinging
-        ? `Alert ringing · ${incomingCalls.length} incoming call${incomingCalls.length === 1 ? "" : "s"} waiting.`
-        : `${incomingCalls.length} incoming call${incomingCalls.length === 1 ? "" : "s"} waiting · preparing device alert.`);
+        ? `Ringing in NESS Voice · ${incomingCalls.length} incoming call${incomingCalls.length === 1 ? "" : "s"} waiting.`
+        : `${incomingCalls.length} incoming call${incomingCalls.length === 1 ? "" : "s"} waiting · the invitation is open in NESS Voice.`);
     } catch (err) {
       const root = $("incoming-list");
       root.replaceChildren();
@@ -4615,7 +5479,10 @@
   }
   function closePendingIncomingUI(restoreFocus) {
     const closingCallId = pendingIncomingCall && String(pendingIncomingCall.callId);
-    if (closingCallId) stopIncomingRingtone(closingCallId, { notifyServer: true, reason: "incoming_ui_closed" });
+    if (closingCallId) {
+      stopIncomingRingtone(closingCallId, { notifyServer: true, reason: "incoming_ui_closed" });
+      stopIncomingForegroundPresence(closingCallId).catch(() => {});
+    }
     pendingIncomingCall = null;
     $("incoming-call-actions").hidden = true;
     $("active-call-panel").hidden = true;
@@ -4664,10 +5531,16 @@
 
   function markIncomingAlertRinging(source) {
     if (!pendingIncomingCall) return;
-    const detail = source === "system"
-      ? "The incoming-call alert reached this device. Its tone and vibration follow the notification settings selected for NESS SUITE."
-      : "NESS Voice is playing the incoming-call tone on this device. Volume and quiet-mode settings remain under your control.";
-    setCallPresentationPhase(source === "system" ? "incoming-alert-ringing" : "incoming-ringing-audio", "ALERT RINGING", detail);
+    if (source === "system") {
+      // This timestamp is historical evidence that the background notification
+      // was posted. Once the page is visible it must not be described as still
+      // ringing; the foreground page now owns presentation of the invitation.
+      setCallPresentationPhase("incoming-background-alerted", "BACKGROUND ALERT RECEIVED",
+        "The background alert reached this device before NESS Voice was opened. The invitation is now being handled here.");
+      return;
+    }
+    const detail = "NESS Voice is playing the incoming-call tone on this device. Volume and quiet-mode settings remain under your control.";
+    setCallPresentationPhase("incoming-ringing-audio", "ALERT RINGING", detail);
   }
 
   function openIncomingInviteUI(call) {
@@ -4677,6 +5550,8 @@
     const trusted = Boolean(savedContact && Number(savedContact.fingerprintConfirmedAt) > 0);
     pendingIncomingCall = {
       callId: String(call.call_id), callerId: callerId,
+      privacyMode: String(call.privacy_mode || "direct"),
+      billingCreditSecondsPerMinute: Number(call.billing_credit_seconds_per_minute || 0),
       pushEventId: String(call.push_event_id || ""),
       pushExpiresAt: Number(call.push_expires_at || 0),
       pushAlertPostedAt: Number(call.push_alert_posted_at || 0)
@@ -4692,18 +5567,21 @@
     $("call-direction-label").textContent = "Incoming";
     $("call-peer-label").textContent = contactLabel(callerId, savedContact);
     if (pendingIncomingCall.pushAlertPostedAt > 0) {
-      setCallPresentationPhase("incoming-alert-ringing", "ALERT RINGING", "The incoming-call alert reached this device. Its sound and vibration follow the notification settings selected for NESS SUITE.");
+      markIncomingAlertRinging("system");
     } else {
-      setCallPresentationPhase("incoming-ringing", "INCOMING", trusted ? "A trusted contact is calling you. Preparing this device’s call alert." : "An incoming call is waiting. The caller’s identity has not been verified.");
+      setCallPresentationPhase("incoming-ringing", "INCOMING CALL", trusted ? "A trusted contact is calling you. Preparing this device’s call alert." : "An incoming call is waiting. The caller’s identity has not been verified.");
     }
     $("call-timer").hidden = true;
     $("incoming-call-actions").hidden = false;
     $("incoming-identity-state").dataset.state = trusted ? "verified" : "unverified";
-    $("incoming-identity-state").textContent = trusted
+    const relayNotice = pendingIncomingCall.privacyMode === "relay"
+      ? " The caller enabled monthly IP privacy for this call. Answering remains free; the relay provider may process connection metadata."
+      : "";
+    $("incoming-identity-state").textContent = (trusted
       ? "Saved contact · complete fingerprint previously confirmed on this device."
       : savedContact
         ? "This contact's fingerprint has not been confirmed. Review and verify the full fingerprint in Contacts before accepting."
-        : "This identity is not a verified contact. Only saved contacts with a confirmed full fingerprint can be accepted.";
+        : "This identity is not a verified contact. Only saved contacts with a confirmed full fingerprint can be accepted.") + relayNotice;
     $("accept-incoming-modal").disabled = !trusted;
     $("incoming-review-contact").hidden = !savedContact;
     $("incoming-call-actions").querySelector(".incoming-modal-buttons").dataset.trusted = trusted ? "true" : "false";
@@ -4717,6 +5595,7 @@
       if (cancelLabel) cancelLabel.textContent = "Cancel call";
     }
     showCallModal(trusted ? "accept-incoming-modal" : "decline-incoming-modal");
+    startIncomingForegroundPresence(pendingIncomingCall).catch(() => {});
     try { if (navigator.vibrate) navigator.vibrate([180, 90, 180]); } catch (_) {}
     const presentedCallId = String(call.call_id);
     requestAnimationFrame(() => {
@@ -4724,17 +5603,19 @@
           !$("call-modal-backdrop").hidden && !document.hidden) {
         acknowledgeIncomingPresentation(presentedCallId);
         startIncomingRingtone(presentedCallId).then(started => {
-          // A pending call must never become silent just because Web Audio is
-          // disabled, not user-unlocked, suspended by Android, or unavailable.
-          // Hand the alert to the OS notification surface as a fallback.
-          if (!started && pendingIncomingCall && pendingIncomingCall.callId === presentedCallId) {
-            return handoffPendingCallToSystemNotification(pendingIncomingCall);
+          // Do not create a competing OS notification while this visible page
+          // owns the invitation. A suspended/locked audio context remains an
+          // explicit foreground limitation; Web Push takes over only on hide.
+          if (!started && pendingIncomingCall && pendingIncomingCall.callId === presentedCallId && !document.hidden) {
+            setCallPresentationPhase("incoming-ringing", "INCOMING CALL",
+              "The invitation is open in NESS Voice. Enable the in-app ringtone if you want audible foreground ringing; background alerts are paused while this screen is active.");
           }
           return started;
         }).catch(err => {
           console.warn("Incoming ringtone:", err && err.message);
-          if (pendingIncomingCall && pendingIncomingCall.callId === presentedCallId) {
-            handoffPendingCallToSystemNotification(pendingIncomingCall).catch(() => {});
+          if (pendingIncomingCall && pendingIncomingCall.callId === presentedCallId && !document.hidden) {
+            setCallPresentationPhase("incoming-ringing", "INCOMING CALL",
+              "The invitation is open in NESS Voice, but foreground sound could not start. Background alerts resume when this screen is closed or hidden.");
           }
         });
       }
@@ -4753,7 +5634,11 @@
     setVoiceIcon("call-direction-icon", isIncoming ? "call-incoming" : "call-outgoing");
     $("call-direction-label").textContent = isIncoming ? "Incoming" : "Outgoing";
     $("call-peer-label").textContent = contactLabel(peerId, contacts[peerId]);
-    setCallPresentationPhase(isIncoming ? "connecting" : "calling", isIncoming ? "CONNECTING" : "CALLING", detail);
+    const relayDetail = currentCall && currentCall.privacyMode === "relay"
+      ? `Monthly IP privacy is active for this call. The relay provider may process connection metadata.`
+      : "";
+    setCallPresentationPhase(isIncoming ? "connecting" : "calling", isIncoming ? "CONNECTING" : "CALLING",
+      [detail, relayDetail].filter(Boolean).join(" · "));
     $("call-timer").textContent = "00:00";
     $("call-timer").hidden = true;
     $("incoming-call-actions").hidden = true;
@@ -4813,28 +5698,27 @@
   }
 
   function startHeartbeat() {
-    clearInterval(heartbeatTimer); heartbeatSeq = 0;
+    clearInterval(heartbeatTimer); heartbeatSeq = 0; heartbeatInFlight = false;
     heartbeatTimer = setInterval(async () => {
-      if (!currentCall || !peerConnection) return;
-      renewNativeMediaLease().catch(err => console.warn("Native media lease:", err && err.message));
-      const pcState = peerConnection.connectionState;
-      const mediaState = pcState === "connected" ? "connected" : "disconnected";
+      if (!currentCall || !peerConnection || heartbeatInFlight) return;
+      heartbeatInFlight = true;
       try {
+        renewNativeMediaLease().catch(err => console.warn("Native media lease:", err && err.message));
+        const callId = String(currentCall.id);
+        const pcState = peerConnection.connectionState;
+        let mediaState = pcState === "connected" ? "connected" : "disconnected";
+        if (mediaState === "connected" && currentCall.privacyMode === "relay") {
+          const relayVerified = await ensureRelayPathVerified(callId);
+          mediaState = relayVerified === true ? "connected" : relayVerified === false ? "failed" : "disconnected";
+        }
+        if (!currentCall || String(currentCall.id) !== callId) return;
         const result = await postSigned(`/api/voip/calls/${encodeURIComponent(currentCall.id)}/heartbeat`, { seq: ++heartbeatSeq, media_state: mediaState, media_engine: "web" });
         lastBilledSeconds = result.billed_seconds || 0;
         $("charged-time").textContent = fmt(lastBilledSeconds);
         if (result.state === "ended" || result.state === "failed") finishCall(result.end_reason || result.state, false);
       } catch (err) { console.warn("Billing heartbeat:", err.message); }
+      finally { heartbeatInFlight = false; }
     }, 1000);
-    setTimeout(async () => {
-      if (currentCall && peerConnection) {
-        try {
-          const state = peerConnection.connectionState === "connected" ? "connected" : "disconnected";
-          const result = await postSigned(`/api/voip/calls/${encodeURIComponent(currentCall.id)}/heartbeat`, { seq: ++heartbeatSeq, media_state: state, media_engine: "web" });
-          lastBilledSeconds = result.billed_seconds || 0;
-        } catch (_) {}
-      }
-    }, 300);
   }
   async function endCall() {
     if (!currentCall) return;
@@ -4842,7 +5726,10 @@
     let serverEnded = false;
     try {
       if (peerConnection) {
-        const state = peerConnection.connectionState === "connected" ? "connected" : "disconnected";
+        let state = peerConnection.connectionState === "connected" ? "connected" : "disconnected";
+        if (state === "connected" && currentCall.privacyMode === "relay") {
+          state = (await ensureRelayPathVerified(callId)) === true ? "connected" : "disconnected";
+        }
         await postSigned(`/api/voip/calls/${encodeURIComponent(callId)}/heartbeat`, { seq: ++heartbeatSeq, media_state: state, media_engine: "web" });
       }
       await postSigned(`/api/voip/calls/${encodeURIComponent(callId)}/end`, {});
@@ -4854,6 +5741,7 @@
   }
   function finishCall(reason, refresh) {
     if (!currentCall && $("active-call-panel").hidden && $("call-modal-backdrop").hidden) return;
+    const finishedCallPrivacyMode = currentCall && currentCall.privacyMode || "direct";
     if (activeIncomingRing) stopIncomingRingtone(activeIncomingRing.callId, { notifyServer: true, reason: "call_finished" });
     if (activeOutgoingRingback) stopOutgoingRingback();
     const finishedCallId = currentCall && currentCall.id;
@@ -4876,9 +5764,10 @@
     }
     if ($("active-call-panel")) delete $("active-call-panel").dataset.callPhase;
     clearActiveCallMarker(finishedCallId);
-    clearInterval(heartbeatTimer); clearInterval(signalTimer); clearInterval(statusTimer); clearInterval(statsTimer); clearInterval(callDisplayTimer); clearTimeout(iceRestartTimer);
+    clearInterval(heartbeatTimer); clearInterval(signalTimer); clearInterval(statusTimer); clearInterval(statsTimer); clearInterval(callDisplayTimer); clearTimeout(iceRestartTimer); clearTimeout(turnCredentialRenewalTimer);
     if (currentCall && currentCall.iceRestartWaitTimer) clearTimeout(currentCall.iceRestartWaitTimer);
-    heartbeatTimer = signalTimer = statusTimer = statsTimer = callDisplayTimer = iceRestartTimer = null;
+    heartbeatTimer = signalTimer = statusTimer = statsTimer = callDisplayTimer = iceRestartTimer = turnCredentialRenewalTimer = null;
+    heartbeatInFlight = false;
     if (peerConnection) { try { peerConnection.close(); } catch (_) {} }
     peerConnection = null;
     if (localStream) localStream.getTracks().forEach(t => t.stop());
@@ -4904,8 +5793,9 @@
     if (finishedCallId) publishCrossTabEvent("call_ended", { callId: finishedCallId });
     renderContacts();
     if (activeContactId) updateContactDetailActions();
-    const freeCalling = !!(config && config.prepaid_required === false);
-    const noCharge = freeCalling ? "" : " No credits were charged.";
+    const freeCalling = !!(config && config.prepaid_required === false) && finishedCallPrivacyMode !== "relay";
+    const relayNoCharge = finishedCallPrivacyMode === "relay" && lastBilledSeconds <= 0;
+    const noCharge = (freeCalling || relayNoCharge) ? " No Voice credits were charged." : "";
     const endMessages = {
       no_answer: "No answer." + noCharge,
       recipient_rejected: "Call declined." + noCharge,
@@ -5368,6 +6258,33 @@
     $("confirm-remove-contact").addEventListener("click", () => confirmRemoveContact().catch(err => toast(err.message, "error")));
 
     $("start-call").addEventListener("click", startOutgoingCall);
+    if ($("call-ip-masking")) {
+      $("call-ip-masking").addEventListener("change", () => {
+        const input = $("call-ip-masking");
+        if (!input || !input.checked) return;
+        const policy = config && config.ip_masking;
+        const subscription = ipMaskingSubscriptionState && ipMaskingSubscriptionState.subscription;
+        const active = Boolean(subscription && subscription.active);
+        const relayReady = Boolean(policy && policy.available === true);
+        if (active && relayReady) {
+          input.setAttribute("aria-checked", "true");
+          toast("IP privacy enabled for your next call.", "success");
+          return;
+        }
+        input.checked = false;
+        input.setAttribute("aria-checked", "false");
+        if ((subscription && subscription.sales_available === true) || (policy && policy.sales_available === true)) {
+          createIpMaskingSubscriptionIntent();
+        } else {
+          const status = $("ip-masking-subscription-status");
+          if (status) status.textContent = !relayReady ? "Relay setup pending" : "Payment setup pending";
+          toast(!relayReady ? "IP privacy relay is not deployed yet." : "IP privacy activation is not ready yet.", "notice");
+        }
+      });
+    }
+    if ($("ip-masking-subscribe")) {
+      $("ip-masking-subscribe").addEventListener("click", () => createIpMaskingSubscriptionIntent());
+    }
     $("refresh-wallet").addEventListener("click", () => refreshWallet().then(() => toast("Wallet balance refreshed.")).catch(err => toast(err.message, "error")));
     $("open-packages").addEventListener("click", () => {
       if (!setDisclosureOpen("packages-disclosure", true, { scroll: true, focusSummary: true })) return;
@@ -5854,6 +6771,12 @@
       idb = await openDb();
       await loadConfig();
       await initializeIdentity();
+      // Conference API readiness includes the per-tab session identifier. Create
+      // it before announcing identity readiness; cross-tab leader election can
+      // still start later, after push/device controls have been configured.
+      ensureTabInstanceId();
+      window.dispatchEvent(new Event("ness-voice-identity-ready"));
+      await refreshIpMaskingSubscriptionStatus();
       if (pendingNativeCallAction && pendingNativeCallAction.action === "open") pendingNativeCallAction = null;
       await setupNativeDeviceControls();
       await setupPushControls();
@@ -5888,6 +6811,7 @@
           releaseTabLeadership({ offline: false });
         } else {
           startTabLeadership();
+          if (pendingIncomingCall) startIncomingForegroundPresence(pendingIncomingCall).catch(() => {});
           refreshWallet().catch(() => {});
           refreshContactPresence();
         }

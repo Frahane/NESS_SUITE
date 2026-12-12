@@ -64,6 +64,7 @@ import java.util.regex.Pattern;
  * - Notification actions only reopen the trusted Voice route; the server remains the authority for answer, decline and billing.
  */
 public final class MainActivity extends Activity {
+    private static volatile MainActivity activeInstance;
     private static final int REQUEST_MICROPHONE = 7201;
     private static final int REQUEST_FILE_PICKER = 7202;
     private static final int REQUEST_NOTIFICATIONS = 7203;
@@ -73,6 +74,7 @@ public final class MainActivity extends Activity {
     private static final int MAX_CALLS_PER_MINUTE = 120;
     private static final Pattern REQUEST_ID_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{16,80}$");
     private static final Pattern CALL_ID_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{20,80}$");
+    private static final Pattern CONFERENCE_ID_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{20,64}$");
     private static final Pattern EVENT_ID_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{16,96}$");
     private static final Pattern ALERT_TOKEN_PATTERN = Pattern.compile("^[A-Za-z0-9._~-]{16,2048}$");
 
@@ -95,6 +97,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        activeInstance = this;
         applyIncomingCallWindowPolicy(getIntent());
         trustedOrigin = Uri.parse(BuildConfig.NESS_SERVER_ORIGIN);
         configureSystemBars();
@@ -523,6 +526,31 @@ public final class MainActivity extends Activity {
                         .put("state", NativeCallMediaSessionService.diagnosticsState())
                         .put("route", "unknown").put("interruption", false));
                     break;
+                case "startConferenceMediaSession":
+                    if (!hasOnlyKeys(payload, "conferenceId") ||
+                        !CONFERENCE_ID_PATTERN.matcher(payload.optString("conferenceId", "")).matches())
+                        return failureEnvelope(requestId, "invalid_native_payload");
+                    result = startConferenceMediaSession(payload.optString("conferenceId"));
+                    break;
+                case "renewConferenceMediaSession":
+                    if (!hasOnlyKeys(payload, "conferenceId") ||
+                        !CONFERENCE_ID_PATTERN.matcher(payload.optString("conferenceId", "")).matches())
+                        return failureEnvelope(requestId, "invalid_native_payload");
+                    result = renewConferenceMediaSession(payload.optString("conferenceId"));
+                    break;
+                case "stopConferenceMediaSession":
+                    if (!hasOnlyKeys(payload, "conferenceId", "reason") ||
+                        !CONFERENCE_ID_PATTERN.matcher(payload.optString("conferenceId", "")).matches() ||
+                        !isValidConferenceMediaStopReason(payload.optString("reason", "")))
+                        return failureEnvelope(requestId, "invalid_native_payload");
+                    NativeConferenceMediaSessionService.stop(this, payload.optString("conferenceId"));
+                    result = new JSONObject().put("success", true).put("state", "stop_requested");
+                    break;
+                case "getConferenceMediaDiagnostics":
+                    if (payload.length() != 0) return failureEnvelope(requestId, "invalid_native_payload");
+                    result = new JSONObject().put("success", true).put("state",
+                        NativeConferenceMediaSessionService.diagnosticsState());
+                    break;
                 default:
                     return failureEnvelope(requestId, "native_method_not_allowed");
             }
@@ -788,6 +816,11 @@ public final class MainActivity extends Activity {
         capabilities.put("callAlertDiagnostics", true);
         capabilities.put("nativeDeviceIdentity", true);
         capabilities.put("nativeCallMediaLifecycle", true);
+        capabilities.put("nativeConferenceMediaLifecycle", true);
+        // Group media uses the same pinned LiveKit JS SDK as the PWA inside this
+        // origin-locked WebView. This capability only describes its FGS lease;
+        // it is not a claim that an external Android SDK or device is qualified.
+        capabilities.put("liveKitWebViewMedia", true);
         capabilities.put("nativeWebRTCMedia", false);
 
         JSONObject result = new JSONObject();
@@ -814,6 +847,26 @@ public final class MainActivity extends Activity {
         if (!NativeCallMediaSessionService.renew(this, callId))
             return operationFailure("media_session_not_active");
         return new JSONObject().put("success", true).put("state", "renewed");
+    }
+
+    private JSONObject startConferenceMediaSession(String conferenceId) throws JSONException {
+        if (!activityResumed) return operationFailure("activity_not_foreground");
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+            return operationFailure("microphone_permission_not_granted");
+        if (!NativeConferenceMediaSessionService.start(this, conferenceId))
+            return operationFailure("conference_media_foreground_service_start_rejected");
+        return new JSONObject().put("success", true).put("state", "start_requested");
+    }
+
+    private JSONObject renewConferenceMediaSession(String conferenceId) throws JSONException {
+        if (!NativeConferenceMediaSessionService.renew(this, conferenceId))
+            return operationFailure("conference_media_session_not_active");
+        return new JSONObject().put("success", true).put("state", "active");
+    }
+
+    private boolean isValidConferenceMediaStopReason(String reason) {
+        return java.util.Arrays.asList("ended", "failed", "cancelled", "media_setup_failed",
+            "user_ended", "lease_lost", "revoked", "unknown").contains(reason);
     }
 
     private boolean isValidMediaStopReason(String reason) {
@@ -998,7 +1051,9 @@ public final class MainActivity extends Activity {
         // Android CAMERA/RECORD_AUDIO result: doing so can cancel the pending
         // WebView request before onRequestPermissionsResult can grant it.
         boolean mediaPermissionPromptInFlight = cameraPromptInFlight || microphonePromptInFlight;
-        if (webView != null && !NativeCallMediaSessionService.hasActiveSession() && !mediaPermissionPromptInFlight) {
+        if (webView != null && !NativeCallMediaSessionService.hasActiveSession()
+                && !NativeConferenceMediaSessionService.hasActiveSession()
+                && !mediaPermissionPromptInFlight) {
             webView.onPause();
         }
         super.onPause();
@@ -1012,8 +1067,22 @@ public final class MainActivity extends Activity {
         NativeSuiteNotificationRegistrar.onActivityResume(this);
     }
 
+    static void onConferenceMediaLeaseExpired(String conferenceId) {
+        if (conferenceId == null || !CONFERENCE_ID_PATTERN.matcher(conferenceId).matches()) return;
+        MainActivity current = activeInstance;
+        if (current == null) return;
+        current.runOnUiThread(() -> {
+            if (current.webView == null || current.isFinishing()) return;
+            current.webView.evaluateJavascript(
+                "(async()=>{try{if(window.NessVoiceConferenceMedia)await window.NessVoiceConferenceMedia.disconnect({manual:false,reason:'lease_lost'});}catch(e){}return true;})()",
+                null);
+        });
+    }
+
     @Override
     protected void onDestroy() {
+        NativeConferenceMediaSessionService.stopActive(this);
+        if (activeInstance == this) activeInstance = null;
         for (PermissionRequest request : pendingAudioRequests) request.deny();
         pendingAudioRequests.clear();
         for (PermissionRequest request : pendingCameraRequests) request.deny();

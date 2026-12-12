@@ -13,6 +13,7 @@ function setPayBtnBusy($btn, busy, idleLabel) {
 
 var pendingIntentId = null;
 var pendingIntentAmount = null;
+var pendingPaymentCheckout = null;
 let currentMailboxToken = null;
 let currentMailboxId = null; // deprecated — kept only to avoid hard crashes during hot reload
 let currentPlanId = "free";
@@ -47,9 +48,47 @@ function formatDuration(mins) {
   return d === 1 ? "1 day" : d + " days";
 }
 
-function formatPrice(n) {
-  if (n <= 0) return '<span class="free">Free</span>';
-  return n.toLocaleString() + " NCH";
+function compactNch(value) {
+  return window.NessPaymentCheckout
+    ? NessPaymentCheckout.formatNchCompact(value)
+    : String(value == null ? "—" : value).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
+function exactNch(value) {
+  return window.NessPaymentCheckout
+    ? NessPaymentCheckout.formatNchExact(value)
+    : String(value == null ? "—" : value).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
+function renderExactNchAmount(selector, value) {
+  var raw = String(value == null ? "" : value).trim();
+  if (!/^\d+$/.test(raw) || /^0+$/.test(raw)) throw new Error("Invalid exact NCH amount returned by payment service.");
+  $(selector).attr("data-amount-nch", raw).html(exactNch(raw) + ' <span>NCH</span>');
+}
+
+function formatPrice(tier) {
+  if (!tier || tier.is_paid !== true) return '<span class="free">Free</span>';
+  if (tier.price_nch && /^\d+$/.test(String(tier.price_nch))) return compactNch(tier.price_nch) + " NCH";
+  return '<span class="price-unavailable">NCH price unavailable</span>';
+}
+
+function loadMailCatalogPrices() {
+  if (!window.NessPaymentCheckout) return Promise.resolve(false);
+  Object.keys(TIERS || {}).forEach(function (id) { if (TIERS[id].is_paid) TIERS[id].price_nch_status = "loading"; });
+  renderPlans();
+  return NessPaymentCheckout.loadCatalogPrices("mail").then(function (quotes) {
+    Object.keys(TIERS || {}).forEach(function (id) {
+      var quote = quotes[id] || {};
+      TIERS[id].price_nch = quote.status === "quoted" ? String(quote.amount_nch) : null;
+      TIERS[id].price_nch_status = quote.status || "unavailable";
+    });
+    renderPlans();
+    return true;
+  }).catch(function () {
+    Object.keys(TIERS || {}).forEach(function (id) { if (TIERS[id].is_paid) TIERS[id].price_nch_status = "unavailable"; });
+    renderPlans();
+    return false;
+  });
 }
 
 // ── Plans UI ─────────────────────────────────────────────
@@ -71,7 +110,7 @@ function renderPlans() {
     if (t.priority) feats.push("Priority inbox");
     html += '<div class="plan' + sel + rec + '" data-plan="' + id + '" onclick="selectPlan(\'' + id + '\')">' +
       '<div class="plan-name">' + t.label + '</div>' +
-      '<div class="plan-price">' + formatPrice(t.price_nch) + '</div>' +
+      '<div class="plan-price">' + formatPrice(t) + '</div>' +
       '<div class="plan-meta">' + feats.join("<br>") + '</div>' +
     '</div>';
   });
@@ -116,16 +155,16 @@ function updateCreateButton() {
   if (!t) return;
   if (currentMailboxToken === null) {
     $("#btn-create").show().text(
-      t.price_nch > 0
-        ? "Create · " + t.price_nch.toLocaleString() + " NCH"
+      t.is_paid === true
+        ? "Create · Pay in NCH"
         : "Create free mailbox"
     );
     $("#btn-upgrade").hide();
   } else {
     // Already have a mailbox — button becomes upgrade if higher tier
     $("#btn-create").hide();
-    if (t.price_nch > (TIERS[currentPlanId] || {}).price_nch) {
-      $("#btn-upgrade").show().text("Upgrade to " + t.label + " · " + t.price_nch.toLocaleString() + " NCH");
+    if (Number(t.price_nch || 0) > Number((TIERS[currentPlanId] || {}).price_nch || 0)) {
+      $("#btn-upgrade").show().text("Upgrade to " + t.label + " · Pay in NCH");
     } else {
       $("#btn-upgrade").hide();
     }
@@ -143,7 +182,8 @@ function createMailbox() {
   if (!t) return;
 
   // Paid plans require payment first when creating fresh
-  if (t.price_nch > 0 && currentMailboxToken === null) {
+  if (t.is_paid === true && currentMailboxToken === null) {
+    if (!t.price_nch) { toast("The current NCH price is unavailable. Please retry shortly.", "warn"); return; }
     pendingUpgradePlan = selectedPlanId;
     openPayModal(t);
     return;
@@ -185,11 +225,8 @@ function getDeviceId() {
     if (id && /^[A-Za-z0-9_\-]{16,64}$/.test(id)) return id;
     // 18 bytes → ~24 url-safe chars
     const arr = new Uint8Array(18);
-    if (window.crypto && crypto.getRandomValues) {
-      crypto.getRandomValues(arr);
-    } else {
-      for (let i = 0; i < arr.length; i++) arr[i] = Math.floor(Math.random() * 256);
-    }
+    if (!window.crypto || typeof crypto.getRandomValues !== "function") return "anon";
+    crypto.getRandomValues(arr);
     let s = "";
     for (let i = 0; i < arr.length; i++) s += String.fromCharCode(arr[i]);
     id = btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
@@ -716,7 +753,7 @@ $(document).on("keydown", function (e) {
 // ── Payment ──────────────────────────────────────────────
 function openPayForSelected() {
   const t = TIERS[selectedPlanId];
-  if (!t || t.price_nch <= 0) return;
+  if (!t || t.is_paid !== true || !t.price_nch) { toast("The current NCH price is unavailable. Please retry shortly.", "warn"); return; }
   pendingUpgradePlan = selectedPlanId;
   openPayModal(t);
 }
@@ -724,20 +761,39 @@ function openPayForSelected() {
 function openPayModal(tier) {
   pendingIntentId = null;
   pendingIntentAmount = null;
+  pendingPaymentCheckout = null;
   $("#pay-title").text("Activate " + tier.label);
   $("#pay-sub").text("Preparing payment…");
   $("#pay-address").text("Generating unique payment address…");
   $("#pay-amount").html("…");
   $("#tx-hash").val("");
   $("#btn-copy-pay").removeClass("copied");
-  // Keep the frame and hint nodes: emptying the parent destroys #pay-qr-frame,
-  // leaving the QR toggle with a detached target and producing a blank QR.
-  $("#pay-qr-frame").empty();
+  // Invalidate any in-flight QR render from the previous checkout session.
+  paymentQrRequestSequence += 1;
+  paymentQrRenderPromise = null;
+  paymentQrRenderedAddress = "";
+  // Keep the frame and status nodes mounted; the renderer owns only the frame.
+  $("#pay-qr-frame").empty().attr("aria-busy", "false");
+  $("#pay-qr-status").text("A scannable payment code will appear when the address is ready.");
   $("#pay-qr-wrap").removeClass("open");
-  $("#btn-qr-toggle").text("Show QR code");
+  $("#btn-qr-toggle").text("Show QR code").attr("aria-expanded", "false");
   // Design system: .overlay.open { display:flex }. Must set class so closePay can hide it.
   $("#pay-modal").addClass("open").css("display", "flex");
-  $.post("/api/payment/intent", { product: "mail", plan: tier.id || selectedPlanId || pendingUpgradePlan })
+  const mailPlan = tier.id || selectedPlanId || pendingUpgradePlan;
+  const mailScope = (mailRenewMode ? "renew_" : "purchase_") + mailPlan;
+  const mailContext = mailRenewMode && currentMailboxToken ? String(currentMailboxToken) : "new";
+  try {
+    if (!window.NessPaymentCheckout) throw new Error("Payment recovery module unavailable");
+    pendingPaymentCheckout = NessPaymentCheckout.begin("mail", mailScope, mailContext);
+  } catch (e) {
+    toast(e.message || "Payment recovery storage is unavailable. No payment was created.", "err");
+    closePay();
+    return;
+  }
+  $("#tx-hash").off("input.paymentResume").on("input.paymentResume", function () {
+    try { NessPaymentCheckout.saveTx(pendingPaymentCheckout, this.value); } catch (e) {}
+  });
+  $.post("/api/payment/intent", { product: "mail", plan: mailPlan, checkout_key: pendingPaymentCheckout.checkout_key })
     .done(function (data) {
       if (!data || !data.success) {
         toast("We couldn't prepare your payment right now. Please try again shortly.", "err");
@@ -749,23 +805,28 @@ function openPayModal(tier) {
         closePay();
         return;
       }
+      pendingPaymentCheckout = NessPaymentCheckout.saveIntent(pendingPaymentCheckout, data);
       pendingIntentId = data.intent_id;
-      try {
-        sessionStorage.setItem("ness_pay_intent_mail", JSON.stringify({
-          intent_id: data.intent_id,
-          amount_nch: data.amount_nch,
-          plan: data.plan,
-          expires_at: data.expires_at,
-          pay_address: data.pay_address
-        }));
-      } catch (e) {}
       pendingIntentAmount = data.amount_nch;
-      $("#pay-sub").text(
-        "Send at least " + Number(data.amount_nch).toLocaleString() +
-        " NCH to the address below, then paste the transaction hash."
-      );
+      $("#tx-hash").val(pendingPaymentCheckout.tx_hash || "");
+      var checkoutState = NessPaymentCheckout.state(data);
+      var $verify = $("#btn-pay-confirm");
+      $verify.prop("disabled", checkoutState === "closed");
+      if (checkoutState === "paid") {
+        $verify.text("Recover mailbox");
+        $("#pay-sub").text("This intent is already settled. Paste the SAME original transaction hash and verify to retrieve the exact mailbox result. Do not send another payment.");
+      } else if (checkoutState === "recover") {
+        $verify.text("Recover payment");
+        $("#pay-sub").text("This request expired for new transfers. Its original xPub address is still bound to this intent. If you already paid, paste the SAME TXID to recover it. Do not send another payment.");
+      } else if (checkoutState === "closed") {
+        $verify.text("Verification unavailable");
+        $("#pay-sub").text("This payment request is closed and its address cannot be safely recovered. Do not pay again. Contact support with the original transaction details.");
+      } else {
+        $verify.text("Verify payment");
+        $("#pay-sub").text("Send exactly " + exactNch(data.amount_nch) + " NCH to the PrivateNess payment address below, then paste the transaction hash.");
+      }
       $("#pay-address").text(data.pay_address);
-      $("#pay-amount").html(Number(data.amount_nch).toLocaleString() + ' <span>NCH</span>');
+      renderExactNchAmount("#pay-amount", data.amount_nch);
       renderPayQr(data.pay_address);
     })
     .fail(function (xhr) {
@@ -796,6 +857,9 @@ function explorerFailMessage(d) {
 function closePay() {
   // Always clear both class and inline display (open path used to set display:flex only).
   $("#pay-modal").removeClass("open").stop(true, true).hide().css("display", "none");
+  paymentQrRequestSequence += 1;
+  paymentQrRenderPromise = null;
+  paymentQrRenderedAddress = "";
   pendingUpgradePlan = null;
   mailRenewMode = false;
   pendingIntentId = null;
@@ -834,66 +898,225 @@ function fallbackCopy(text) {
 
 let paymentQrRenderedAddress = "";
 let paymentQrRenderPromise = null;
+let paymentQrRequestSequence = 0;
+
+function setPaymentQrStatus(message, state) {
+  const $status = $("#pay-qr-status");
+  if (!$status.length) return;
+  $status.text(String(message || ""));
+  $status.attr("data-state", state || "info");
+}
+
+function _parseGeneratedPaymentQrSvg(svgText) {
+  if (typeof DOMParser === "undefined") throw new Error("SVG parsing is unavailable");
+  const parsed = new DOMParser().parseFromString(String(svgText || ""), "image/svg+xml");
+  if (!parsed || parsed.querySelector("parsererror")) throw new Error("QR SVG could not be parsed");
+  const source = parsed.documentElement;
+  if (!source || String(source.localName).toLowerCase() !== "svg") {
+    throw new Error("QR renderer returned an invalid image");
+  }
+
+  // qrcode 1.5.3 emits one SVG root and path elements only. Keep this strict
+  // allow-list so no active/external SVG content can enter the payment DOM.
+  const rootAttrs = new Set(["xmlns", "width", "height", "viewBox", "shape-rendering"]);
+  const pathAttrs = new Set(["fill", "stroke", "d"]);
+  for (const attr of Array.from(source.attributes || [])) {
+    if (!rootAttrs.has(attr.name)) throw new Error("Unexpected QR SVG root attribute");
+  }
+  const children = Array.from(source.children || []);
+  if (!children.length || children.some(node => String(node.localName).toLowerCase() !== "path")) {
+    throw new Error("Unexpected QR SVG content");
+  }
+  for (const path of children) {
+    for (const attr of Array.from(path.attributes || [])) {
+      if (!pathAttrs.has(attr.name)) throw new Error("Unexpected QR SVG path attribute");
+      if (attr.name === "d" && !/^[0-9MmHhVvZz.,\s-]+$/.test(attr.value)) {
+        throw new Error("Invalid QR path data");
+      }
+      if ((attr.name === "fill" || attr.name === "stroke") &&
+          !/^(?:#[0-9a-fA-F]{3,8}|none)$/.test(attr.value)) {
+        throw new Error("Invalid QR color");
+      }
+    }
+  }
+  const safe = document.importNode ? document.importNode(source, true) : source.cloneNode(true);
+  safe.classList.add("payment-qr-ready");
+  safe.setAttribute("role", "img");
+  safe.setAttribute("aria-label", "Scannable QR code for the NESS payment address");
+  return safe;
+}
 
 function renderPayQr(address) {
   const $frame = $("#pay-qr-frame");
   const addr = String(address || "").trim();
-  if (!$frame.length || !addr || /generating|preparing|—/i.test(addr)) return Promise.resolve(false);
-  if (!window.QRCode || typeof window.QRCode.toCanvas !== "function") {
-    $frame.text("QR generation is unavailable in this page. Copy the payment address instead.");
-    paymentQrRenderedAddress = "";
+  if (!$frame.length || !addr || /generating|preparing|—/i.test(addr)) {
+    setPaymentQrStatus("The payment address is not ready yet.", "error");
     return Promise.resolve(false);
   }
-  if (paymentQrRenderedAddress === addr && $frame.find("canvas.payment-qr-ready").length) {
+  if (paymentQrRenderedAddress === addr && $frame.find(".payment-qr-ready").length) {
     return Promise.resolve(true);
   }
   if (paymentQrRenderedAddress === addr && paymentQrRenderPromise) return paymentQrRenderPromise;
 
+  const requestId = ++paymentQrRequestSequence;
+  const isCurrent = () => requestId === paymentQrRequestSequence &&
+    String($("#pay-address").text() || "").trim() === addr;
   paymentQrRenderedAddress = addr;
   $frame.empty().attr("aria-busy", "true");
-  const canvas = document.createElement("canvas");
-  canvas.setAttribute("role", "img");
-  canvas.setAttribute("aria-label", "Local NESS payment address QR code");
-  $frame.append(canvas);
-  paymentQrRenderPromise = window.QRCode.toCanvas(canvas, addr, {
-    width: 280,
-    margin: 4,
-    color: { dark: "#0A0A0A", light: "#FFFFFF" },
-    errorCorrectionLevel: "H"
-  }).then(function () {
-    canvas.classList.add("payment-qr-ready");
-    $frame.attr("aria-busy", "false");
-    return true;
-  }).catch(function () {
-    $frame.empty().attr("aria-busy", "false")
-      .text("This address could not be encoded. Copy the payment address instead.");
+  setPaymentQrStatus("Preparing a scannable payment code…", "loading");
+
+  paymentQrRenderPromise = (async function () {
+    if (!window.QRCode) throw new Error("The local QR generator did not load");
+    const options = {
+      width: 280,
+      margin: 4,
+      color: { dark: "#0A0A0A", light: "#FFFFFF" },
+      errorCorrectionLevel: "H"
+    };
+
+    // Render the locally generated SVG inline. This avoids a data-URI image
+    // load dependency that can stall in some installed mobile browser shells.
+    if (typeof window.QRCode.toString === "function") {
+      try {
+        const svgText = await window.QRCode.toString(
+          addr, Object.assign({ type: "svg" }, options)
+        );
+        if (!isCurrent()) return false;
+        const safeSvg = _parseGeneratedPaymentQrSvg(svgText);
+        $frame.empty().append(safeSvg).attr("aria-busy", "false");
+        setPaymentQrStatus("Ready to scan. Confirm the receiving address in your wallet.", "ready");
+        return true;
+      } catch (_) {
+        // Fall through to the local canvas renderer below.
+      }
+    }
+
+    if (typeof window.QRCode.toCanvas === "function") {
+      const canvas = document.createElement("canvas");
+      canvas.setAttribute("role", "img");
+      canvas.setAttribute("aria-label", "Scannable QR code for the NESS payment address");
+      await window.QRCode.toCanvas(canvas, addr, options);
+      if (!isCurrent()) return false;
+      canvas.classList.add("payment-qr-ready");
+      $frame.empty().append(canvas).attr("aria-busy", "false");
+      setPaymentQrStatus("Ready to scan. Confirm the receiving address in your wallet.", "ready");
+      return true;
+    }
+    throw new Error("No supported local QR renderer is available");
+  })().catch(function () {
+    if (!isCurrent()) return false;
+    $frame.empty().attr("aria-busy", "false");
     paymentQrRenderedAddress = "";
+    setPaymentQrStatus("The payment code could not be displayed. You can still copy the address above.", "error");
     return false;
-  }).finally(function () { paymentQrRenderPromise = null; });
+  }).finally(function () {
+    if (requestId === paymentQrRequestSequence) paymentQrRenderPromise = null;
+  });
   return paymentQrRenderPromise;
 }
 
 function togglePayQr() {
   const $wrap = $("#pay-qr-wrap");
+  const $button = $("#btn-qr-toggle");
   if ($wrap.hasClass("open")) {
     $wrap.removeClass("open");
-    $("#btn-qr-toggle").text("Show QR code");
+    $button.text("Show QR code").attr("aria-expanded", "false");
     return;
   }
   const addr = String($("#pay-address").text() || "").trim();
   if (!addr || /generating|preparing|—/i.test(addr)) {
-    toast("Your payment session could not be continued. Please start again.", "err");
+    setPaymentQrStatus("The payment address is still being prepared.", "loading");
+    toast("Your payment address is not ready yet. Please wait a moment.", "warn");
     return;
   }
   $wrap.addClass("open");
-  $("#btn-qr-toggle").text("Hide QR code");
+  $button.text("Hide QR code").attr("aria-expanded", "true");
   renderPayQr(addr);
+}
+
+// Bind the payment QR control directly after its markup has been parsed.
+// This keeps the action independent of inline handlers and event-target quirks.
+(function bindPaymentQrControl() {
+  const button = document.getElementById("btn-qr-toggle");
+  if (!button || button.dataset.paymentQrBound === "1") return;
+  button.dataset.paymentQrBound = "1";
+  button.addEventListener("click", function (event) {
+    event.preventDefault();
+    togglePayQr();
+  });
+})();
+
+function paymentVerificationFailureMessage(xhr) {
+  const status = Number(xhr && xhr.status) || 0;
+  // navigator.onLine is only a hint. A real HTTP response always wins: some
+  // Android/browser combinations report offline while a service/proxy still
+  // returns an HTTP business status such as 402.
+  if (status === 0) {
+    const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+    return offline
+      ? "No internet connection. Check your connection and retry with the same transaction hash. Do not send another payment."
+      : "NESS Pay could not reach the payment service. Keep the same transaction hash and retry shortly.";
+  }
+
+  let body = xhr && xhr.responseJSON && typeof xhr.responseJSON === "object"
+    ? xhr.responseJSON : null;
+  if (!body && xhr && typeof xhr.responseText === "string" && xhr.responseText) {
+    try {
+      const parsed = JSON.parse(xhr.responseText);
+      if (parsed && typeof parsed === "object") body = parsed;
+    } catch (error) { /* A non-JSON HTTP response is handled by status below. */ }
+  }
+
+  if (body) {
+    if (body.explorer_ok === false) return explorerFailMessage(body);
+    if (body.error === "payment_verification_unavailable" && typeof body.message === "string") {
+      const reference = body.reference ? " Reference: " + String(body.reference).slice(0, 24) : "";
+      return body.message + reference;
+    }
+    if (typeof body.message === "string" && body.message.trim()) return body.message.trim();
+    const known = {
+      transaction_not_found: "We couldn't find this transfer on the network yet. Check that your wallet broadcast it and retry with the same transaction hash.",
+      transaction_status_unavailable: "The network has not confirmed the status of this transfer yet. Keep the same transaction hash and try again shortly.",
+      transaction_unconfirmed: "Your transfer has been found but is not confirmed yet. Keep the same transaction hash and retry after confirmation.",
+      transaction_inclusion_pending: "The network has not completed the confirmation record for this transfer yet. Keep the same transaction hash and retry shortly.",
+      confirmations_pending: "Your transfer has not reached the required confirmation depth. Keep the same transaction hash and retry later.",
+      payment_address_mismatch: "This transfer does not show a payment to the address created for this order. Check the destination before making another transfer.",
+      payment_amount_insufficient: "The amount received is below the amount required for this order. Keep this transaction hash and contact support before paying again.",
+      payment_amount_mismatch: "The amount in this transfer does not match this order. Keep this transaction hash and contact support before paying again."
+    };
+    const code = String(body.code || body.error || "");
+    if (known[code]) return known[code];
+    if (code === "payment_verification_unavailable") {
+      return "We couldn't verify this transfer yet. Keep the same transaction hash; do not send another payment. Please retry shortly.";
+    }
+  }
+
+  if (status === 402) {
+    return "This transfer has not met the payment requirements yet. Keep the same transaction hash and review the confirmation details before trying again. Do not send another payment.";
+  }
+  if (status === 404) {
+    return "We couldn't find this transfer on the network yet. Check that your wallet broadcast it and retry with the same transaction hash.";
+  }
+  if (status === 409) {
+    return "This transaction has already been used for a payment. Do not send another transfer; contact support if you believe this is incorrect.";
+  }
+  if (status === 410) {
+    return "This payment request has expired. Keep your transaction hash and contact support before creating another payment.";
+  }
+  if (status === 429) {
+    return "Too many verification attempts. Wait briefly, then retry with the same transaction hash.";
+  }
+  if (status >= 500) {
+    return "We couldn't verify this transfer right now. Keep the same transaction hash; do not send another payment. Please retry shortly.";
+  }
+  return "The payment details could not be accepted. Check the transaction hash and payment request.";
 }
 
 function confirmPay() {
   const tx = ($("#tx-hash").val() || "").trim();
-  if (tx.length < 16) {
-    toast("Transaction hash looks too short", "warn");
+  if (!/^[0-9a-f]{64}$/i.test(tx)) {
+    toast("Enter the complete 64-character transaction hash from your wallet.", "warn");
+    $("#tx-hash").trigger("focus");
     return;
   }
   if (mailRenewMode && currentMailboxToken) {
@@ -904,19 +1127,29 @@ function confirmPay() {
     const planId = selectedPlanId || currentPlanId;
     const $btn = $("#pay-modal .modal-actions .btn:not(.btn-ghost)");
     const prevLabel = $btn.text();
+    try { NessPaymentCheckout.saveTx(pendingPaymentCheckout, tx); } catch (e) {}
     setPayBtnBusy($btn, true); $btn.html('<span class="btn-spinner" aria-hidden="true"></span> Renewing…');
-    $.post("/api/mailbox/renew", {
-      token: currentMailboxToken,
-      plan: planId,
-      tx_hash: tx,
-      intent_id: pendingIntentId,
-    }).done(function (data) {
+    NessPaymentCheckout.verifyWithRetry(function () {
+      return $.post("/api/mailbox/renew", {
+        token: currentMailboxToken,
+        plan: planId,
+        tx_hash: tx,
+        intent_id: pendingIntentId,
+      });
+    }, {
+      maxAttempts: 3,
+      onAttempt: function (attempt, maxAttempts) {
+        $btn.text("Checking transfer (" + attempt + "/" + maxAttempts + ")…");
+      }
+    }).then(function (data) {
       setPayBtnBusy($btn, false, prevLabel);
       if (!data || !data.success) {
         toast((data && data.error) || "Renew failed", "err");
         return;
       }
       mailRenewMode = false;
+      try { NessPaymentCheckout.clear(pendingPaymentCheckout); } catch (e) {}
+      pendingPaymentCheckout = null;
       closePay();
       if (data.expires_at) startTimer(data.expires_at);
       if (data.plan) {
@@ -929,9 +1162,9 @@ function confirmPay() {
       }
       toast("Mailbox renewed · remaining time kept", "ok");
       try { sessionStorage.removeItem("ness_pay_intent_mail"); } catch (e) {}
-    }).fail(function (xhr) {
+    }).catch(function (xhr) {
       setPayBtnBusy($btn, false, prevLabel);
-      toast("We couldn't renew your payment right now. Please try again shortly.", "err");
+      toast(paymentVerificationFailureMessage(xhr), "err");
     });
     return;
   }
@@ -946,14 +1179,16 @@ function confirmPay() {
   const prevLabel = $btn.text();
   setPayBtnBusy($btn, true);
 
-  if (!pendingIntentId) {
+  if (!pendingPaymentCheckout) {
     try {
-      var _pi = JSON.parse(sessionStorage.getItem("ness_pay_intent_mail") || "null");
-      if (_pi && _pi.intent_id && (!_pi.expires_at || new Date(_pi.expires_at).getTime() > Date.now())) {
-        pendingIntentId = _pi.intent_id;
-        pendingIntentAmount = _pi.amount_nch;
-      }
+      const _scope = (mailRenewMode ? "renew_" : "purchase_") + planId;
+      const _context = mailRenewMode && currentMailboxToken ? String(currentMailboxToken) : "new";
+      pendingPaymentCheckout = NessPaymentCheckout.read("mail", _scope, _context);
     } catch (e) {}
+  }
+  if (!pendingIntentId && pendingPaymentCheckout) {
+    pendingIntentId = pendingPaymentCheckout.intent_id;
+    pendingIntentAmount = pendingPaymentCheckout.amount_nch;
   }
   if (!pendingIntentId) {
     toast("Payment session expired — reopen the payment dialog", "warn");
@@ -963,7 +1198,7 @@ function confirmPay() {
   const payload = {
     plan: planId,
     tx_hash: tx,
-    amount: pendingIntentAmount || tier.price_nch,
+    amount: pendingIntentAmount || 0,
     intent_id: pendingIntentId,
   };
   if (currentMailboxToken) {
@@ -973,9 +1208,18 @@ function confirmPay() {
     const local = ($("#custom-local").val() || "").trim().toLowerCase();
     if (local) payload.custom_local = local;
   }
+  try { NessPaymentCheckout.saveTx(pendingPaymentCheckout, tx); } catch (e) {}
 
-  $.post("/api/payment/verify", payload)
-    .done(function (data) {
+  NessPaymentCheckout.verifyWithRetry(
+    function () { return $.post("/api/payment/verify", payload); },
+    {
+      maxAttempts: 3,
+      onAttempt: function (attempt, maxAttempts) {
+        $btn.text("Checking transfer (" + attempt + "/" + maxAttempts + ")…");
+      }
+    }
+  )
+    .then(function (data) {
       setPayBtnBusy($btn, false, prevLabel);
       if (!data.success) {
         if (data.explorer_ok === false) {
@@ -985,10 +1229,11 @@ function confirmPay() {
         }
         return;
       }
+      try { NessPaymentCheckout.clear(pendingPaymentCheckout); } catch (e) {}
+      pendingPaymentCheckout = null;
       closePay();
       try { sessionStorage.removeItem("ness_pay_intent_mail"); } catch (e) {}
-      try { sessionStorage.removeItem("ness_pay_intent_mail"); } catch (e) {}
-      toast("Payment verified on-chain · " + (data.hours_received || tier.price_nch) + " NCH", "ok");
+      toast("Payment verified on-chain · " + compactNch(data.hours_received || pendingIntentAmount || 0) + " NCH", "ok");
       if (data.token && !currentMailboxToken) {
         activateMailboxUI(data);
       } else {
@@ -1014,23 +1259,9 @@ function confirmPay() {
         });
       }
     })
-    .fail(function (xhr) {
+    .catch(function (xhr) {
       setPayBtnBusy($btn, false, prevLabel);
-      let msg = "Network error during payment verification";
-      if (typeof navigator !== "undefined" && navigator.onLine === false) {
-        msg = "No internet connection — verify your network and try again";
-      } else if (!xhr.status || xhr.status === 0) {
-        msg = "No internet connection — verify your network and try again";
-      } else {
-        try {
-          const body = xhr.responseJSON || JSON.parse(xhr.responseText || "{}");
-          if (body && body.explorer_ok === false) {
-            msg = explorerFailMessage(body);
-          } else if (body && body.error) {
-            msg = body.error;
-          }
-        } catch (e) { /* keep default */ }
-      }
+      const msg = paymentVerificationFailureMessage(xhr);
       toast(msg, "err");
     });
 }
@@ -1069,6 +1300,7 @@ function refreshStatus() {
 // ── Boot ─────────────────────────────────────────────────
 $(function () {
   renderPlans();
+  loadMailCatalogPrices();
   refreshStatus();
   setInterval(refreshStatus, 30000);
 
@@ -1086,15 +1318,17 @@ $(document).on("click", "#btn-renew-mail", function () {
   }
   var planId = currentPlanId || selectedPlanId;
   var tier = TIERS[planId];
-  if (!tier || tier.price_nch <= 0) {
-    // pick cheapest paid
+  if (!tier || tier.is_paid !== true || !tier.price_nch) {
+    tier = null;
     Object.keys(TIERS).forEach(function (k) {
-      if (TIERS[k].price_nch > 0 && (!tier || TIERS[k].price_nch < tier.price_nch)) {
-        planId = k; tier = TIERS[k];
+      var candidate = TIERS[k];
+      if (candidate && candidate.is_paid === true && /^\d+$/.test(String(candidate.price_nch || "")) &&
+          (!tier || BigInt(candidate.price_nch) < BigInt(tier.price_nch))) {
+        planId = k; tier = candidate;
       }
     });
   }
-  if (!tier || tier.price_nch <= 0) {
+  if (!tier || tier.is_paid !== true || !tier.price_nch) {
     toast("Renew requires a paid plan", "warn");
     return;
   }

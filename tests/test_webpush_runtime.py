@@ -149,7 +149,11 @@ def test_private_env_secret_file_is_loaded_from_app_private_home(tmp_path, monke
     secrets_dir.mkdir(parents=True)
     package_root.chmod(0o700)
     secret_file = secrets_dir / "ness-suite-secrets.env"
-    secret_file.write_text("NESS_VOIP_PUSH_STORAGE_KEY=" + _b64u(b"P" * 32) + "\n", encoding="utf-8")
+    secret_file.write_text(
+        "NESS_VOIP_PUSH_STORAGE_KEY=" + _b64u(b"P" * 32) + "\n"
+        "NESS_VOIP_PRIVACY_RELAY_ROUTES_JSON='[{\"operator_id\":\"operator-a\",\"turn_secret\":\"" + "R" * 48 + "\"}]'\n",
+        encoding="utf-8",
+    )
     secret_file.chmod(0o600)
     project = tmp_path / "shared-project" / ".env"
     project.parent.mkdir()
@@ -163,6 +167,7 @@ def test_private_env_secret_file_is_loaded_from_app_private_home(tmp_path, monke
     runtime_env = dict(os.environ)
     load_application_environment(project, environ=runtime_env)
     assert runtime_env["NESS_VOIP_PUSH_STORAGE_KEY"] == _b64u(b"P" * 32)
+    assert runtime_env["NESS_VOIP_PRIVACY_RELAY_ROUTES_JSON"].startswith("[{\"operator_id\":")
     assert "NESS_PRIVATE_ENV_ERROR" not in runtime_env
 
 
@@ -211,3 +216,168 @@ def test_webpush_diagnostic_treats_loopback_http_as_secure_but_lan_http_requires
     assert _origin_security("http://localhost:5000")["status"] == "SECURE_CONTEXT_EXPECTED"
     assert _origin_security("http://192.168.1.20:5000")["status"] == "HTTPS_REQUIRED"
     assert _origin_security("https://ness.example.test")["status"] == "SECURE_CONTEXT_EXPECTED"
+
+
+def test_private_env_turn_secret_overrides_blank_project_env_but_process_env_wins(tmp_path, monkeypatch):
+    from private_env import load_application_environment
+    package_root = tmp_path / "data" / "data" / "com.termux"
+    home = package_root / "files" / "home"
+    secrets_dir = home / ".config" / "ness-suite" / "secrets"
+    secrets_dir.mkdir(parents=True)
+    package_root.chmod(0o700)
+    secret_file = secrets_dir / "ness-suite-secrets.env"
+    protected_turn_secret = "T" * 48
+    secret_file.write_text("NESS_VOIP_TURN_SECRET=" + protected_turn_secret + "\n", encoding="utf-8")
+    secret_file.chmod(0o600)
+    project = tmp_path / "shared-project" / ".env"
+    project.parent.mkdir()
+    project.write_text(
+        "NESS_VOIP_TURN_SECRET=\nNESS_PRIVATE_ENV_FILE=" + str(secret_file) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ANDROID_ROOT", "/system")
+    monkeypatch.setenv("TERMUX_VERSION", "0.118")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PREFIX", str(package_root / "files" / "usr"))
+    monkeypatch.delenv("NESS_VOIP_TURN_SECRET", raising=False)
+    runtime_env = dict(os.environ)
+    load_application_environment(project, environ=runtime_env)
+    assert runtime_env["NESS_VOIP_TURN_SECRET"] == protected_turn_secret
+
+    runtime_env = dict(os.environ)
+    runtime_env["NESS_VOIP_TURN_SECRET"] = "S" * 48
+    load_application_environment(project, environ=runtime_env)
+    assert runtime_env["NESS_VOIP_TURN_SECRET"] == "S" * 48
+
+
+def test_private_env_file_replaces_blank_exported_secret_but_not_nonempty_process_secret(tmp_path, monkeypatch):
+    from private_env import load_application_environment
+    package_root = tmp_path / "data" / "data" / "com.termux"
+    home = package_root / "files" / "home"
+    secrets_dir = home / ".config" / "ness-suite" / "secrets"
+    secrets_dir.mkdir(parents=True)
+    package_root.chmod(0o700)
+    secret_file = secrets_dir / "ness-suite-secrets.env"
+    protected_api = "A" * 64
+    protected_rate = "R" * 64
+    secret_file.write_text(
+        "BURN_API_KEY_PEPPER=" + protected_api + "\n"
+        "BURN_API_RATE_LIMIT_PEPPER=" + protected_rate + "\n",
+        encoding="utf-8",
+    )
+    secret_file.chmod(0o600)
+    project = tmp_path / "shared-project" / ".env"
+    project.parent.mkdir()
+    project.write_text("NESS_PRIVATE_ENV_FILE=" + str(secret_file) + "\n", encoding="utf-8")
+    monkeypatch.setenv("ANDROID_ROOT", "/system")
+    monkeypatch.setenv("TERMUX_VERSION", "0.118")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PREFIX", str(package_root / "files" / "usr"))
+
+    runtime_env = dict(os.environ)
+    runtime_env["BURN_API_KEY_PEPPER"] = ""
+    runtime_env["BURN_API_RATE_LIMIT_PEPPER"] = ""
+    load_application_environment(project, environ=runtime_env)
+    assert runtime_env["BURN_API_KEY_PEPPER"] == protected_api
+    assert runtime_env["BURN_API_RATE_LIMIT_PEPPER"] == protected_rate
+
+    runtime_env = dict(os.environ)
+    runtime_env["BURN_API_KEY_PEPPER"] = "P" * 64
+    load_application_environment(project, environ=runtime_env)
+    assert runtime_env["BURN_API_KEY_PEPPER"] == "P" * 64
+    assert runtime_env["BURN_API_RATE_LIMIT_PEPPER"] == protected_rate
+
+
+def test_private_env_loader_never_loads_turn_route_secrets_from_shared_project_env(tmp_path, monkeypatch):
+    from private_env import load_application_environment
+    project = tmp_path / "shared-project" / ".env"
+    project.parent.mkdir()
+    project.write_text(
+        "NESS_VOIP_PRIVACY_RELAY_ROUTES_JSON='[{\"turn_secret\":\"" + "S" * 48 + "\"}]'\n"
+        "NESS_VOIP_TURN_SECRET=" + "T" * 48 + "\n",
+        encoding="utf-8",
+    )
+    runtime_env = {}
+    load_application_environment(project, environ=runtime_env)
+    assert "NESS_VOIP_PRIVACY_RELAY_ROUTES_JSON" not in runtime_env
+    assert "NESS_VOIP_TURN_SECRET" not in runtime_env
+
+
+def test_burn_api_peppers_load_directly_from_project_dotenv_without_private_file(tmp_path):
+    from private_env import load_application_environment
+
+    project = tmp_path / "NESS_SUITE" / ".env"
+    project.parent.mkdir()
+    api_pepper = "a" * 64
+    rate_pepper = "b" * 64
+    project.write_text(
+        "BURN_API_KEY_PEPPER=" + api_pepper + "\n"
+        "BURN_API_RATE_LIMIT_PEPPER=" + rate_pepper + "\n"
+        "BURN_API_ENABLED=1\n",
+        encoding="utf-8",
+    )
+
+    runtime_env = {}
+    load_application_environment(project, environ=runtime_env)
+
+    assert runtime_env["BURN_API_KEY_PEPPER"] == api_pepper
+    assert runtime_env["BURN_API_RATE_LIMIT_PEPPER"] == rate_pepper
+    assert runtime_env["BURN_API_ENABLED"] == "1"
+    assert "NESS_PRIVATE_ENV_ERROR" not in runtime_env
+    assert "NESS_PRIVATE_ENV_FILE" not in runtime_env
+
+
+def test_burn_api_project_dotenv_values_win_over_legacy_private_file_but_not_process_env(tmp_path):
+    from private_env import load_application_environment
+
+    home = tmp_path / "private-home"
+    secrets_dir = home / ".config" / "ness-suite"
+    secrets_dir.mkdir(parents=True)
+    secrets_dir.chmod(0o700)
+    secret_file = secrets_dir / "secrets.env"
+    secret_file.write_text(
+        "BURN_API_KEY_PEPPER=" + "p" * 64 + "\n"
+        "BURN_API_RATE_LIMIT_PEPPER=" + "q" * 64 + "\n",
+        encoding="utf-8",
+    )
+    secret_file.chmod(0o600)
+
+    project = tmp_path / "shared-project" / ".env"
+    project.parent.mkdir()
+    project_api = "a" * 64
+    project_rate = "b" * 64
+    project.write_text(
+        "NESS_PRIVATE_ENV_FILE=" + str(secret_file) + "\n"
+        "BURN_API_KEY_PEPPER=" + project_api + "\n"
+        "BURN_API_RATE_LIMIT_PEPPER=" + project_rate + "\n",
+        encoding="utf-8",
+    )
+
+    runtime_env = {}
+    load_application_environment(project, environ=runtime_env)
+    assert runtime_env["BURN_API_KEY_PEPPER"] == project_api
+    assert runtime_env["BURN_API_RATE_LIMIT_PEPPER"] == project_rate
+
+    runtime_env = {"BURN_API_KEY_PEPPER": "X" * 64}
+    load_application_environment(project, environ=runtime_env)
+    assert runtime_env["BURN_API_KEY_PEPPER"] == "X" * 64
+    assert runtime_env["BURN_API_RATE_LIMIT_PEPPER"] == project_rate
+
+
+def test_unrelated_invalid_private_file_does_not_discard_burn_dotenv_peppers(tmp_path, monkeypatch):
+    from private_env import load_application_environment
+
+    project = tmp_path / "shared-project" / ".env"
+    project.parent.mkdir()
+    project.write_text(
+        "NESS_PRIVATE_ENV_FILE=/this/path/does/not/exist\n"
+        "BURN_API_KEY_PEPPER=" + "a" * 64 + "\n"
+        "BURN_API_RATE_LIMIT_PEPPER=" + "b" * 64 + "\n",
+        encoding="utf-8",
+    )
+    runtime_env = {}
+    load_application_environment(project, environ=runtime_env)
+
+    assert runtime_env["BURN_API_KEY_PEPPER"] == "a" * 64
+    assert runtime_env["BURN_API_RATE_LIMIT_PEPPER"] == "b" * 64
+    assert runtime_env.get("NESS_PRIVATE_ENV_ERROR") == "private_env_file_invalid"

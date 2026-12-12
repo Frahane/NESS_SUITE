@@ -200,12 +200,10 @@ def test_service_worker_only_focuses_the_voice_page_for_incoming_call_wakeup():
     assert "accept" not in sw.lower()
 
 
-def test_suite_stylesheet_cache_buster_was_advanced_for_toast_safe_area_update():
-    for page in (ROOT / "templates").glob("*.html"):
-        text = page.read_text(encoding="utf-8")
-        if "/static/css/app.css" in text:
-            assert "/static/css/app.css?v=3" in text, page.name
-            assert "/static/css/app.css?v=2" not in text, page.name
+def test_temp_mail_stylesheet_cache_buster_is_advanced_for_payment_qr():
+    text = (ROOT / "templates/index.html").read_text(encoding="utf-8")
+    assert "/static/css/app.css?v=6" in text
+    assert "/static/css/app.css?v=4" not in text
 
 
 def test_android_notification_guidance_follows_the_actual_notification_sender():

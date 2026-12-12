@@ -1287,3 +1287,149 @@ def test_remote_voice_push_test_distinguishes_unregistered_endpoint_and_disabled
     assert not_ready[0]['error_code'] == 'PUSH_TRANSPORT_NOT_READY'
     assert conn.execute('SELECT COUNT(*) FROM voip_push_test_events').fetchone()[0] == 0
     conn.close()
+
+
+def test_foreground_call_presence_lease_suppresses_competing_push_and_is_caller_visible(monkeypatch):
+    conn, request, app, people = _continuity_world(monkeypatch, 2)
+    caller, callee = people
+    caller_device, caller_tab = _token(), _token()
+    callee_device, callee_tab = _token(), _token()
+    created = _post(request, "/api/voip/calls", app.routes["/api/voip/calls"],
+                    caller["private"], caller["wallet"], {
+        "callee_id": callee["wallet"], "device_id": caller_device,
+        "tab_id": caller_tab, "request_key": _token(),
+    })
+    call_id = created["call_id"]
+    # First prove a background notification was posted, then verify that the
+    # foreground lease takes precedence while the call screen is open.
+    event_id = "evt_foreground_takeover_receipt_20261205"
+    push_now = time.time()
+    conn.execute(
+        "INSERT INTO voip_push_outbox(event_id,call_id,recipient_id,payload_json,expires_at,state,attempts,next_attempt_at,created_at) "
+        "VALUES(?,?,?,?,?,'sent',1,?,?)",
+        (event_id, call_id, callee["wallet"], '{"type":"incoming_call"}', push_now + 40, push_now, push_now),
+    )
+    conn.execute(
+        "INSERT INTO voip_push_client_receipts(event_id,alert_seq,source,stage,created_at) VALUES(?,0,'push','notification_posted',?)",
+        (event_id, push_now),
+    )
+    conn.commit()
+    route_path = f"/api/voip/calls/{call_id}/foreground-presence"
+    route = lambda: app.routes["/api/voip/calls/<call_id>/foreground-presence"](call_id)
+    status_path = f"/api/voip/calls/{call_id}/status"
+    status_route = lambda: app.routes["/api/voip/calls/<call_id>/status"](call_id)
+
+    missing_context = _post(request, route_path, route, callee["private"], callee["wallet"], {"action": "start"})
+    assert missing_context[1] == 400
+    wrong_identity = _post(request, route_path, route, caller["private"], caller["wallet"], {
+        "device_id": caller_device, "tab_id": caller_tab, "action": "start",
+    })
+    assert wrong_identity[1] == 404
+
+    before = _post(request, status_path, status_route, caller["private"], caller["wallet"])
+    assert before["call"]["recipient_foreground_active"] is False
+    assert before["call"]["recipient_alert_state"] == "background_alerted"
+    assert before["call"]["recipient_push_alerted"] is True
+    started = _post(request, route_path, route, callee["private"], callee["wallet"], {
+        "device_id": callee_device, "tab_id": callee_tab, "action": "start",
+    })
+    assert started["success"] and started["active"] and started["lease_expires_in"] == 9
+
+    during = _post(request, status_path, status_route, caller["private"], caller["wallet"])
+    assert during["call"]["recipient_foreground_active"] is True
+    assert during["call"]["recipient_alerted"] is True
+    assert during["call"]["recipient_alert_state"] == "foreground_active"
+
+    heartbeat = _post(request, route_path, route, callee["private"], callee["wallet"], {
+        "device_id": callee_device, "tab_id": callee_tab, "action": "heartbeat",
+    })
+    assert heartbeat["success"] and heartbeat["active"]
+
+    stopped = _post(request, route_path, route, callee["private"], callee["wallet"], {
+        "device_id": callee_device, "tab_id": callee_tab, "action": "stop",
+    })
+    assert stopped["success"] and stopped["active"] is False
+    after = _post(request, status_path, status_route, caller["private"], caller["wallet"])
+    assert after["call"]["recipient_foreground_active"] is False
+    assert after["call"]["recipient_push_alerted"] is True
+    assert after["call"]["recipient_alert_state"] == "background_alerted"
+    conn.close()
+
+
+def test_caller_status_exposes_service_worker_background_alert_receipt(monkeypatch):
+    conn, request, app, people = _continuity_world(monkeypatch, 2)
+    caller, callee = people
+    created = _post(request, "/api/voip/calls", app.routes["/api/voip/calls"],
+                    caller["private"], caller["wallet"], {
+        "callee_id": callee["wallet"], "device_id": _token(),
+        "tab_id": _token(), "request_key": _token(),
+    })
+    call_id = created["call_id"]
+    event_id = "evt_background_alert_receipt_20261205"
+    now = time.time()
+    conn.execute(
+        "INSERT INTO voip_push_outbox(event_id,call_id,recipient_id,payload_json,expires_at,state,attempts,next_attempt_at,created_at) "
+        "VALUES(?,?,?,?,?,'sent',1,?,?)",
+        (event_id, call_id, callee["wallet"], '{"type":"incoming_call"}', now + 40, now, now),
+    )
+    # A later-arriving receipt can carry a lower sequence if an earlier Push
+    # was delayed. The caller must see the latest receipt's timestamp and its
+    # matching sequence, never independent MAX() values from different rows.
+    conn.execute(
+        "INSERT INTO voip_push_client_receipts(event_id,alert_seq,source,stage,created_at) VALUES(?,14,'push','notification_posted',?)",
+        (event_id, now - 1.0),
+    )
+    conn.commit()
+
+    receipt_path = "/api/voip/push/client-receipt"
+    receipt = _post(request, receipt_path, app.routes[receipt_path], callee["private"], callee["wallet"], {
+        "event_id": event_id, "alert_seq": 1, "source": "push", "stage": "notification_posted",
+    })
+    assert receipt["success"] and receipt["recorded"]
+
+    status_path = f"/api/voip/calls/{call_id}/status"
+    status_route = lambda: app.routes["/api/voip/calls/<call_id>/status"](call_id)
+    caller_status = _post(request, status_path, status_route, caller["private"], caller["wallet"])
+    assert caller_status["call"]["recipient_push_alerted"] is True
+    assert caller_status["call"]["recipient_alerted"] is True
+    assert caller_status["call"]["recipient_push_alerted_at"] is not None
+    assert caller_status["call"]["recipient_push_alert_seq"] == 1
+    assert caller_status["call"]["recipient_alert_state"] == "background_alerted"
+
+    # A callee cannot inspect the caller-facing presentation diagnostics.
+    callee_status = _post(request, status_path, status_route, callee["private"], callee["wallet"])
+    assert callee_status["call"]["recipient_push_alerted"] is False
+    assert callee_status["call"]["recipient_push_alerted_at"] is None
+    conn.close()
+
+
+def test_foreground_suppression_receipt_is_valid_but_not_reported_as_background_delivery(monkeypatch):
+    conn, request, app, people = _continuity_world(monkeypatch, 2)
+    caller, callee = people
+    created = _post(request, "/api/voip/calls", app.routes["/api/voip/calls"],
+                    caller["private"], caller["wallet"], {
+        "callee_id": callee["wallet"], "device_id": _token(),
+        "tab_id": _token(), "request_key": _token(),
+    })
+    call_id = created["call_id"]
+    event_id = "evt_foreground_suppressed_20261205"
+    now = time.time()
+    conn.execute(
+        "INSERT INTO voip_push_outbox(event_id,call_id,recipient_id,payload_json,expires_at,state,attempts,next_attempt_at,created_at) "
+        "VALUES(?,?,?,?,?,'sent',1,?,?)",
+        (event_id, call_id, callee["wallet"], '{"type":"incoming_call"}', now + 40, now, now),
+    )
+    conn.commit()
+    receipt_path = "/api/voip/push/client-receipt"
+    receipt = _post(request, receipt_path, app.routes[receipt_path], callee["private"], callee["wallet"], {
+        "event_id": event_id, "alert_seq": 0, "source": "push", "stage": "foreground_suppressed",
+    })
+    assert receipt["success"] and receipt["recorded"]
+    status_path = f"/api/voip/calls/{call_id}/status"
+    status = _post(request, status_path,
+                   lambda: app.routes["/api/voip/calls/<call_id>/status"](call_id),
+                   caller["private"], caller["wallet"])
+    assert status["call"]["recipient_push_alerted"] is False
+    assert status["call"]["recipient_alerted"] is False
+    assert status["call"]["recipient_alert_state"] == "pending"
+    conn.close()

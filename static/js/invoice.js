@@ -44,7 +44,10 @@ function setPayBtnBusy($btn, busy, idleLabel) {
         || localStorage.getItem("ness_device_id")
         || localStorage.getItem("ness-tempmail-device");
       if (!id) {
-        id = "d_" + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2) + Date.now().toString(36);
+        if (!window.crypto || typeof crypto.getRandomValues !== "function") return "unknown";
+        var bytes = new Uint8Array(24);
+        crypto.getRandomValues(bytes);
+        id = Array.prototype.map.call(bytes, function (b) { return b.toString(16).padStart(2, "0"); }).join("");
       }
       localStorage.setItem("ness-device-id", id);
       try { localStorage.setItem("ness_device_id", id); } catch (e2) {}
@@ -70,7 +73,12 @@ function setPayBtnBusy($btn, busy, idleLabel) {
   }
 
   function formatNch(n) {
-    return Number(n).toLocaleString("en-US") + " NCH";
+    var raw = String(n == null ? "" : n).trim().replace(/,/g, "");
+    if (!/^\d+$/.test(raw)) return "— NCH";
+    var formatted = window.NessPaymentCheckout
+      ? window.NessPaymentCheckout.formatNchExact(raw)
+      : raw.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    return formatted + " NCH";
   }
 
   function setStatus(ok, text) {
@@ -1001,7 +1009,11 @@ function setPayBtnBusy($btn, busy, idleLabel) {
     publicToken = inv.token;
     if ($("pay-title")) $("pay-title").textContent = inv.title || "Payment";
     if ($("pay-desc")) $("pay-desc").textContent = inv.description || "";
-    if ($("pay-amount")) $("pay-amount").textContent = formatNch(inv.amount_nch);
+    if ($("pay-amount")) {
+      const rawAmount = String(inv.amount_nch == null ? "" : inv.amount_nch);
+      $("pay-amount").setAttribute("data-amount-nch", /^\d+$/.test(rawAmount) ? rawAmount : "");
+      $("pay-amount").textContent = formatNch(inv.amount_nch);
+    }
     if ($("pay-address")) $("pay-address").value = inv.pay_to_address || "";
     if ($("pay-badge")) {
       var ps = inv.status || "unpaid";
@@ -1060,7 +1072,7 @@ function setPayBtnBusy($btn, busy, idleLabel) {
     var btn = $("btn-verify");
     if (btn) { btn.disabled = true; btn.textContent = "Verifying…"; }
 
-    fetch("/api/invoice/" + encodeURIComponent(token) + "/verify", {
+    NessPaymentCheckout.verifyFetch("/api/invoice/" + encodeURIComponent(token) + "/verify", {
       method: "POST",
       headers: {
         "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
@@ -1068,31 +1080,21 @@ function setPayBtnBusy($btn, busy, idleLabel) {
       },
       body: "tx_hash=" + encodeURIComponent(tx),
       credentials: "same-origin",
+    }, {
+      maxAttempts: 3,
+      onAttempt: function (attempt, maxAttempts) {
+        if (btn) btn.textContent = "Checking transfer (" + attempt + "/" + maxAttempts + ")…";
+      }
     })
-      .then(function (res) {
-        return res.json().then(function (data) {
-          return { ok: res.ok, data: data };
-        });
-      })
-      .then(function (pack) {
-        var data = pack.data;
-        if (!data || !data.success) {
-          var err = (data && data.error) || "Verification failed";
-          var low = String(err).toLowerCase();
-          if (low.indexOf("already used") >= 0 || low.indexOf("anti-replay") >= 0) {
-            err = "This transaction already confirmed another payment. Use a separate payment for this link.";
-          }
-          toast(err, "err");
-          return;
-        }
+      .then(function (data) {
         toast(data.already_paid ? "Already paid" : "Payment confirmed", "ok");
         if (data.invoice) {
           updateLinkStatus(data.invoice.token, data.invoice.status || "paid");
           renderPay(data.invoice);
         }
       })
-      .catch(function () {
-        toast("Verification failed", "err");
+      .catch(function (error) {
+        toast((error && error.message) || "Verification failed. Keep the same transaction ID.", "err");
       })
       .then(function () {
         if (btn) { btn.disabled = false; btn.textContent = "Verify payment"; }

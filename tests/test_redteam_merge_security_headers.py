@@ -12,7 +12,14 @@ class RedTeamMergeSecurityHeaderContracts(unittest.TestCase):
         voip_policy = APP[APP.index('if request.path == "/voip":'):APP.index('else:', APP.index('if request.path == "/voip":'))]
         self.assertIn('"script-src \'self\'; "', voip_policy)
         self.assertIn('"style-src \'self\'; "', voip_policy)
-        self.assertIn('"connect-src \'self\'; "', voip_policy)
+        self.assertIn("connect_sources = [", voip_policy)
+        self.assertIn("csp_connect_origins()", voip_policy)
+        self.assertIn('f"connect-src {connect_src}; "', voip_policy)
+        self.assertNotIn("connect-src *", voip_policy)
+        self.assertNotIn("unsafe-inline", voip_policy)
+        self.assertNotIn("unsafe-eval", voip_policy)
+        self.assertIn("media-src ", voip_policy)
+        self.assertIn("worker-src ", voip_policy)
         self.assertIn('"object-src \'none\'; "', voip_policy)
 
     def test_camera_permission_is_denied_by_default_and_allowed_only_on_voip(self):
